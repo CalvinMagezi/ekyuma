@@ -4,7 +4,10 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
-## Unreleased
+## 0.1.0
+
+First version HQ can build in. Stage 1 of the roadmap: no layout and no scripts yet, so it reads and
+acts on server-rendered pages. Tool protocol version 1.
 
 - The policy door (`ekyuma-net`), the secret and event log core (`ekyuma-core`), CI guards.
 
