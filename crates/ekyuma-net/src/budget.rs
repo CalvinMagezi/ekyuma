@@ -1,0 +1,56 @@
+use crate::refusal::Refusal;
+
+/// What is left of a run's allowance. The clock is the caller's: `now_ms` is whatever the run
+/// says it is, so a replay spends the same budget at the same points.
+#[derive(Debug, Clone)]
+pub struct Budget {
+    max_requests: u32,
+    max_bytes: u64,
+    deadline_ms: u64,
+    requests: u32,
+    bytes: u64,
+}
+
+impl Budget {
+    pub fn new(max_requests: u32, max_bytes: u64, max_millis: u64, now_ms: u64) -> Self {
+        Self {
+            max_requests,
+            max_bytes,
+            deadline_ms: now_ms.saturating_add(max_millis),
+            requests: 0,
+            bytes: 0,
+        }
+    }
+
+    /// Spend one request. Redirect hops spend one each.
+    pub fn begin_request(&mut self, now_ms: u64) -> Result<(), Refusal> {
+        if now_ms >= self.deadline_ms {
+            return Err(Refusal::TimeBudget);
+        }
+        if self.requests >= self.max_requests {
+            return Err(Refusal::RequestBudget);
+        }
+        self.requests += 1;
+        Ok(())
+    }
+
+    /// Count bytes as they arrive. The connector stops reading when this says no.
+    pub fn add_bytes(&mut self, n: u64, now_ms: u64) -> Result<(), Refusal> {
+        if now_ms >= self.deadline_ms {
+            return Err(Refusal::TimeBudget);
+        }
+        self.bytes = self.bytes.saturating_add(n);
+        if self.bytes > self.max_bytes {
+            return Err(Refusal::ByteBudget);
+        }
+        Ok(())
+    }
+
+    pub fn requests(&self) -> u32 {
+        self.requests
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}

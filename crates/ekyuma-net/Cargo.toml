@@ -1,0 +1,13 @@
+[package]
+name = "ekyuma-net"
+description = "The policy door: the only way the engine reaches the network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+url = "2"
