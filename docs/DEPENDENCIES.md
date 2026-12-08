@@ -10,3 +10,5 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 | `webpki-roots` | `ekyuma-connect` | The Mozilla root set as data, so two machines trust the same authorities. An owner's own authority is added explicitly. |
 | `httparse` | `ekyuma-connect` | Parses the HTTP/1.1 response head. It does not read or write a socket. |
 | `rcgen` (dev only) | `ekyuma-connect` tests | Makes a throwaway authority and certificate for the TLS tests. |
+| `html5ever` | `ekyuma-dom` | The HTML parsing algorithm from the standard, as browsers run it. Used through its tree-builder interface into our own arena. Its cost grows faster than nesting depth, so `ekyuma-dom` refuses pages nested over 2,000 deep before parsing. |
+| `encoding_rs` | `ekyuma-dom` | Character set decoding from the Encoding Standard. |

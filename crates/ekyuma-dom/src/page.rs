@@ -1,0 +1,128 @@
+use std::fmt;
+
+use ekyuma_connect::{Clock, Connector, FetchError, Request};
+use ekyuma_core::{Event, EventLog};
+use ekyuma_net::{Door, Resolve, redact_url};
+use url::Url;
+
+use crate::dom::Document;
+use crate::parse::{ParseError, parse_html};
+use crate::text::decode;
+
+/// A loaded page: where it ended up, what the server said, and the parsed document.
+#[derive(Debug, Clone)]
+pub struct Page {
+    /// The URL of the last response, after redirects.
+    pub url: Url,
+    pub status: u16,
+    pub content_type: Option<String>,
+    pub headers: Vec<(String, String)>,
+    pub document: Document,
+}
+
+#[derive(Debug)]
+pub enum LoadError {
+    Fetch(FetchError),
+    /// The reply was not a page (an image, a download, JSON). The caller decides what to do with it.
+    NotHtml {
+        status: u16,
+        content_type: String,
+    },
+    /// The page nests absurdly deep, and is refused rather than parsed.
+    Parse(ParseError),
+}
+
+impl fmt::Display for LoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LoadError::Fetch(e) => write!(f, "{e}"),
+            LoadError::NotHtml {
+                status,
+                content_type,
+            } => {
+                write!(f, "not html: status {status}, {content_type}")
+            }
+            LoadError::Parse(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for LoadError {}
+
+impl From<FetchError> for LoadError {
+    fn from(e: FetchError) -> Self {
+        LoadError::Fetch(e)
+    }
+}
+
+fn is_html(content_type: Option<&str>) -> bool {
+    match content_type {
+        // No type: a browser looks at the bytes, and so do we, by parsing them.
+        None => true,
+        Some(ct) => {
+            let essence = ct
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            essence == "text/html" || essence == "application/xhtml+xml" || essence.is_empty()
+        }
+    }
+}
+
+/// Fetch a page through the door and parse it. Every request, including each redirect hop, goes
+/// to the log with its URL in log-safe form; a refusal is logged too.
+pub fn load<R: Resolve>(
+    connector: &Connector,
+    door: &mut Door<R>,
+    url: &str,
+    clock: &dyn Clock,
+    log: &mut EventLog,
+) -> Result<Page, LoadError> {
+    let shown = Url::parse(url)
+        .map(|u| redact_url(&u))
+        .unwrap_or_else(|_| "[invalid url]".to_owned());
+    log.push(Event::Navigate { url: shown.clone() });
+
+    let mut steps = Vec::new();
+    let result = connector.request_traced(door, url, Request::get(), clock, &mut steps);
+    for s in &steps {
+        log.push(Event::Request {
+            method: s.method.to_owned(),
+            url: s.url.clone(),
+        });
+        log.push(Event::Response {
+            url: s.url.clone(),
+            status: s.status,
+        });
+    }
+    let (resp, pinned) = match result {
+        Ok(ok) => ok,
+        Err(e) => {
+            if let FetchError::Refused(r) = &e {
+                log.push(Event::Refused {
+                    url: shown,
+                    code: r.code().to_owned(),
+                });
+            }
+            return Err(e.into());
+        }
+    };
+
+    let content_type = resp.header("content-type").map(str::to_owned);
+    if !is_html(content_type.as_deref()) {
+        return Err(LoadError::NotHtml {
+            status: resp.status,
+            content_type: content_type.unwrap_or_default(),
+        });
+    }
+    let text = decode(&resp.body, content_type.as_deref());
+    Ok(Page {
+        url: pinned.url().clone(),
+        status: resp.status,
+        content_type,
+        headers: resp.headers,
+        document: parse_html(&text).map_err(LoadError::Parse)?,
+    })
+}

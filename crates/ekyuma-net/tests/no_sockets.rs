@@ -12,6 +12,7 @@ const ALLOWED_FILES: &[&str] = &[
     // A scripted local server to test the connector against.
     "crates/ekyuma-connect/tests/connector.rs",
     "crates/ekyuma-connect/tests/tls.rs",
+    "crates/ekyuma-dom/tests/load.rs",
 ];
 
 const API_TOKENS: &[&str] = &[

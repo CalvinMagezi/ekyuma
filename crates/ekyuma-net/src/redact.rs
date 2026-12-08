@@ -1,0 +1,114 @@
+use url::Url;
+
+/// A form of a URL that is safe to write to a log, a trace or a recording that a reviewing agent
+/// reads. The query is replaced by a marker, the fragment is dropped, and a path segment that looks
+/// like a token (a reset link, a share id) becomes `:token`.
+///
+/// This is a heuristic for the path: a short or word-like secret in a path is not caught. The query,
+/// where tokens usually travel, is never kept.
+pub fn redact_url(url: &Url) -> String {
+    let mut out = format!("{}://", url.scheme());
+    if let Some(h) = url.host_str() {
+        out.push_str(h);
+    }
+    if let Some(p) = url.port() {
+        out.push(':');
+        out.push_str(&p.to_string());
+    }
+    let path: Vec<&str> = url
+        .path()
+        .split('/')
+        .map(|seg| if looks_like_token(seg) { ":token" } else { seg })
+        .collect();
+    out.push_str(&path.join("/"));
+    if url.query().is_some() {
+        out.push_str("?[query]");
+    }
+    out
+}
+
+fn looks_like_token(seg: &str) -> bool {
+    if is_uuid(seg) {
+        return true;
+    }
+    // A slug has hyphens between words. A token is one run of characters.
+    if seg.len() < 20
+        || !seg.bytes().all(|b| {
+            b.is_ascii_alphanumeric()
+                || b == b'_'
+                || b == b'.'
+                || b == b'~'
+                || b == b'%'
+                || b == b'='
+        })
+    {
+        return false;
+    }
+    let digits = seg.bytes().filter(u8::is_ascii_digit).count();
+    let letters = seg.bytes().filter(u8::is_ascii_alphabetic).count();
+    (digits > 0 && letters > 0) || seg.len() >= 32
+}
+
+fn is_uuid(seg: &str) -> bool {
+    let parts: Vec<&str> = seg.split('-').collect();
+    parts.len() == 5
+        && [8, 4, 4, 4, 12]
+            .iter()
+            .zip(&parts)
+            .all(|(n, p)| p.len() == *n && p.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn r(s: &str) -> String {
+        redact_url(&Url::parse(s).unwrap())
+    }
+
+    #[test]
+    fn query_and_fragment_never_survive() {
+        assert_eq!(
+            r("https://example.com/a?token=SECRET#frag"),
+            "https://example.com/a?[query]"
+        );
+        assert_eq!(r("https://example.com/a#frag"), "https://example.com/a");
+    }
+
+    #[test]
+    fn ports_are_kept_and_credentials_cannot_exist() {
+        assert_eq!(r("http://127.0.0.1:3000/x"), "http://127.0.0.1:3000/x");
+    }
+
+    #[test]
+    fn token_like_path_segments_are_masked() {
+        assert_eq!(
+            r("https://example.com/reset/a1b2c3d4e5f6a7b8c9d0e1f2/confirm"),
+            "https://example.com/reset/:token/confirm"
+        );
+        assert_eq!(
+            r("https://example.com/s/abcdefghijklmnopqrstuvwxyzabcdef"),
+            "https://example.com/s/:token"
+        );
+    }
+
+    #[test]
+    fn uuids_are_masked() {
+        assert_eq!(
+            r("https://example.com/i/123e4567-e89b-12d3-a456-426614174000"),
+            "https://example.com/i/:token"
+        );
+    }
+
+    #[test]
+    fn ordinary_paths_are_left_alone() {
+        assert_eq!(
+            r("https://example.com/docs/getting-started/install"),
+            "https://example.com/docs/getting-started/install"
+        );
+        assert_eq!(
+            r("https://example.com/a-long-but-ordinary-article-title"),
+            "https://example.com/a-long-but-ordinary-article-title"
+        );
+    }
+}

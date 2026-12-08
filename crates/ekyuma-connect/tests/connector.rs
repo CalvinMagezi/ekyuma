@@ -323,3 +323,26 @@ fn error_text_carries_no_url_or_header_value() {
     );
     assert!(!text.contains("CANARY"), "{text}");
 }
+
+#[test]
+fn the_trace_lists_every_hop_without_the_query() {
+    let to_b = b"HTTP/1.1 302 Found\r\nLocation: /b?next=CANARYQUERY\r\nContent-Length: 0\r\n\r\n"
+        .to_vec();
+    let (port, _) = serve(vec![to_b, ok("done")]);
+    let mut door = door_for(port);
+    let mut steps = Vec::new();
+    Connector::new()
+        .unwrap()
+        .request_traced(
+            &mut door,
+            &format!("http://127.0.0.1:{port}/a?token=CANARYQUERY"),
+            Request::get(),
+            &FixedClock::at(0),
+            &mut steps,
+        )
+        .unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!((steps[0].status, steps[1].status), (302, 200));
+    assert!(steps[0].url.ends_with("/a?[query]"), "{:?}", steps[0]);
+    assert!(!format!("{steps:?}").contains("CANARY"));
+}

@@ -1,0 +1,18 @@
+[package]
+name = "ekyuma-dom"
+description = "A page: fetched through the door, parsed into an arena DOM"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ekyuma-core = { path = "../ekyuma-core" }
+ekyuma-net = { path = "../ekyuma-net" }
+ekyuma-connect = { path = "../ekyuma-connect" }
+html5ever = "0.40"
+encoding_rs = "0.8"
+url = "2"
