@@ -1,0 +1,340 @@
+use std::fmt;
+use std::io::{self, BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ekyuma_net::{Door, Pinned, Refusal, Resolve};
+use rustls::pki_types::{CertificateDer, ServerName};
+use rustls::{ClientConfig, ClientConnection, StreamOwned};
+use url::Url;
+
+use crate::clock::Clock;
+use crate::http::{self, HttpError};
+use crate::tls;
+
+/// What the engine says about itself. Honest, with where to read about it.
+pub const USER_AGENT: &str = concat!(
+    "ekyuma/",
+    env!("CARGO_PKG_VERSION"),
+    " (+https://github.com/CalvinMagezi/ekyuma)"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+impl Method {
+    fn as_str(self) -> &'static str {
+        match self {
+            Method::Get => "GET",
+            Method::Post => "POST",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub method: Method,
+    /// Extra headers (cookies, content type). `Host`, `User-Agent`, `Content-Length`,
+    /// `Connection` and `Accept-Encoding` are the connector's and are refused here.
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Request {
+    pub fn get() -> Self {
+        Self {
+            method: Method::Get,
+            headers: Vec::new(),
+            body: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Response {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// All values of a header, in order (`Set-Cookie` repeats).
+    pub fn header_all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a str> {
+        self.headers
+            .iter()
+            .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+/// Why a fetch failed. Text never carries the URL, a header value or any of the body.
+#[derive(Debug)]
+pub enum FetchError {
+    /// The door said no, at the start or at a redirect, or the byte or time budget ran out.
+    Refused(Refusal),
+    Connect(io::ErrorKind),
+    Tls(String),
+    Io(io::ErrorKind),
+    /// The server's reply was not valid HTTP, or used something we did not allow.
+    Protocol(&'static str),
+    /// A header or the method was unusable (a line break in a value, a reserved name).
+    BadRequest(&'static str),
+}
+
+impl fmt::Display for FetchError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            FetchError::Refused(r) => write!(f, "refused: {r}"),
+            FetchError::Connect(k) => write!(f, "connect: {k}"),
+            FetchError::Tls(m) => write!(f, "tls: {m}"),
+            FetchError::Io(k) => write!(f, "io: {k}"),
+            FetchError::Protocol(m) => write!(f, "protocol: {m}"),
+            FetchError::BadRequest(m) => write!(f, "bad request: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for FetchError {}
+
+impl From<Refusal> for FetchError {
+    fn from(r: Refusal) -> Self {
+        FetchError::Refused(r)
+    }
+}
+
+trait Conn: Read + Write {}
+impl<T: Read + Write> Conn for T {}
+
+/// Counts every byte the server sends against the door's budget as it arrives.
+struct Metered<'a, R: Resolve> {
+    inner: Box<dyn Conn>,
+    door: &'a mut Door<R>,
+    clock: &'a dyn Clock,
+    refusal: Option<Refusal>,
+}
+
+impl<R: Resolve> Read for Metered<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Err(r) = self.door.add_bytes(n as u64, self.clock.now_ms()) {
+            self.refusal = Some(r);
+            return Err(io::Error::other("budget"));
+        }
+        Ok(n)
+    }
+}
+
+pub struct Connector {
+    tls: Arc<ClientConfig>,
+}
+
+impl Connector {
+    pub fn new() -> Result<Self, FetchError> {
+        Self::with_extra_roots(&[])
+    }
+
+    /// Trust one more certificate authority, for an owner's staging server behind their own CA. The
+    /// public roots stay.
+    pub fn with_extra_roots(extra: &[CertificateDer<'static>]) -> Result<Self, FetchError> {
+        Ok(Self {
+            tls: tls::config(extra).map_err(FetchError::Tls)?,
+        })
+    }
+
+    /// Fetch a URL, following redirects one hop at a time, each hop checked by the door again.
+    /// Returns the last response and the address-pinned URL it came from.
+    pub fn get<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
+        clock: &dyn Clock,
+    ) -> Result<(Response, Pinned), FetchError> {
+        self.request(door, url, Request::get(), clock)
+    }
+
+    pub fn request<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
+        mut req: Request,
+        clock: &dyn Clock,
+    ) -> Result<(Response, Pinned), FetchError> {
+        check_request(&req)?;
+        let mut pinned = door.open(url, clock.now_ms())?;
+        loop {
+            let resp = self.send(door, &pinned, &req, clock)?;
+            let Some(location) = redirect_target(&resp) else {
+                return Ok((resp, pinned));
+            };
+            pinned = door.redirect(&pinned, &location, clock.now_ms())?;
+            // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
+            if matches!(resp.status, 301..=303) && req.method == Method::Post {
+                req.method = Method::Get;
+                req.body.clear();
+                req.headers
+                    .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+            }
+        }
+    }
+
+    fn send<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        pinned: &Pinned,
+        req: &Request,
+        clock: &dyn Clock,
+    ) -> Result<Response, FetchError> {
+        let now = clock.now_ms();
+        let left = door.budget().remaining_ms(now);
+        if left == 0 {
+            return Err(Refusal::TimeBudget.into());
+        }
+        let timeout = Duration::from_millis(left);
+        let tcp = TcpStream::connect_timeout(&pinned.addr(), timeout)
+            .map_err(|e| FetchError::Connect(e.kind()))?;
+        tcp.set_read_timeout(Some(timeout)).ok();
+        tcp.set_write_timeout(Some(timeout)).ok();
+        let _ = tcp.set_nodelay(true);
+
+        let url = pinned.url();
+        let mut stream: Box<dyn Conn> = if url.scheme() == "https" {
+            let host = url.host_str().ok_or(FetchError::Protocol("no host"))?;
+            let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
+                .map_err(|_| FetchError::Tls("bad server name".into()))?;
+            let conn = ClientConnection::new(self.tls.clone(), name)
+                .map_err(|e| FetchError::Tls(e.to_string()))?;
+            Box::new(StreamOwned::new(conn, tcp))
+        } else {
+            Box::new(tcp)
+        };
+
+        stream
+            .write_all(&build_request(url, req)?)
+            .and_then(|_| stream.flush())
+            .map_err(|e| map_io(e, None))?;
+
+        let mut reader = BufReader::new(Metered {
+            inner: stream,
+            door,
+            clock,
+            refusal: None,
+        });
+        let result = read_response(&mut reader, req.method);
+        match result {
+            Ok(resp) => Ok(resp),
+            Err(e) => {
+                let refusal = reader.get_mut().refusal.take();
+                Err(match (refusal, e) {
+                    (Some(r), _) => FetchError::Refused(r),
+                    (None, HttpError::Io(e)) => map_io(e, None),
+                    (None, HttpError::Bad(m)) => FetchError::Protocol(m),
+                })
+            }
+        }
+    }
+}
+
+fn read_response<B: BufRead>(r: &mut B, method: Method) -> Result<Response, HttpError> {
+    let _ = method; // no HEAD yet: every method we send has a body to read
+    let head = http::read_head(r)?;
+    let body = http::read_body(r, &head, false)?;
+    Ok(Response {
+        status: head.status,
+        headers: head.headers,
+        body,
+    })
+}
+
+fn map_io(e: io::Error, _ctx: Option<()>) -> FetchError {
+    // A rustls failure arrives wrapped in an io::Error of kind InvalidData.
+    if let Some(inner) = e.get_ref()
+        && let Some(tls) = inner.downcast_ref::<rustls::Error>()
+    {
+        return FetchError::Tls(tls.to_string());
+    }
+    FetchError::Io(e.kind())
+}
+
+fn redirect_target(resp: &Response) -> Option<String> {
+    if matches!(resp.status, 301 | 302 | 303 | 307 | 308) {
+        resp.header("location").map(str::to_owned)
+    } else {
+        None
+    }
+}
+
+const RESERVED: &[&str] = &[
+    "host",
+    "user-agent",
+    "content-length",
+    "connection",
+    "accept-encoding",
+    "transfer-encoding",
+];
+
+fn check_request(req: &Request) -> Result<(), FetchError> {
+    for (k, v) in &req.headers {
+        let bad_name = k.is_empty()
+            || !k
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+        if bad_name {
+            return Err(FetchError::BadRequest("header name"));
+        }
+        if v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
+            return Err(FetchError::BadRequest("line break in a header value"));
+        }
+        if RESERVED.iter().any(|r| k.eq_ignore_ascii_case(r)) {
+            return Err(FetchError::BadRequest("reserved header"));
+        }
+    }
+    if req.method == Method::Get && !req.body.is_empty() {
+        return Err(FetchError::BadRequest("a GET has no body"));
+    }
+    Ok(())
+}
+
+fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchError> {
+    let host = url.host_str().ok_or(FetchError::Protocol("no host"))?;
+    let default = if url.scheme() == "https" { 443 } else { 80 };
+    let host_header = match url.port() {
+        Some(p) if p != default => format!("{host}:{p}"),
+        _ => host.to_owned(),
+    };
+    let mut target = url.path().to_owned();
+    if let Some(q) = url.query() {
+        target.push('?');
+        target.push_str(q);
+    }
+    let mut out = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        req.method.as_str(),
+        target,
+        host_header,
+        USER_AGENT
+    );
+    for (k, v) in &req.headers {
+        out.push_str(k);
+        out.push_str(": ");
+        out.push_str(v);
+        out.push_str("\r\n");
+    }
+    if req.method == Method::Post {
+        out.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
+    }
+    out.push_str("\r\n");
+    let mut bytes = out.into_bytes();
+    bytes.extend_from_slice(&req.body);
+    Ok(bytes)
+}
