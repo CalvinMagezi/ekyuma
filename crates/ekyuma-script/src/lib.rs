@@ -11,7 +11,9 @@
 //! are plain function pointers (this crate forbids `unsafe`, so no closures with captures). One
 //! runtime per thread; a second one is refused.
 
+mod hooks;
 mod host;
+mod modules;
 mod net;
 
 pub use net::{FetchRequest, FetchResponse, Net};
@@ -148,6 +150,8 @@ pub struct FieldState {
 pub struct ScriptRuntime {
     ctx: Context,
     executed: HashSet<u32>,
+    modules: std::rc::Rc<modules::PageModules>,
+    hooks: std::rc::Rc<hooks::RejectionTracker>,
 }
 
 fn clip(s: &str) -> String {
@@ -179,8 +183,12 @@ impl ScriptRuntime {
                 now_ms: 0,
             });
         });
+        let modules = std::rc::Rc::new(modules::PageModules::default());
+        let hooks = std::rc::Rc::new(hooks::RejectionTracker::default());
         let built = Context::builder()
             .clock(std::rc::Rc::new(VirtualClock))
+            .module_loader(modules.clone())
+            .host_hooks(hooks.clone())
             .build();
         let mut ctx = match built {
             Ok(c) => c,
@@ -197,6 +205,8 @@ impl ScriptRuntime {
         let mut rt = ScriptRuntime {
             ctx,
             executed: HashSet::new(),
+            modules,
+            hooks,
         };
         let setup = rt
             .ctx
@@ -268,7 +278,24 @@ impl ScriptRuntime {
         STATE.with(|s| s.borrow_mut().take().expect("a runtime owns the state").doc)
     }
 
+    /// Rejections nobody handled become errors in the report, as a browser's console would show.
+    fn collect_rejections(&mut self) {
+        for text in self.hooks.drain(&mut self.ctx) {
+            // A failure the host already reported (a module that did not load) is not repeated.
+            let head = text.split(" | ").next().unwrap_or(&text).to_owned();
+            let seen = STATE.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .is_some_and(|b| b.report.errors.iter().any(|e| e.contains(&head)))
+            });
+            if !seen {
+                self.note_error(&format!("unhandled rejection: {}", clip(&text)));
+            }
+        }
+    }
+
     fn take_report(&mut self) -> Report {
+        self.collect_rejections();
         STATE.with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").report))
     }
 
@@ -317,6 +344,7 @@ impl ScriptRuntime {
     pub fn run_page_scripts(&mut self, net: &mut dyn Net) -> Report {
         // Scripts already in the page when it parsed (innerHTML-made ones are marked off by the host).
         let mut total = 0;
+        let mut module_queue: Vec<NodeId> = Vec::new();
         while let Some(id) = self.next_script() {
             self.executed.insert(id.0);
             total += 1;
@@ -345,7 +373,7 @@ impl ScriptRuntime {
                 | "text/ecmascript"
                 | "application/ecmascript" => {}
                 "module" => {
-                    self.note_unsupported("module scripts");
+                    module_queue.push(id);
                     continue;
                 }
                 _ => continue,
@@ -386,9 +414,81 @@ impl ScriptRuntime {
             self.eval("__ek.setScript(-1)");
             STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);
         }
+        for id in module_queue {
+            self.run_module_script(id, net);
+        }
         self.eval("__ek.lifecycle()");
         self.pump(net);
         self.take_report()
+    }
+
+    /// A `<script type=module>`: fetch it and everything it can import, then evaluate it. Modules run
+    /// after the page's classic scripts, in order, before `DOMContentLoaded`.
+    fn run_module_script(&mut self, id: NodeId, net: &mut dyn Net) {
+        let (src, inline, page_url) = STATE.with(|s| {
+            let b = s.borrow();
+            let st = b.as_ref().expect("state");
+            (
+                st.doc.attr(id, "src").map(|u| st.url.join(u.trim())),
+                st.doc.text_content(id),
+                st.url.to_string(),
+            )
+        });
+        let (key, source) = match src {
+            Some(Ok(u)) => match net.fetch(FetchRequest {
+                method: "GET".to_owned(),
+                url: u.to_string(),
+                headers: Vec::new(),
+                body: None,
+            }) {
+                Ok(r) if (200..300).contains(&r.status) && r.body.len() <= MAX_SCRIPT_BYTES * 8 => {
+                    let mut k = u;
+                    k.set_fragment(None);
+                    (k.to_string(), r.body)
+                }
+                Ok(r) => {
+                    self.note_error(&format!(
+                        "a module could not be loaded: status {}",
+                        r.status
+                    ));
+                    return;
+                }
+                Err(e) => {
+                    self.note_error(&format!("a module could not be loaded: {e}"));
+                    return;
+                }
+            },
+            Some(Err(_)) => {
+                self.note_error("a module has an unusable address");
+                return;
+            }
+            None => (format!("{page_url}#inline-module-{}", id.0), inline),
+        };
+        self.modules.insert(&key, source.clone());
+        let mut errors = Vec::new();
+        modules::prefetch(&self.modules, &key, &source, net, &mut errors);
+        for e in errors {
+            self.note_error(&e);
+        }
+        let module = match self.modules.module_at(&key, &mut self.ctx) {
+            Ok(m) => m,
+            Err(e) => {
+                self.note_error(&clip(&e.to_string()));
+                return;
+            }
+        };
+        self.eval(&format!("__ek.setScript({})", id.0));
+        let promise = module.load_link_evaluate(&mut self.ctx);
+        self.pump(net);
+        self.eval("__ek.setScript(-1)");
+        if let boa_engine::builtins::promise::PromiseState::Rejected(v) = promise.state() {
+            let text = v
+                .to_string(&mut self.ctx)
+                .map(|s| s.to_std_string_escaped())
+                .unwrap_or_else(|_| "a module failed".to_owned());
+            self.note_error(&clip(&text));
+        }
+        STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);
     }
 
     fn note_unsupported(&mut self, what: &'static str) {

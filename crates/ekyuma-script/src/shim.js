@@ -223,11 +223,41 @@
         has: (_, k) => typeof k === 'string' && N('attr', el.__id, 'data-' + k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase())) !== null,
       });
     }
-    get attributes() { const a = N('attrs', this.__id); const out = []; for (let i = 0; i < a.length; i += 2) out.push({ name: a[i], value: a[i + 1] }); return out; }
+    get attributes() {
+      const id = this.__id;
+      const fresh = () => { const a = N('attrs', id); const out = []; for (let i = 0; i < a.length; i += 2) out.push({ name: a[i], value: a[i + 1] }); return out; };
+      return new Proxy([], {
+        get(_, k) {
+          const a = fresh();
+          if (k === 'item') return (i) => a[i] || null;
+          if (k === 'getNamedItem') return (n) => a.find((x) => x.name === String(n).toLowerCase()) || null;
+          const v = a[k];
+          return typeof v === 'function' ? v.bind(a) : v;
+        },
+        has(_, k) { return k in fresh(); },
+      });
+    }
     getAttribute(n) { return N('attr', this.__id, String(n).toLowerCase()); }
     setAttribute(n, v) { N('setattr', this.__id, String(n).toLowerCase(), String(v)); }
     removeAttribute(n) { N('rmattr', this.__id, String(n).toLowerCase()); }
     hasAttribute(n) { return N('attr', this.__id, String(n).toLowerCase()) !== null; }
+    removeAttributeNode(a) { this.removeAttribute(a.name); return a; }
+    getAttributeNode(n) { const v = this.getAttribute(n); return v === null ? null : { name: String(n).toLowerCase(), value: v }; }
+    setAttributeNode(a) { this.setAttribute(a.name, a.value); return null; }
+    setAttributeNS(_ns, n, v) { this.setAttribute(String(n).replace(/^.*:/, ''), v); }
+    getAttributeNS(_ns, n) { return this.getAttribute(n); }
+    removeAttributeNS(_ns, n) { this.removeAttribute(n); }
+    hasAttributeNS(_ns, n) { return this.hasAttribute(n); }
+    hasAttributes() { return this.attributes.length > 0; }
+    insertAdjacentHTML(pos, html) {
+      const t = document.createElement('template'); t.innerHTML = String(html);
+      const kids = t.childNodes;
+      if (pos === 'beforeend') for (const k of kids) this.appendChild(k);
+      else if (pos === 'afterbegin') { const f = this.firstChild; for (const k of kids) this.insertBefore(k, f); }
+      else if (pos === 'beforebegin') { const p = this.parentNode; if (p) for (const k of kids) p.insertBefore(k, this); }
+      else if (pos === 'afterend') { const p = this.parentNode; const n = this.nextSibling; if (p) for (const k of kids) p.insertBefore(k, n); }
+    }
+    insertAdjacentElement(pos, el) { if (pos === 'beforeend') this.appendChild(el); else if (pos === 'afterbegin') this.insertBefore(el, this.firstChild); else if (pos === 'beforebegin' && this.parentNode) this.parentNode.insertBefore(el, this); else if (pos === 'afterend' && this.parentNode) this.parentNode.insertBefore(el, this.nextSibling); return el; }
     toggleAttribute(n, force) { const has = this.hasAttribute(n); const want = force === undefined ? !has : !!force; if (want && !has) this.setAttribute(n, ''); if (!want && has) this.removeAttribute(n); return want; }
     getAttributeNames() { return this.attributes.map((a) => a.name); }
     get innerHTML() { return N('inner', this.__id); }
@@ -287,6 +317,11 @@
     get activeElement() { return this.body; }
     get currentScript() { return currentScript; }
     createElement(t) { return wrap(N('create', String(t))); }
+    createElementNS(_ns, t) { return this.createElement(t); }
+    importNode(n, deep) { return n.cloneNode(!!deep); }
+    adoptNode(n) { return n; }
+    elementFromPoint() { return null; }
+    createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t; } }; }
     createTextNode(s) { return wrap(N('textnode', String(s))); }
     createComment(s) { return wrap(N('commentnode', String(s))); }
     createDocumentFragment() { return this.createElement('template'); }
@@ -300,12 +335,92 @@
     let w = cache.get(id);
     if (!w) {
       const t = N('type', id);
-      const P = t === 1 ? HTMLElement : t === 3 ? Text : t === 8 ? Comment : t === 9 ? Document : Node;
+      const P = t === 1 ? (TAG_CLASS[N('tag', id)] || HTMLElement) : t === 3 ? Text : t === 8 ? Comment : t === 9 ? Document : Node;
       w = Object.create(P.prototype);
       Object.defineProperty(w, '__id', { value: id });
       cache.set(id, w);
     }
     return w;
+  }
+
+  const TAG_CLASS = {};
+  const tagClasses = {};
+  for (const [cls, tags] of Object.entries({
+    HTMLInputElement: 'input', HTMLButtonElement: 'button', HTMLFormElement: 'form', HTMLAnchorElement: 'a',
+    HTMLTextAreaElement: 'textarea', HTMLSelectElement: 'select', HTMLOptionElement: 'option', HTMLLabelElement: 'label',
+    HTMLImageElement: 'img', HTMLDivElement: 'div', HTMLSpanElement: 'span', HTMLParagraphElement: 'p',
+    HTMLTemplateElement: 'template', HTMLScriptElement: 'script', HTMLStyleElement: 'style', HTMLLinkElement: 'link',
+    HTMLBodyElement: 'body', HTMLHeadElement: 'head', HTMLHtmlElement: 'html', HTMLIFrameElement: 'iframe',
+    HTMLCanvasElement: 'canvas', HTMLTableElement: 'table', HTMLUListElement: 'ul', HTMLLIElement: 'li',
+  })) {
+    const C = { [cls]: class extends HTMLElement {} }[cls];
+    tagClasses[cls] = C;
+    for (const t of tags.split(' ')) TAG_CLASS[t] = C;
+  }
+  class SVGElement extends Element {}
+  class DocumentFragment extends Node {}
+  class PointerEvent extends MouseEvent {}
+  class DOMException extends Error {
+    constructor(m, n) { super(m); this.name = n || 'Error'; this.code = 0; }
+  }
+  class Blob {
+    constructor(parts, o) { this.__t = (parts || []).map((p) => (typeof p === 'string' ? p : p && p.__t !== undefined ? p.__t : String(p))).join(''); this.type = (o && o.type) || ''; }
+    get size() { return this.__t.length; }
+    text() { return Promise.resolve(this.__t); }
+    arrayBuffer() { return Promise.resolve(new g.TextEncoder().encode(this.__t).buffer); }
+    slice(a, b, t) { const x = new Blob([this.__t.slice(a, b)], { type: t || '' }); return x; }
+  }
+  class File extends Blob {
+    constructor(parts, name, o) { super(parts, o); this.name = String(name); this.lastModified = (o && o.lastModified) || 0; }
+  }
+  class FileReader extends EventTarget {
+    readAsText(b) { this.result = b.__t; Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
+    readAsDataURL(b) { this.result = 'data:' + (b.type || 'application/octet-stream') + ';base64,' + g.btoa(b.__t); Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
+  }
+  class FormData {
+    constructor(form) {
+      this.__e = [];
+      if (form && form.querySelectorAll) {
+        for (const el of form.querySelectorAll('input,select,textarea')) {
+          const n = el.getAttribute('name');
+          if (!n || el.disabled) continue;
+          const ty = (el.getAttribute('type') || '').toLowerCase();
+          if ((ty === 'checkbox' || ty === 'radio') && !el.checked) continue;
+          if (ty === 'submit' || ty === 'button' || ty === 'file') continue;
+          this.__e.push([n, el.value]);
+        }
+      }
+    }
+    append(k, v) { this.__e.push([String(k), v]); }
+    set(k, v) { this.delete(k); this.append(k, v); }
+    get(k) { const e = this.__e.find((x) => x[0] === String(k)); return e ? e[1] : null; }
+    getAll(k) { return this.__e.filter((x) => x[0] === String(k)).map((x) => x[1]); }
+    has(k) { return this.__e.some((x) => x[0] === String(k)); }
+    delete(k) { this.__e = this.__e.filter((x) => x[0] !== String(k)); }
+    forEach(f) { for (const [k, v] of this.__e) f(v, k, this); }
+    entries() { return this.__e.map((x) => [x[0], x[1]])[Symbol.iterator](); }
+    keys() { return this.__e.map((x) => x[0])[Symbol.iterator](); }
+    values() { return this.__e.map((x) => x[1])[Symbol.iterator](); }
+    [Symbol.iterator]() { return this.entries(); }
+  }
+  class MessagePort extends EventTarget {
+    postMessage(d) { const o = this.__o; Promise.resolve().then(() => { const e = new Event('message'); e.data = d; if (o.onmessage) o.onmessage(e); o.dispatchEvent(e); }); }
+    start() {} close() {}
+  }
+  class MessageChannel {
+    constructor() { this.port1 = new MessagePort(); this.port2 = new MessagePort(); this.port1.__o = this.port2; this.port2.__o = this.port1; }
+  }
+  class DOMParser {
+    parseFromString(s) { const d = g.document.createElement('div'); d.innerHTML = String(s); return { body: d, documentElement: d, querySelector: (q) => d.querySelector(q), querySelectorAll: (q) => d.querySelectorAll(q) }; }
+  }
+  const stream = (name) => ({ [name]: class { constructor() { throw new TypeError(name + ' is not available'); } } })[name];
+  g.ReadableStream = stream('ReadableStream'); g.WritableStream = stream('WritableStream'); g.TransformStream = stream('TransformStream');
+  g.CompressionStream = stream('CompressionStream'); g.DecompressionStream = stream('DecompressionStream');
+  g.WebAssembly = { Module: class Module { constructor() { throw new g.WebAssembly.CompileError('WebAssembly is not available'); } }, Instance: class Instance {}, CompileError: class CompileError extends Error {}, RuntimeError: class RuntimeError extends Error {}, LinkError: class LinkError extends Error {}, compile() { return Promise.reject(new g.WebAssembly.CompileError('WebAssembly is not available')); }, instantiate() { return Promise.reject(new g.WebAssembly.CompileError('WebAssembly is not available')); }, validate: () => false };
+  g.Image = function Image() { return g.document.createElement('img'); };
+  g.Option = function Option(text, value) { const o = g.document.createElement('option'); if (text !== undefined) o.textContent = text; if (value !== undefined) o.setAttribute('value', value); return o; };
+  for (const [k, v] of Object.entries({ ...tagClasses, SVGElement, DocumentFragment, PointerEvent, DOMException, Blob, File, FileReader, FormData, MessagePort, MessageChannel, DOMParser })) {
+    Object.defineProperty(g, k, { value: v, writable: true, configurable: true });
   }
 
   let state = 'loading';
@@ -342,7 +457,7 @@
 
   const console = {};
   for (const level of ['log', 'info', 'debug', 'warn', 'error', 'trace']) {
-    console[level] = (...a) => N('log', level, a.map((x) => { try { return typeof x === 'string' ? x : JSON.stringify(x); } catch (_e) { return String(x); } }).join(' '));
+    console[level] = (...a) => N('log', level, a.map((x) => { try { return typeof x === 'string' ? x : x instanceof Error ? String(x) + ' | ' + String(x.stack).split('\n').slice(0, 5).join(' / ') : JSON.stringify(x); } catch (_e) { return String(x); } }).join(' '));
   }
   console.assert = (c, ...a) => { if (!c) console.error('Assertion failed', ...a); };
   console.dir = console.table = console.group = console.groupEnd = console.time = console.timeEnd = () => {};
@@ -507,8 +622,120 @@
     }
   };
   g.XMLHttpRequest.UNSENT = 0; g.XMLHttpRequest.OPENED = 1; g.XMLHttpRequest.DONE = 4;
-  g.WebSocket = class { constructor() { throw new TypeError('WebSocket is not available'); } };
+  g.WebSocket = class WebSocket extends EventTarget {
+    constructor(url) { super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; setTimeout(() => { this.readyState = 3; const e = new Event('error'); if (this.onerror) this.onerror(e); this.dispatchEvent(e); const c = new Event('close'); c.code = 1006; c.wasClean = false; if (this.onclose) this.onclose(c); this.dispatchEvent(c); }, 0); }
+    send() { throw new g.DOMException('WebSocket is not open', 'InvalidStateError'); }
+    close() { this.readyState = 3; }
+  };
   g.Worker = class { constructor() { throw new TypeError('Worker is not available'); } };
+  // ---- small platform pieces apps expect to find
+  g.TextEncoder = class TextEncoder {
+    get encoding() { return 'utf-8'; }
+    encode(str = '') {
+      const s = String(str); const out = [];
+      for (let i = 0; i < s.length; i++) {
+        let c = s.codePointAt(i);
+        if (c > 0xffff) i++;
+        if (c >= 0xd800 && c <= 0xdfff) c = 0xfffd;
+        if (c < 0x80) out.push(c);
+        else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
+        else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+        else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
+      }
+      return Uint8Array.from(out);
+    }
+    encodeInto(str, dest) { const b = this.encode(str); const n = Math.min(b.length, dest.length); dest.set(b.subarray(0, n)); return { read: str.length, written: n }; }
+  };
+  g.TextDecoder = class TextDecoder {
+    constructor(label) { this.encoding = String(label || 'utf-8').toLowerCase(); }
+    decode(buf) {
+      if (buf === undefined) return '';
+      const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+      let out = '';
+      for (let i = 0; i < b.length;) {
+        const c = b[i++];
+        let cp;
+        if (c < 0x80) cp = c;
+        else if (c >= 0xc0 && c < 0xe0 && i < b.length) cp = ((c & 31) << 6) | (b[i++] & 63);
+        else if (c >= 0xe0 && c < 0xf0 && i + 1 < b.length) { cp = ((c & 15) << 12) | ((b[i] & 63) << 6) | (b[i + 1] & 63); i += 2; }
+        else if (c >= 0xf0 && i + 2 < b.length) { cp = ((c & 7) << 18) | ((b[i] & 63) << 12) | ((b[i + 1] & 63) << 6) | (b[i + 2] & 63); i += 3; }
+        else cp = 0xfffd;
+        out += String.fromCodePoint(cp);
+      }
+      return out;
+    }
+  };
+  const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  g.btoa = (s) => {
+    s = String(s); let out = '';
+    for (let i = 0; i < s.length; i += 3) {
+      const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
+      if (a > 255 || b > 255 || c > 255) throw new Error('InvalidCharacterError');
+      out += B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)] + (i + 1 < s.length ? B64[((b & 15) << 2) | ((c || 0) >> 6)] : '=') + (i + 2 < s.length ? B64[c & 63] : '=');
+    }
+    return out;
+  };
+  g.atob = (s) => {
+    s = String(s).replace(/[\s=]+/g, ''); let out = '';
+    for (let i = 0; i < s.length; i += 4) {
+      const n = [0, 1, 2, 3].map((k) => (i + k < s.length ? B64.indexOf(s[i + k]) : -1));
+      if (n[0] < 0 || n[1] < 0) throw new Error('InvalidCharacterError');
+      out += String.fromCharCode((n[0] << 2) | (n[1] >> 4));
+      if (n[2] >= 0) out += String.fromCharCode(((n[1] & 15) << 4) | (n[2] >> 2));
+      if (n[3] >= 0) out += String.fromCharCode(((n[2] & 3) << 6) | n[3]);
+    }
+    return out;
+  };
+  g.structuredClone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
+  g.crypto = {
+    getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256 ** (a.BYTES_PER_ELEMENT || 1)); return a; },
+    randomUUID() { const h = () => Math.floor(Math.random() * 65536).toString(16).padStart(4, '0'); return h() + h() + '-' + h() + '-4' + h().slice(1) + '-a' + h().slice(1) + '-' + h() + h() + h(); },
+    subtle: {},
+  };
+  g.BroadcastChannel = class BroadcastChannel { constructor(n) { this.name = n; } postMessage() {} close() {} addEventListener() {} removeEventListener() {} };
+  g.Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
+  g.AbortSignal = class AbortSignal {};
+  g.CSS = { supports: () => false, escape: (s) => String(s) };
+  g.postMessage = function (data) { g.setTimeout(() => { const ev = new Event('message'); ev.data = data; ev.origin = g.location.origin; g.dispatchEvent(ev); }, 0); };
+  // A small English-only Intl: enough for apps that format dates and numbers, never a source of
+  // locale-dependent behaviour (a run is the same on every machine).
+  if (typeof g.Intl === 'undefined') {
+    const pad = (n, w = 2) => String(n).padStart(w, '0');
+    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+    class DateTimeFormat {
+      constructor(_l, o) { this.o = o || {}; }
+      format(d) {
+        const x = d === undefined ? new Date() : new Date(d); const o = this.o;
+        if (o.month === 'long' || o.month === 'short') { const m = MONTHS[x.getUTCMonth()]; return (o.month === 'short' ? m.slice(0, 3) : m) + (o.day ? ' ' + x.getUTCDate() : '') + (o.year ? ', ' + x.getUTCFullYear() : ''); }
+        if (o.hour || o.timeStyle) return pad(x.getUTCHours()) + ':' + pad(x.getUTCMinutes());
+        return x.getUTCFullYear() + '-' + pad(x.getUTCMonth() + 1) + '-' + pad(x.getUTCDate());
+      }
+      formatToParts(d) { return [{ type: 'literal', value: this.format(d) }]; }
+      resolvedOptions() { return { locale: 'en', calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }; }
+      static supportedLocalesOf() { return ['en']; }
+    }
+    class NumberFormat {
+      constructor(_l, o) { this.o = o || {}; }
+      format(n) {
+        const o = this.o; const max = o.maximumFractionDigits !== undefined ? o.maximumFractionDigits : (o.style === 'currency' ? 2 : 3);
+        const min = o.minimumFractionDigits !== undefined ? o.minimumFractionDigits : (o.style === 'currency' ? 2 : 0);
+        let s = Number(n).toFixed(Math.max(min, Math.min(max, 20)));
+        if (s.includes('.')) { let [i, f] = s.split('.'); while (f.length > min && f.endsWith('0')) f = f.slice(0, -1); s = f.length ? i + '.' + f : i; }
+        const neg = s.startsWith('-'); if (neg) s = s.slice(1);
+        const [i, f] = s.split('.'); const grouped = o.useGrouping === false ? i : i.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+        return (neg ? '-' : '') + (o.style === 'currency' ? (o.currency || '') + ' ' : '') + grouped + (f ? '.' + f : '') + (o.style === 'percent' ? '%' : '');
+      }
+      formatToParts(n) { return [{ type: 'literal', value: this.format(n) }]; }
+      resolvedOptions() { return { locale: 'en', numberingSystem: 'latn' }; }
+      static supportedLocalesOf() { return ['en']; }
+    }
+    class Collator { constructor(_l, o) { this.o = o || {}; } compare(a, b) { a = String(a); b = String(b); if (this.o.sensitivity === 'base' || this.o.sensitivity === 'accent') { a = a.toLowerCase(); b = b.toLowerCase(); } return a < b ? -1 : a > b ? 1 : 0; } resolvedOptions() { return { locale: 'en' }; } static supportedLocalesOf() { return ['en']; } }
+    class PluralRules { select(n) { return n === 1 ? 'one' : 'other'; } resolvedOptions() { return { locale: 'en' }; } static supportedLocalesOf() { return ['en']; } }
+    class RelativeTimeFormat { format(v, u) { const a = Math.abs(v); const unit = String(u).replace(/s$/, '') + (a === 1 ? '' : 's'); return v < 0 ? a + ' ' + unit + ' ago' : 'in ' + a + ' ' + unit; } static supportedLocalesOf() { return ['en']; } }
+    class ListFormat { constructor(_l, o) { this.o = o || {}; } format(l) { l = [...l]; const w = this.o.type === 'disjunction' ? 'or' : 'and'; return l.length < 3 ? l.join(' ' + w + ' ') : l.slice(0, -1).join(', ') + ', ' + w + ' ' + l[l.length - 1]; } static supportedLocalesOf() { return ['en']; } }
+    class Segmenter { segment(s) { const out = Array.from(String(s)).map((c, i) => ({ segment: c, index: i, input: s })); return out; } static supportedLocalesOf() { return ['en']; } }
+    g.Intl = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
+  }
   g.alert = g.confirm = g.prompt = () => undefined;
 
   // Deterministic Math.random: the seed is a run input.

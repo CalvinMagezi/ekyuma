@@ -242,12 +242,77 @@ fn scripts_added_by_scripts_run_but_innerhtml_ones_do_not() {
 }
 
 #[test]
-fn module_scripts_are_named_as_unsupported() {
+fn json_scripts_are_data_not_code() {
     let (_rt, r) = run(
-        "<body><script type=module>import x from './x.js'</script><script type=application/json>{}</script></body>",
+        "<body><script type=application/json>{}</script><script type=importmap>{}</script></body>",
     );
     assert_eq!(r.scripts_run, 0);
-    assert_eq!(r.unsupported, ["module scripts"]);
+    assert!(r.errors.is_empty());
+}
+
+#[test]
+fn module_scripts_import_each_other_through_the_net() {
+    let mut rt = start(
+        "<body><p id=o></p><script type=module src='/main.js'></script><script type=module>import { twice } from '/lib/util.js'; document.getElementById('o').dataset.inline = String(twice(4));</script></body>",
+    );
+    let mut net = Canned::with(&[
+        (
+            "https://app.example.com/main.js",
+            200,
+            "import { name } from './lib/name.js'; import def, * as ns from './lib/util.js'; export const x = 1;\nconst lazy = await import('./lib/lazy.js');\ndocument.getElementById('o').textContent = name + ' ' + def() + ' ' + ns.twice(2) + ' ' + lazy.late + ' ' + import.meta.url;",
+        ),
+        (
+            "https://app.example.com/lib/name.js",
+            200,
+            "export const name = 'mod';",
+        ),
+        (
+            "https://app.example.com/lib/util.js",
+            200,
+            "import { name } from './name.js'; export const twice = (n) => n * 2; export default () => 'def-' + name;",
+        ),
+        (
+            "https://app.example.com/lib/lazy.js",
+            200,
+            "export const late = 'lazy-ok';",
+        ),
+    ]);
+    let r = rt.run_page_scripts(&mut net);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(r.scripts_run, 2);
+    assert_eq!(
+        text_of(&rt, "o"),
+        "mod def-mod 4 lazy-ok https://app.example.com/main.js"
+    );
+    rt.with_document(|d| {
+        let n = d.element_by_id("o").unwrap();
+        assert_eq!(d.attr(n, "data-inline"), Some("8"));
+    });
+    // Each module was fetched once.
+    let mut asked: Vec<&str> = net.seen.iter().map(|q| q.url.as_str()).collect();
+    asked.sort();
+    asked.dedup();
+    assert_eq!(asked.len(), net.seen.len());
+}
+
+#[test]
+fn a_module_that_cannot_load_or_throws_is_reported() {
+    let mut rt = start(
+        "<body><script type=module src='/bad.js'></script><script type=module>throw new Error('module boom');</script><script type=module>import 'react';</script></body>",
+    );
+    let mut net = Canned::with(&[("https://app.example.com/bad.js", 200, "import './gone.js';")]);
+    let r = rt.run_page_scripts(&mut net);
+    assert_eq!(r.errors.len(), 3, "{:?}", r.errors);
+    assert!(r.errors.iter().any(|e| e.contains("module boom")));
+}
+
+#[test]
+fn classic_scripts_run_before_modules_and_modules_before_load() {
+    let (rt, r) = run(
+        "<body><pre id=o></pre><script type=module>window.order.push('module');</script><script>window.order = ['classic']; window.addEventListener('load', () => { document.getElementById('o').textContent = window.order.join(','); });</script></body>",
+    );
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "classic,module");
 }
 
 #[test]
@@ -515,4 +580,85 @@ fn element_click_from_a_script_queues_the_default_action() {
         "<body><a id=a href='/x'>x</a><script>document.getElementById('a').click();</script></body>",
     );
     assert_eq!(r.clicks.len(), 1);
+}
+
+#[test]
+fn platform_classes_exist_and_elements_are_instances_of_their_tag_class() {
+    let (_rt, r) = run(
+        "<body><input id=i><button id=b></button><form id=f></form><a id=a href='/x'></a><script>
+        const d = (id) => document.getElementById(id);
+        console.log([
+          d('i') instanceof HTMLInputElement, d('b') instanceof HTMLButtonElement,
+          d('f') instanceof HTMLFormElement, d('a') instanceof HTMLAnchorElement,
+          d('i') instanceof HTMLElement, d('b') instanceof HTMLInputElement,
+          typeof SVGElement, typeof DocumentFragment, typeof PointerEvent, typeof DOMException,
+          typeof Blob, typeof File, typeof FileReader, typeof MessageChannel, typeof DOMParser,
+          typeof WebAssembly, typeof ReadableStream,
+        ].join(' '));
+        </script></body>",
+    );
+    assert_eq!(
+        r.console[0].1,
+        "true true true true true false function function function function function function function function function object function"
+    );
+}
+
+#[test]
+fn feature_detection_for_missing_apis_answers_no() {
+    let (_rt, r) = run(
+        "<body><script>console.log(String('serviceWorker' in navigator) + ' ' + String('bluetooth' in navigator));</script></body>",
+    );
+    assert_eq!(r.console[0].1, "false false");
+}
+
+#[test]
+fn attributes_are_live_so_the_clear_loop_react_uses_terminates() {
+    let (_rt, r) = run("<body><div id=a x=1 y=2 z=3></div><script>
+        const a = document.getElementById('a'); const at = a.attributes;
+        while (at.length) a.removeAttributeNode(at[0]);
+        console.log(a.outerHTML);
+        </script></body>");
+    assert_eq!(r.console[0].1, "<div></div>");
+}
+
+#[test]
+fn form_data_blob_and_file_work_without_a_network() {
+    let (_rt, r) = run("<body><form id=f><input name=u value=ann><input name=c type=checkbox><input name=k type=checkbox checked value=on></form><script>
+        const fd = new FormData(document.getElementById('f'));
+        fd.append('extra', '1');
+        const b = new Blob(['ab', 'cd'], { type: 'text/plain' });
+        const f = new File(['xyz'], 'n.txt');
+        console.log([fd.get('u'), fd.has('c'), fd.get('k'), fd.getAll('extra').length, b.size, b.type, f.name, f.size].join('|'));
+        </script></body>");
+    assert_eq!(r.console[0].1, "ann|false|on|1|4|text/plain|n.txt|3");
+}
+
+#[test]
+fn namespace_and_adjacent_insertion_helpers_exist() {
+    let (_rt, r) = run("<body><div id=a><b>x</b></div><script>
+        const a = document.getElementById('a');
+        const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        a.appendChild(s); s.setAttributeNS(null, 'viewBox', '0 0 1 1');
+        a.insertAdjacentHTML('afterbegin', '<i>1</i>'); a.insertAdjacentHTML('beforeend', '<u>2</u>');
+        console.log(a.innerHTML);
+        </script></body>");
+    assert!(
+        r.console[0].1.starts_with("<i>1</i><b>x</b><svg"),
+        "{}",
+        r.console[0].1
+    );
+    assert!(r.console[0].1.ends_with("<u>2</u>"));
+}
+
+#[test]
+fn a_web_socket_fails_to_open_instead_of_throwing() {
+    let (mut rt, r) = run("<body><script>
+        const w = new WebSocket('wss://app.example.com/live');
+        w.onerror = () => console.log('error'); w.onclose = () => console.log('close ' + w.readyState);
+        </script></body>");
+    let mut net = no_net();
+    let mut all: Vec<String> = r.console.iter().map(|c| c.1.clone()).collect();
+    let more = rt.settle(100, &mut net);
+    all.extend(more.console.iter().map(|c| c.1.clone()));
+    assert_eq!(all, vec!["error".to_owned(), "close 3".to_owned()]);
 }
