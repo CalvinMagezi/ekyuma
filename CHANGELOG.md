@@ -4,6 +4,10 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.1
+
+- `ekyuma_tool::run_worker(args)`: the worker's entry point as a library function, so a host can run the worker as a subcommand of its own binary instead of installing a second one. The `ekyuma` binary is now one line over it. Protocol version is still 1.
+
 ## 0.1.0
 
 First version HQ can build in. Stage 1 of the roadmap: no layout and no scripts yet, so it reads and

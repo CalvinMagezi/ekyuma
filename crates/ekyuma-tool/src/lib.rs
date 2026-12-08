@@ -9,6 +9,8 @@
 
 mod protocol;
 mod server;
+mod worker;
 
 pub use protocol::{PROTOCOL, Request, hello_line};
 pub use server::{Limits, serve};
+pub use worker::run_worker;
