@@ -1,0 +1,321 @@
+//! The one native function the shim calls: `__ek(op, ...args)`. Each op is a small, checked
+//! operation on the document in [`STATE`].
+
+use boa_engine::object::builtins::JsArray;
+use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue};
+use ekyuma_dom::{EditError, NodeId, NodeKind};
+
+use crate::{MAX_CONSOLE, MAX_ERRORS, STATE, State, clip};
+
+fn throw(msg: impl Into<String>) -> JsError {
+    JsNativeError::typ().with_message(msg.into()).into()
+}
+
+fn text(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<String> {
+    let v = args.get(i).cloned().unwrap_or(JsValue::undefined());
+    Ok(v.to_string(ctx)?.to_std_string_escaped())
+}
+
+fn num(args: &[JsValue], i: usize) -> JsResult<f64> {
+    args.get(i)
+        .and_then(JsValue::as_number)
+        .ok_or_else(|| throw("expected a number"))
+}
+
+fn node(args: &[JsValue], i: usize, st: &State) -> JsResult<NodeId> {
+    let n = num(args, i)?;
+    if n < 0.0 || n >= st.doc.len() as f64 || n.fract() != 0.0 {
+        return Err(throw("no such node"));
+    }
+    Ok(NodeId(n as u32))
+}
+
+fn opt(n: Option<NodeId>) -> JsValue {
+    JsValue::from(n.map_or(-1.0, |n| f64::from(n.0)))
+}
+
+fn edit_err(e: EditError) -> JsError {
+    JsNativeError::error()
+        .with_message(format!("HierarchyRequestError: {e}"))
+        .into()
+}
+
+fn string(s: &str) -> JsValue {
+    JsValue::from(JsString::from(s))
+}
+
+fn ids(list: Vec<NodeId>, ctx: &mut Context) -> JsResult<JsValue> {
+    let arr = JsArray::from_iter(list.into_iter().map(|n| JsValue::from(f64::from(n.0))), ctx);
+    Ok(arr.into())
+}
+
+pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let op = text(args, 0, ctx)?;
+    // Strings are converted before the state is borrowed: converting may run page code.
+    let s1 = if args.len() > 2
+        && !matches!(
+            op.as_str(),
+            "insert" | "append" | "clone" | "qs" | "setchecked"
+        ) {
+        Some(text(args, 2, ctx)?)
+    } else {
+        None
+    };
+    let s0 = match op.as_str() {
+        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart" => {
+            text(args, 1, ctx).ok()
+        }
+        _ => None,
+    };
+    let sel = if op == "qs" || op == "matches" || op == "closest" {
+        Some(text(args, 2, ctx)?)
+    } else {
+        None
+    };
+    // `log` carries its text in slot 2 and `setattr` its value in slot 3.
+    let log_text = match op.as_str() {
+        "log" => Some(text(args, 2, ctx)?),
+        "setattr" => Some(text(args, 3, ctx)?),
+        _ => None,
+    };
+    STATE.with(|cell| {
+        let mut guard = cell.borrow_mut();
+        let st = guard.as_mut().ok_or_else(|| throw("no page"))?;
+        dispatch(&op, args, st, s0, s1, sel, log_text, ctx)
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn dispatch(
+    op: &str,
+    args: &[JsValue],
+    st: &mut State,
+    s0: Option<String>,
+    s1: Option<String>,
+    sel: Option<String>,
+    log_text: Option<String>,
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
+    let one = || s0.clone().unwrap_or_default();
+    let two = || s1.clone().unwrap_or_default();
+    match op {
+        "seed" => Ok(JsValue::from(f64::from(st.cfg.seed))),
+        "epoch" => Ok(JsValue::from(st.cfg.epoch_ms as f64)),
+        "useragent" => Ok(string(&st.cfg.user_agent)),
+        "urlpart" => {
+            let u = &st.url;
+            let v = match one().as_str() {
+                "href" => u.as_str().to_owned(),
+                "origin" => u.origin().ascii_serialization(),
+                "protocol" => format!("{}:", u.scheme()),
+                "host" => match u.port() {
+                    Some(p) => format!("{}:{p}", u.host_str().unwrap_or("")),
+                    None => u.host_str().unwrap_or("").to_owned(),
+                },
+                "hostname" => u.host_str().unwrap_or("").to_owned(),
+                "port" => u.port().map(|p| p.to_string()).unwrap_or_default(),
+                "pathname" => u.path().to_owned(),
+                "search" => u
+                    .query()
+                    .filter(|q| !q.is_empty())
+                    .map(|q| format!("?{q}"))
+                    .unwrap_or_default(),
+                "hash" => u
+                    .fragment()
+                    .filter(|f| !f.is_empty())
+                    .map(|f| format!("#{f}"))
+                    .unwrap_or_default(),
+                _ => String::new(),
+            };
+            Ok(string(&v))
+        }
+        "type" => {
+            let n = node(args, 1, st)?;
+            Ok(JsValue::from(match st.doc.kind(n) {
+                NodeKind::Element(_) => 1,
+                NodeKind::Text(_) => 3,
+                NodeKind::Comment(_) => 8,
+                NodeKind::Document => 9,
+                NodeKind::Doctype { .. } => 10,
+                NodeKind::ProcessingInstruction => 7,
+            }))
+        }
+        "tag" => {
+            let n = node(args, 1, st)?;
+            Ok(string(st.doc.tag(n).unwrap_or("")))
+        }
+        "parent" => Ok(opt(st.doc.parent(node(args, 1, st)?))),
+        "first" => Ok(opt(st.doc.first_child(node(args, 1, st)?))),
+        "last" => Ok(opt(st.doc.last_child(node(args, 1, st)?))),
+        "next" => Ok(opt(st.doc.next_sibling(node(args, 1, st)?))),
+        "prev" => Ok(opt(st.doc.previous_sibling(node(args, 1, st)?))),
+        "create" => {
+            let n = st.doc.create_element(&one()).map_err(edit_err)?;
+            Ok(opt(Some(n)))
+        }
+        "textnode" => Ok(opt(Some(st.doc.create_text(&one()).map_err(edit_err)?))),
+        "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),
+        "append" => {
+            let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
+            st.doc.append_child(p, c).map_err(edit_err)?;
+            Ok(JsValue::undefined())
+        }
+        "insert" => {
+            let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
+            let r = num(args, 3)?;
+            let reference = (r >= 0.0).then(|| node(args, 3, st)).transpose()?;
+            st.doc.insert_before(p, c, reference).map_err(edit_err)?;
+            Ok(JsValue::undefined())
+        }
+        "detach" => {
+            let n = node(args, 1, st)?;
+            st.doc.detach(n);
+            Ok(JsValue::undefined())
+        }
+        "attr" => {
+            let n = node(args, 1, st)?;
+            Ok(st.doc.attr(n, &two()).map_or(JsValue::null(), string))
+        }
+        "attrs" => {
+            let n = node(args, 1, st)?;
+            let mut flat = Vec::new();
+            if let Some(e) = st.doc.element(n) {
+                for (k, v) in e.attrs() {
+                    flat.push(string(k));
+                    flat.push(string(v));
+                }
+            }
+            Ok(JsArray::from_iter(flat, ctx).into())
+        }
+        "setattr" => {
+            let n = node(args, 1, st)?;
+            let v = log_text.unwrap_or_default();
+            st.doc.set_attr(n, &two(), &v);
+            Ok(JsValue::undefined())
+        }
+        "rmattr" => {
+            let n = node(args, 1, st)?;
+            st.doc.remove_attr(n, &two());
+            Ok(JsValue::undefined())
+        }
+        "data" => {
+            let n = node(args, 1, st)?;
+            Ok(string(st.doc.data(n).unwrap_or("")))
+        }
+        "setdata" => {
+            let n = node(args, 1, st)?;
+            st.doc.set_data(n, &two());
+            Ok(JsValue::undefined())
+        }
+        "text" => Ok(string(&st.doc.text_content(node(args, 1, st)?))),
+        "settext" => {
+            let n = node(args, 1, st)?;
+            st.doc.set_text_content(n, &two()).map_err(edit_err)?;
+            Ok(JsValue::undefined())
+        }
+        "inner" => Ok(string(&st.doc.inner_html(node(args, 1, st)?))),
+        "outer" => Ok(string(&st.doc.outer_html(node(args, 1, st)?))),
+        "setinner" => {
+            let n = node(args, 1, st)?;
+            st.doc.set_inner_html(n, &two()).map_err(edit_err)?;
+            // Scripts made by innerHTML never run, as in a browser.
+            for d in st.doc.descendants(n) {
+                if st.doc.tag(d) == Some("script") {
+                    st.no_run.insert(d.0);
+                }
+            }
+            Ok(JsValue::undefined())
+        }
+        "qs" => {
+            let n = node(args, 1, st)?;
+            let first = args.get(3).is_some_and(JsValue::to_boolean);
+            let sel = sel.unwrap_or_default();
+            let list = if first {
+                st.doc
+                    .query_selector(n, &sel)
+                    .map_err(|e| throw(e.to_string()))?
+                    .into_iter()
+                    .collect()
+            } else {
+                st.doc
+                    .query_selector_all(n, &sel)
+                    .map_err(|e| throw(e.to_string()))?
+            };
+            ids(list, ctx)
+        }
+        "matches" => {
+            let n = node(args, 1, st)?;
+            let sel = ekyuma_dom::Selector::parse(&sel.unwrap_or_default())
+                .map_err(|e| throw(e.to_string()))?;
+            Ok(JsValue::from(sel.matches(&st.doc, n)))
+        }
+        "closest" => {
+            let n = node(args, 1, st)?;
+            Ok(opt(st
+                .doc
+                .closest(n, &sel.unwrap_or_default())
+                .map_err(|e| throw(e.to_string()))?))
+        }
+        "clone" => {
+            let n = node(args, 1, st)?;
+            let deep = args.get(2).is_some_and(JsValue::to_boolean);
+            Ok(opt(Some(st.doc.clone_node(n, deep).map_err(edit_err)?)))
+        }
+        "byid" => Ok(opt(st.doc.element_by_id(&one()))),
+        "getvalue" => {
+            let n = node(args, 1, st)?;
+            if st.secret_fields.contains(&n.0) {
+                return Ok(string(""));
+            }
+            Ok(st.values.get(&n.0).map_or(JsValue::null(), |v| string(v)))
+        }
+        "setvalue" => {
+            let n = node(args, 1, st)?;
+            st.values.insert(n.0, two());
+            Ok(JsValue::undefined())
+        }
+        "getchecked" => {
+            let n = node(args, 1, st)?;
+            Ok(st
+                .checked
+                .get(&n.0)
+                .map_or(JsValue::null(), |b| JsValue::from(*b)))
+        }
+        "setchecked" => {
+            let n = node(args, 1, st)?;
+            let b = args.get(2).is_some_and(JsValue::to_boolean);
+            st.checked.insert(n.0, b);
+            Ok(JsValue::undefined())
+        }
+        "log" => {
+            if st.report.console.len() < MAX_CONSOLE {
+                st.report
+                    .console
+                    .push((one(), clip(&log_text.unwrap_or_default())));
+            }
+            Ok(JsValue::undefined())
+        }
+        "error" => {
+            if st.report.errors.len() < MAX_ERRORS {
+                st.report.errors.push(clip(&one()));
+            }
+            Ok(JsValue::undefined())
+        }
+        "nav" => {
+            st.report.navigation = Some(one());
+            Ok(JsValue::undefined())
+        }
+        "defaultclick" => {
+            let n = node(args, 1, st)?;
+            st.report.clicks.push(n);
+            Ok(JsValue::undefined())
+        }
+        "submit" => {
+            let n = node(args, 1, st)?;
+            st.report.submits.push(n);
+            Ok(JsValue::undefined())
+        }
+        "tick" => Ok(JsValue::undefined()),
+        _ => Err(throw(format!("unknown host operation {op}"))),
+    }
+}

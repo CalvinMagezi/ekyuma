@@ -15,4 +15,5 @@ ekyuma-net = { path = "../ekyuma-net" }
 ekyuma-connect = { path = "../ekyuma-connect" }
 ekyuma-dom = { path = "../ekyuma-dom" }
 ekyuma-snapshot = { path = "../ekyuma-snapshot" }
+ekyuma-script = { path = "../ekyuma-script" }
 url = "2"
