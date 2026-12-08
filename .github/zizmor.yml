@@ -1,0 +1,10 @@
+# Settings for zizmor, the workflow security linter (the `workflow-lint` job in ci.yml).
+# Anything listed here was reviewed; a new finding fails CI. Entries are `file:line`, so editing a
+# file can move a line and surface its finding again: update the number or fix the finding.
+rules:
+  # personal-data-pr.yml runs only after our own CI run started on a pull request from this
+  # repository (head_repository is checked), and executes nothing from the pull request: the scan
+  # script and baseline come from main, the pull request's files are read as text.
+  dangerous-triggers:
+    ignore:
+      - personal-data-pr.yml:10

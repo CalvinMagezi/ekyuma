@@ -1,0 +1,6 @@
+# Used by .github/workflows/ci.yml. Reviewed findings, if any ever need ignoring, are fingerprinted
+# in .gitleaksignore with a reason.
+title = "ekyuma gitleaks config"
+
+[extend]
+useDefault = true
