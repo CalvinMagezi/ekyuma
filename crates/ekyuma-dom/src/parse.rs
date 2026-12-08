@@ -6,6 +6,7 @@ use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{Attribute, QualName, parse_document};
 
 use crate::dom::{Document, Element, Node, NodeId, NodeKind};
+use crate::edit;
 
 struct Sink {
     nodes: RefCell<Vec<Node>>,
@@ -20,59 +21,15 @@ impl Sink {
     }
 
     fn detach(&self, id: NodeId) {
-        let mut nodes = self.nodes.borrow_mut();
-        let (parent, prev, next) = {
-            let n = &mut nodes[id.0 as usize];
-            (n.parent.take(), n.prev.take(), n.next.take())
-        };
-        match next {
-            Some(nx) => nodes[nx.0 as usize].prev = prev,
-            None => {
-                if let Some(p) = parent {
-                    nodes[p.0 as usize].last_child = prev;
-                }
-            }
-        }
-        match prev {
-            Some(pv) => nodes[pv.0 as usize].next = next,
-            None => {
-                if let Some(p) = parent {
-                    nodes[p.0 as usize].first_child = next;
-                }
-            }
-        }
+        edit::detach(&mut self.nodes.borrow_mut(), id);
     }
 
     fn append_node(&self, parent: NodeId, child: NodeId) {
-        self.detach(child);
-        let mut nodes = self.nodes.borrow_mut();
-        let last = nodes[parent.0 as usize].last_child;
-        nodes[child.0 as usize].parent = Some(parent);
-        nodes[child.0 as usize].prev = last;
-        match last {
-            Some(l) => nodes[l.0 as usize].next = Some(child),
-            None => nodes[parent.0 as usize].first_child = Some(child),
-        }
-        nodes[parent.0 as usize].last_child = Some(child);
+        edit::append(&mut self.nodes.borrow_mut(), parent, child);
     }
 
     fn insert_before(&self, sibling: NodeId, new: NodeId) {
-        self.detach(new);
-        let mut nodes = self.nodes.borrow_mut();
-        let parent = nodes[sibling.0 as usize].parent;
-        let prev = nodes[sibling.0 as usize].prev;
-        nodes[new.0 as usize].parent = parent;
-        nodes[new.0 as usize].next = Some(sibling);
-        nodes[new.0 as usize].prev = prev;
-        nodes[sibling.0 as usize].prev = Some(new);
-        match prev {
-            Some(pv) => nodes[pv.0 as usize].next = Some(new),
-            None => {
-                if let Some(p) = parent {
-                    nodes[p.0 as usize].first_child = Some(new);
-                }
-            }
-        }
+        edit::insert_before(&mut self.nodes.borrow_mut(), sibling, new);
     }
 
     /// Text next to existing text joins it, as the tree builder expects.
@@ -242,6 +199,13 @@ impl TreeSink for Sink {
     }
 }
 
+pub(crate) fn new_sink() -> impl TreeSink<Output = Document, Handle = NodeId> {
+    Sink {
+        nodes: RefCell::new(vec![Node::new(NodeKind::Document)]),
+        quirks: Cell::new(QuirksMode::NoQuirks),
+    }
+}
+
 /// How deep elements may nest. Browsers stop near 512. The tree builder's cost grows faster than the
 /// depth (8,000 nested elements take 150 ms here, 200,000 would take hours), so a hostile page is
 /// refused up front instead of being parsed.
@@ -274,7 +238,7 @@ const VOID: &[&str] = &[
 
 /// A cheap upper estimate of nesting depth from the text alone, without building anything. It may
 /// say a little more than the truth (script text that looks like tags), never much less.
-fn estimated_depth(html: &str) -> usize {
+pub(crate) fn estimated_depth(html: &str) -> usize {
     let b = html.as_bytes();
     let (mut depth, mut max, mut i) = (0usize, 0usize, 0usize);
     while i < b.len() {
@@ -322,9 +286,5 @@ pub fn parse_html(html: &str) -> Result<Document, ParseError> {
     if estimated_depth(html) > MAX_DEPTH {
         return Err(ParseError::TooDeep);
     }
-    let sink = Sink {
-        nodes: RefCell::new(vec![Node::new(NodeKind::Document)]),
-        quirks: Cell::new(QuirksMode::NoQuirks),
-    };
-    Ok(parse_document(sink, Default::default()).one(html))
+    Ok(parse_document(new_sink(), Default::default()).one(html))
 }
