@@ -43,6 +43,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      - name: A version in Cargo.toml has release notes (0.0.0 is never released)
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml | head -n1)
+          if [ "$version" != "0.0.0" ]; then bash scripts/ci/release-notes.sh "$version" > /dev/null; fi
 
   ratchet:
     name: Conformance ratchet (the passing list only grows)
@@ -190,3 +194,42 @@ jobs:
           for r in $RESULTS; do
             case "$r" in success | skipped) ;; *) exit 1 ;; esac
           done
+
+  # A version is released by merging a pull request that raises `version` in Cargo.toml and adds its
+  # CHANGELOG.md section. When that lands on main and every check above passed, the tag and the
+  # GitHub release are made here. Nothing else tags. See docs/RELEASING.md.
+  release:
+    name: Release (when the version is new)
+    if: github.event_name == 'push' && needs.ci-gate.result == 'success'
+    needs: [ci-gate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # create the tag and the release
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tag and publish if the version has no release yet
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\([^"]*\)".*/\1/p}' Cargo.toml | head -n1)
+          if [ -z "$version" ] || [ "$version" = "0.0.0" ]; then
+            echo "version is 0.0.0: nothing to release"
+            exit 0
+          fi
+          tag="v$version"
+          if gh api "repos/$REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "$tag already exists: nothing to release"
+            exit 0
+          fi
+          bash scripts/ci/release-notes.sh "$version" > "$RUNNER_TEMP/notes.md"
+          git archive --format=tar.gz --prefix="ekyuma-$version/" -o "$RUNNER_TEMP/ekyuma-$version-src.tar.gz" "$SHA"
+          (cd "$RUNNER_TEMP" && sha256sum "ekyuma-$version-src.tar.gz" > SHA256SUMS)
+          echo "Commit: $SHA" >> "$RUNNER_TEMP/notes.md"
+          gh release create "$tag" --repo "$REPO" --target "$SHA" --title "Ekyuma $version" \
+            --notes-file "$RUNNER_TEMP/notes.md" \
+            "$RUNNER_TEMP/ekyuma-$version-src.tar.gz" "$RUNNER_TEMP/SHA256SUMS"

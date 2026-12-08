@@ -10,7 +10,8 @@ secret in no output.
 
 ## Slices, in order
 
-Each slice is one pull request with tests. Later slices depend on earlier ones.
+Each slice is one pull request with tests. Later slices depend on earlier ones. Slices 1 to 6 are
+`v0.1.0`, the first version HQ takes (`RELEASING.md`).
 
 1. **`ekyuma-net`: the policy door.** `Policy` (allowed origins, request count, byte and time budgets),
    URL checks (scheme, userinfo, ports), address classification (loopback, private, link-local, carrier
@@ -18,10 +19,14 @@ Each slice is one pull request with tests. Later slices depend on earlier ones.
    a changed DNS answer cannot change it, no redirect followed without a fresh check. Hostile tests:
    redirect to loopback, DNS rebinding, `http://user@host`, decimal and hex IPv4 forms, IPv6 zone ids.
    Nothing else in the workspace may open a socket; add a test that greps for it.
-2. **`ekyuma-dom`: a page.** Fetch through the door, parse with html5ever, style with Stylo and lay out
-   with Taffy through Blitz (pinned versions: the paint crate needs an older render-trait version than
-   the newest CPU backend). Output: a document with resolved style and layout, plus the response
-   headers and final URL. Record `Navigate`, `Request` and `Response` events.
+2. **`ekyuma-dom`: a page.** The connector (the one file allowed to open a socket, listed in
+   `tests/no_sockets.rs`) dials only the address a `Pinned` names, with the TLS name and `Host` of the
+   URL, and counts bytes through the door. Parse with html5ever into a DOM that keeps the response
+   headers and the final URL. Record `Navigate`, `Request` and `Response` events. Style and layout
+   (Stylo, Taffy through Blitz; the paint crate needs an older render-trait version than the newest CPU
+   backend, so pin) are a separate crate, `ekyuma-layout`, after `v0.1.0`: a snapshot needs the DOM, not
+   pixels, so visibility in `v0.1.0` comes from the `hidden` attribute, `aria-hidden` and inline
+   `display:none`, and the snapshot says so.
 3. **`ekyuma-snapshot`: structure, not pixels.** A semantic tree (role, name, state, link target, form
    values) with stable `ref` ids that survive unrelated changes and are invalidated on navigation, a
    token budget, a diff against the previous snapshot, and visible text only (hidden text, comments
