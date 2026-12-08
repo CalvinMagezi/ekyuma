@@ -1,0 +1,7 @@
+# Changes to the guards need the owner's review.
+/.github/               @CalvinMagezi
+/scripts/               @CalvinMagezi
+/.gitleaks.toml         @CalvinMagezi
+/.personal-data-allow   @CalvinMagezi
+/conformance/ratchet/   @CalvinMagezi
+/SECURITY.md            @CalvinMagezi
