@@ -13,6 +13,7 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/ekyuma-connect/tests/connector.rs",
     "crates/ekyuma-connect/tests/tls.rs",
     "crates/ekyuma-dom/tests/load.rs",
+    "crates/ekyuma-act/tests/flows.rs",
 ];
 
 const API_TOKENS: &[&str] = &[

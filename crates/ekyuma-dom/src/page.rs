@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ekyuma_connect::{Clock, Connector, FetchError, Request};
+use ekyuma_connect::{Clock, Connector, CookieStore, FetchError, Request};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_net::{Door, Resolve, redact_url};
 use url::Url;
@@ -80,13 +80,26 @@ pub fn load<R: Resolve>(
     clock: &dyn Clock,
     log: &mut EventLog,
 ) -> Result<Page, LoadError> {
+    load_request(connector, door, url, Request::get(), clock, log, None)
+}
+
+/// The general form of [`load`]: any request (a form submission), and a cookie jar.
+pub fn load_request<R: Resolve>(
+    connector: &Connector,
+    door: &mut Door<R>,
+    url: &str,
+    request: Request,
+    clock: &dyn Clock,
+    log: &mut EventLog,
+    jar: Option<&mut dyn CookieStore>,
+) -> Result<Page, LoadError> {
     let shown = Url::parse(url)
         .map(|u| redact_url(&u))
         .unwrap_or_else(|_| "[invalid url]".to_owned());
     log.push(Event::Navigate { url: shown.clone() });
 
     let mut steps = Vec::new();
-    let result = connector.request_traced(door, url, Request::get(), clock, &mut steps);
+    let result = connector.request_with(door, url, request, clock, &mut steps, jar);
     for s in &steps {
         log.push(Event::Request {
             method: s.method.to_owned(),

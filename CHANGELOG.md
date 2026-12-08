@@ -12,3 +12,4 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 - The connector (`ekyuma-connect`): dials only what the door pinned, HTTP/1.1 over rustls, bytes counted as they arrive.
 - The page (`ekyuma-dom`): decode, html5ever into an arena DOM, a loader that logs every hop with queries and token-like path segments redacted. Pages nested over 2,000 deep are refused.
 - The snapshot (`ekyuma-snapshot`): roles, names, states and stable references, secrets shown as labels, a character budget, a diff, display URLs with credential-looking values masked.
+- Actions (`ekyuma-act`): click, fill, select, check, press Enter, submit, back; a cookie jar per session; profiles whose labelled secrets are typed only on listed origins (checked at fill and again at send) and scrubbed from everything an agent reads. Debug output of requests, responses and the jar shows no values.

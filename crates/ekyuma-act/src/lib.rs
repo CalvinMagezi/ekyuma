@@ -1,0 +1,16 @@
+//! Typed actions on a page.
+//!
+//! A [`Session`] is one lane's browser: a policy door, a cookie jar that belongs to it alone, a
+//! history, the current page, and the profiles whose secrets it may type. The agent names things by
+//! the references in a snapshot and never supplies a secret, only the name of one in a profile. A
+//! secret is typed only on an origin the profile lists, checked when it is filled and again when the
+//! form is sent, and the text that comes back is scrubbed of it before an agent can read it.
+
+mod cookies;
+mod form;
+mod profile;
+mod session;
+
+pub use cookies::CookieJar;
+pub use profile::{Profile, ProfileError};
+pub use session::{ActError, Action, Outcome, Session};
