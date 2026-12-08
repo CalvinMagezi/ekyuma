@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ekyuma_net::{Door, Pinned, Refusal, Resolve};
+use ekyuma_net::{Door, Pinned, Refusal, Resolve, redact_url};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
@@ -76,6 +76,14 @@ impl Response {
             .filter(move |(k, _)| k.eq_ignore_ascii_case(name))
             .map(|(_, v)| v.as_str())
     }
+}
+
+/// One request the connector made, with the URL in its log-safe form (`ekyuma_net::redact_url`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    pub method: &'static str,
+    pub url: String,
+    pub status: u16,
 }
 
 /// Why a fetch failed. Text never carries the URL, a header value or any of the body.
@@ -167,13 +175,32 @@ impl Connector {
         &self,
         door: &mut Door<R>,
         url: &str,
+        req: Request,
+        clock: &dyn Clock,
+    ) -> Result<(Response, Pinned), FetchError> {
+        let mut steps = Vec::new();
+        self.request_traced(door, url, req, clock, &mut steps)
+    }
+
+    /// Like [`Connector::request`], and records every request made (the first and each redirect hop)
+    /// into `steps`, so a caller can write them to the event log even when a later hop fails.
+    pub fn request_traced<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
         mut req: Request,
         clock: &dyn Clock,
+        steps: &mut Vec<Step>,
     ) -> Result<(Response, Pinned), FetchError> {
         check_request(&req)?;
         let mut pinned = door.open(url, clock.now_ms())?;
         loop {
             let resp = self.send(door, &pinned, &req, clock)?;
+            steps.push(Step {
+                method: req.method.as_str(),
+                url: redact_url(pinned.url()),
+                status: resp.status,
+            });
             let Some(location) = redirect_target(&resp) else {
                 return Ok((resp, pinned));
             };

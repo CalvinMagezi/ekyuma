@@ -11,11 +11,13 @@ pub mod addr;
 mod budget;
 mod door;
 mod policy;
+mod redact;
 mod refusal;
 mod resolve;
 
 pub use budget::Budget;
 pub use door::{Door, Pinned};
 pub use policy::{Origin, Policy, Scheme, Scope, Target};
+pub use redact::redact_url;
 pub use refusal::Refusal;
 pub use resolve::{Resolve, ResolveFailure, StaticResolver};

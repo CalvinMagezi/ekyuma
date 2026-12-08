@@ -65,11 +65,30 @@ impl Serialize for Secret {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Event {
-    Navigate { url: String },
-    Request { method: String, url: String },
-    Response { url: String, status: u16 },
-    Action { verb: String, target: String },
-    Console { level: String, text: String },
+    Navigate {
+        url: String,
+    },
+    Request {
+        method: String,
+        url: String,
+    },
+    Response {
+        url: String,
+        status: u16,
+    },
+    /// The policy door or the connector said no. `url` is log-safe, `code` is `Refusal::code`.
+    Refused {
+        url: String,
+        code: String,
+    },
+    Action {
+        verb: String,
+        target: String,
+    },
+    Console {
+        level: String,
+        text: String,
+    },
 }
 
 /// Append-only, in order. There is no way to remove or change an entry.
