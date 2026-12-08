@@ -1,0 +1,335 @@
+//! Scripts on: pages that change themselves, answer clicks and typing, and load more scripts.
+
+mod common;
+
+use common::{Req, app, page, reference, session};
+use ekyuma_act::{Action, Profile, Session};
+use ekyuma_core::{Event, Secret};
+use ekyuma_net::StaticResolver;
+
+const APP: &str = r#"<title>App</title><h1>Counter</h1>
+<p id=count>Count: 0</p><button id=inc>Add one</button>
+<label>Name <input id=name></label><p id=hello></p>
+<label>Password <input id=pw type=password></label>
+<button id=go>Say hello</button>
+<a id=next href="/two">Two</a>
+<script>
+  let n = 0;
+  document.getElementById('inc').addEventListener('click', () => { n++; document.getElementById('count').textContent = 'Count: ' + n; });
+  document.getElementById('name').addEventListener('input', (e) => { document.getElementById('hello').textContent = 'Typing: ' + e.target.value; });
+  document.getElementById('go').addEventListener('click', () => {
+    const pw = document.getElementById('pw').value;
+    document.getElementById('hello').textContent = 'Hello ' + document.getElementById('name').value + ' pw-length=' + pw.length;
+    console.log('said hello');
+  });
+  setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Loaded later'; document.body.appendChild(p); }, 500);
+</script>
+<script src="/app.js"></script>
+<script src="http://192.0.2.1/other.js"></script>"#;
+
+fn js(body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn scripted_app() -> (u16, common::Log) {
+    app(|r: &Req| match r.path.as_str() {
+        "/app.js" => js("document.title = 'App (script ran)';"),
+        "/two" => page("<title>Two</title><h1>Two</h1>"),
+        _ => page(APP),
+    })
+}
+
+fn scripted_session(port: u16) -> Session<StaticResolver> {
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s
+}
+
+fn click(s: &mut Session<StaticResolver>, needle: &str) {
+    let snap = s.snapshot(10_000).unwrap();
+    s.act(Action::Click {
+        reference: reference(&snap, needle),
+    })
+    .unwrap();
+}
+
+#[test]
+fn scripts_are_off_unless_asked() {
+    let (port, _) = scripted_app();
+    let mut s = session(&[port]);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("Count: 0"), "{snap}");
+    assert!(!snap.contains("Loaded later"));
+    assert!(
+        s.events()
+            .events()
+            .iter()
+            .all(|e| !matches!(e, Event::Console { .. }))
+    );
+}
+
+#[test]
+fn a_page_settles_after_load_and_loads_its_scripts_through_the_door() {
+    let (port, log) = scripted_app();
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("Loaded later"), "{snap}");
+    assert!(snap.contains("App (script ran)"), "{snap}");
+    assert!(log.lock().unwrap().iter().any(|r| r.path == "/app.js"));
+    // The cross-origin script was refused by the door, and the refusal is in the log.
+    let refused = s
+        .events()
+        .events()
+        .iter()
+        .filter(|e| matches!(e, Event::Refused { .. }))
+        .count();
+    assert_eq!(refused, 1);
+    assert!(s.events().events().iter().any(
+        |e| matches!(e, Event::Console { level, text } if level == "error" && text.contains("could not be loaded"))
+    ));
+}
+
+#[test]
+fn clicks_run_listeners_and_the_snapshot_shows_the_result() {
+    let (port, _) = scripted_app();
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    click(&mut s, "button \"Add one\"");
+    click(&mut s, "button \"Add one\"");
+    assert!(s.snapshot(10_000).unwrap().contains("Count: 2"));
+}
+
+#[test]
+fn typing_fires_input_events() {
+    let (port, _) = scripted_app();
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    s.act(Action::Fill {
+        reference: reference(&snap, "Name"),
+        text: "Ada".into(),
+    })
+    .unwrap();
+    assert!(s.snapshot(10_000).unwrap().contains("Typing: Ada"));
+}
+
+const LOGIN_PAGE: &str = r#"<title>Login</title><h1>Sign in</h1>
+<label>Email <input id=email></label><label>Password <input id=pw type=password></label>
+<button id=go>Sign in</button><p id=status>idle</p>
+<script>
+  document.getElementById('go').addEventListener('click', async () => {
+    const pw = document.getElementById('pw').value;
+    if (pw.length < 8) { document.getElementById('status').textContent = 'too short'; return; }
+    const r = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: document.getElementById('email').value, password: pw }) });
+    const j = await r.json();
+    document.getElementById('status').textContent = j.ok ? 'welcome ' + j.who : 'denied';
+    console.log('shown to the page: ' + pw);
+  });
+</script>"#;
+
+fn login_app() -> (u16, common::Log) {
+    app(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/api/login") => {
+            let ok = r.body.contains("\"email\":\"ada@example.com\"")
+                && r.body
+                    .contains("\"password\":\"pa\\\"ss\\\\word-CANARY-7\"");
+            let body = if ok {
+                "{\"ok\":true,\"who\":\"Ada\"}"
+            } else {
+                "{\"ok\":false}"
+            };
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: sid=1; Path=/\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        _ => page(LOGIN_PAGE),
+    })
+}
+
+fn sign_in(port: u16) -> (Session<StaticResolver>, String) {
+    let mut s = scripted_session(port);
+    let origin = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("demo", &[&origin])
+            .unwrap()
+            .with_secret("email", Secret::new("email", "ada@example.com"))
+            .with_secret("pw", Secret::new("pw", "pa\"ss\\word-CANARY-7")),
+    );
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    for (field, label) in [("Email", "email"), ("Password", "pw")] {
+        s.act(Action::FillSecret {
+            reference: reference(&snap, field),
+            profile: "demo".into(),
+            secret: label.into(),
+        })
+        .unwrap();
+    }
+    (s, snap)
+}
+
+#[test]
+fn a_script_driven_login_sends_the_real_secret_and_nothing_shows_it() {
+    let (port, log) = login_app();
+    let (mut s, _) = sign_in(port);
+    click(&mut s, "button \"Sign in\"");
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("welcome Ada"), "{snap}");
+    // The server got the real password, JSON-escaped; the page only ever held a placeholder.
+    let posted = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "POST")
+        .cloned()
+        .unwrap();
+    assert!(
+        posted.body.contains("pa\\\"ss\\\\word-CANARY-7"),
+        "{}",
+        posted.body
+    );
+    assert!(!posted.body.contains('\u{E000}'));
+    let all = format!("{snap}{:?}", s.events().events());
+    assert!(!all.contains("CANARY"), "{all}");
+    assert!(!all.contains('\u{E000}'), "a placeholder reached an output");
+    // The page copied its placeholder into the console; the log shows it as [secret].
+    assert!(s.events().events().iter().any(
+        |e| matches!(e, Event::Console { text, .. } if text == "shown to the page: [secret]")
+    ));
+}
+
+#[test]
+fn a_secret_is_refused_when_a_script_sends_it_to_an_origin_the_profile_does_not_list() {
+    // The door allows both servers; the profile lists only the page's own origin.
+    let (api_port, api_log) = app(|_| {
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}".to_owned()
+    });
+    let page_html = LOGIN_PAGE.replace(
+        "'/api/login'",
+        &format!("'http://127.0.0.1:{api_port}/api/login'"),
+    );
+    let (port, _) = app(move |_| page(&page_html));
+    let mut s = session(&[port, api_port]);
+    s.enable_scripts();
+    s.add_profile(
+        Profile::new("demo", &[&format!("http://127.0.0.1:{port}")])
+            .unwrap()
+            .with_secret("email", Secret::new("email", "ada@example.com"))
+            .with_secret("pw", Secret::new("pw", "pa\"ss\\word-CANARY-7")),
+    );
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    for (field, label) in [("Email", "email"), ("Password", "pw")] {
+        s.act(Action::FillSecret {
+            reference: reference(&snap, field),
+            profile: "demo".into(),
+            secret: label.into(),
+        })
+        .unwrap();
+    }
+    click(&mut s, "button \"Sign in\"");
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(!snap.contains("welcome"), "{snap}");
+    assert!(
+        api_log.lock().unwrap().is_empty(),
+        "nothing reached the other origin"
+    );
+    assert!(!format!("{:?}", s.events().events()).contains("CANARY"));
+}
+
+#[test]
+fn a_script_can_fetch_with_the_session_cookies_and_the_door_still_decides() {
+    let (port, log) = app(|r: &Req| {
+        match r.path.as_str() {
+        "/set" => "HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc; Path=/\r\nContent-Type: text/html\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        "/data" => {
+            let seen = r.headers.get("cookie").cloned().unwrap_or_default();
+            let body = format!("cookie={seen}");
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        }
+        _ => page(
+            "<p id=o>waiting</p><script>fetch('/set').then(() => fetch('/data')).then((r) => r.text()).then((t) => { document.getElementById('o').textContent = t; }); fetch('http://192.0.2.7/x').catch(() => { console.log('blocked'); });</script>",
+        ),
+    }
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    assert!(s.snapshot(10_000).unwrap().contains("cookie=sid=abc"));
+    assert!(log.lock().unwrap().iter().any(|r| r.path == "/data"));
+    assert!(
+        s.events()
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Refused { .. }))
+    );
+    assert!(
+        s.events()
+            .events()
+            .iter()
+            .any(|e| matches!(e, Event::Console { text, .. } if text == "blocked"))
+    );
+}
+
+#[test]
+fn a_script_can_send_the_page_somewhere_else() {
+    let (port, _) = app(|r: &Req| match r.path.as_str() {
+        "/two" => page("<title>Two</title><h1>Two</h1>"),
+        _ => page(
+            "<button id=b>Go</button><script>document.getElementById('b').addEventListener('click', () => { location.href = '/two'; });</script>",
+        ),
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    let out = s
+        .act(Action::Click {
+            reference: reference(&snap, "button \"Go\""),
+        })
+        .unwrap();
+    assert!(out.navigated);
+    assert!(out.url.ends_with("/two"), "{}", out.url);
+}
+
+#[test]
+fn a_page_that_keeps_redirecting_itself_is_stopped() {
+    let (port, _) = app(|_| {
+        page("<script>setTimeout(() => { location.href = '/'; }, 10);</script><p>again</p>")
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    assert!(s.events().events().iter().any(
+        |e| matches!(e, Event::Console { level, text } if level == "error" && text.contains("kept navigating"))
+    ));
+}
+
+#[test]
+fn a_cancelled_link_click_does_not_navigate_and_an_ordinary_one_does() {
+    let (port, _) = app(|r: &Req| match r.path.as_str() {
+        "/two" => page("<title>Two</title><h1>Two</h1>"),
+        _ => page(
+            "<a id=a href=/two>Stay</a><a id=b href=/two>Go</a><script>document.getElementById('a').addEventListener('click', (e) => e.preventDefault());</script>",
+        ),
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    let stay = s
+        .act(Action::Click {
+            reference: reference(&snap, "link \"Stay\""),
+        })
+        .unwrap();
+    assert!(!stay.navigated);
+    let go = s
+        .act(Action::Click {
+            reference: reference(&snap, "link \"Go\""),
+        })
+        .unwrap();
+    assert!(go.navigated);
+}

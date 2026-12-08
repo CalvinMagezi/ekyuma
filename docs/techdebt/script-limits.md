@@ -1,0 +1,35 @@
+# Page scripts: what they cannot do yet, and how they are bounded
+
+Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
+
+- **No wall clock budget per script.** Boa has a loop iteration limit (5,000,000) and a recursion
+  limit (256), which stop `while (true) {}` and runaway recursion. Nested loops can still burn CPU for
+  a long time inside those limits; the worker's `RLIMIT_CPU` is the backstop. A cooperative deadline
+  needs a hook Boa does not give us yet. Close this when Boa has one, or when a real page needs it.
+- **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (it fails to open, with `error` then `close`), `EventSource`, workers and service
+  workers do not.** Requests go through the policy door with the lane's cookie jar, text bodies only
+  (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is not enforced: the engine is the
+  test's browser, and the door's origin list is the boundary. Responses arrive with no network delay
+  in virtual time. Binary bodies, streaming reads (`ReadableStream` and friends throw when
+  constructed) and `FormData` file parts are not there; `FormData`, `Blob` and `File` exist for text.
+- **Script files go through the door, but are GET only, no `integrity`, no `defer`/`async` ordering:**
+  every script runs in document order as it is found.
+- **ES modules are prefetched, not loaded lazily.** Static imports and imports written as string
+  literals are fetched through the door before the module runs (400 files, 16 MB, 24 literal dynamic
+  imports per file; a file with more is not scanned for them). A dynamic import whose specifier is
+  computed, or one past those caps, rejects. No import maps, no `import.meta.resolve`, no worker
+  modules. Close this with a loader that can wait on the host once Boa's job executor allows it.
+- **A field holding a secret reads as a placeholder** (`U+E000 secret:<profile>/<label> U+E001`) to page
+  scripts. The host swaps it for the real value inside a request to an origin the profile lists (and
+  only when the page's own origin is listed too), in headers and body, JSON-escaped or
+  percent-encoded to match how the page wrote it. A placeholder in an address is refused. Code that
+  transforms the value first (`btoa("user:" + pw)` for Basic auth, hashing, length-based tricks)
+  sends garbage, never the secret; use a form post or a plain JSON field. Console and snapshot text
+  show a copied placeholder as `[secret]`.
+- **`document.cookie` is empty and ignores writes.** The jar belongs to the session.
+- **No layout.** `getBoundingClientRect`, `offsetWidth` and friends return zeros; `getComputedStyle`
+  returns empty values; `IntersectionObserver` and `MutationObserver` are inert.
+- **`innerHTML` scripts never run** (as in a browser); scripts added with `createElement` do.
+- **One runtime per thread** (the document sits in thread-local state because Boa's native functions
+  are plain function pointers and this workspace forbids `unsafe`). One lane is one process, so this
+  costs nothing today. Close this if lanes ever share a process.

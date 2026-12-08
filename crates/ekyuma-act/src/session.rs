@@ -5,6 +5,7 @@ use ekyuma_connect::{Clock, Connector, Method, Request};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{LoadError, NodeId, Page, load_request};
 use ekyuma_net::{Door, Origin, Resolve, display_url};
+use ekyuma_script::ScriptRuntime;
 use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
 use url::Url;
 
@@ -95,6 +96,8 @@ impl fmt::Display for ActError {
 
 impl std::error::Error for ActError {}
 
+mod scripts;
+
 pub struct Session<R: Resolve> {
     connector: Connector,
     door: Door<R>,
@@ -108,6 +111,10 @@ pub struct Session<R: Resolve> {
     secret_fields: HashMap<NodeId, (String, String)>,
     history: Vec<Url>,
     previous: Option<Snapshot>,
+    scripts_enabled: bool,
+    runtime: Option<ScriptRuntime>,
+    /// How deep script-driven navigation has chained.
+    chain: u8,
 }
 
 impl<R: Resolve> Session<R> {
@@ -125,6 +132,9 @@ impl<R: Resolve> Session<R> {
             secret_fields: HashMap::new(),
             history: Vec::new(),
             previous: None,
+            scripts_enabled: false,
+            runtime: None,
+            chain: 0,
         }
     }
 
@@ -183,10 +193,12 @@ impl<R: Resolve> Session<R> {
     }
 
     fn scrub(&self, text: &str) -> String {
-        self.profiles
+        let scrubbed = self
+            .profiles
             .values()
             .flat_map(Profile::secrets)
-            .fold(text.to_owned(), |t, s| s.scrub(&t))
+            .fold(text.to_owned(), |t, s| s.scrub(&t));
+        scripts::hide_placeholders(&scrubbed)
     }
 
     fn overrides(&self) -> Overrides {
@@ -241,6 +253,7 @@ impl<R: Resolve> Session<R> {
         self.typed.clear();
         self.secret_fields.clear();
         self.previous = None;
+        self.start_scripts()?;
         Ok(self.outcome(true))
     }
 
@@ -270,7 +283,8 @@ impl<R: Resolve> Session<R> {
                 self.log_action("fill", reference);
                 self.secret_fields.remove(&id);
                 self.typed.insert(id, Value::Text(text.clone()));
-                Ok(self.outcome(false))
+                let navigated = self.script_changed(id)?;
+                Ok(self.outcome(navigated))
             }
             Action::FillSecret {
                 reference,
@@ -291,7 +305,8 @@ impl<R: Resolve> Session<R> {
                 self.secret_fields
                     .insert(id, (profile.clone(), secret.clone()));
                 self.typed.insert(id, Value::Secret(secret.clone()));
-                Ok(self.outcome(false))
+                let navigated = self.script_changed(id)?;
+                Ok(self.outcome(navigated))
             }
             Action::Select { reference, option } => {
                 let id = self.resolve(reference)?;
@@ -320,13 +335,15 @@ impl<R: Resolve> Session<R> {
                     .ok_or(ActError::UnknownOption)?;
                 self.log_action("select", reference);
                 self.typed.insert(id, Value::Text(value));
-                Ok(self.outcome(false))
+                let navigated = self.script_changed(id)?;
+                Ok(self.outcome(navigated))
             }
             Action::Check { reference, checked } => {
                 let id = self.resolve(reference)?;
                 self.log_action("check", reference);
                 self.set_checked(id, *checked)?;
-                Ok(self.outcome(false))
+                let navigated = self.script_changed(id)?;
+                Ok(self.outcome(navigated))
             }
             Action::Press { reference, key } => {
                 let id = self.resolve(reference)?;
@@ -436,7 +453,7 @@ impl<R: Resolve> Session<R> {
         Ok(())
     }
 
-    fn click(&mut self, id: NodeId) -> Result<Outcome, ActError> {
+    fn click_default(&mut self, id: NodeId) -> Result<Outcome, ActError> {
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let doc = &page.document;
         let e = doc
@@ -469,8 +486,14 @@ impl<R: Resolve> Session<R> {
                 self.navigate(target.as_str(), req, true)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
-                let form = form::owner(doc, id)
-                    .ok_or(ActError::NotApplicable("a submit button outside a form"))?;
+                let Some(form) = form::owner(doc, id) else {
+                    // A browser does nothing here; without scripts it is an agent mistake worth naming.
+                    return if self.runtime.is_some() {
+                        Ok(self.outcome(false))
+                    } else {
+                        Err(ActError::NotApplicable("a submit button outside a form"))
+                    };
+                };
                 self.submit(form, Some(id))
             }
             "input" if matches!(ty.as_str(), "checkbox") => {
@@ -491,6 +514,8 @@ impl<R: Resolve> Session<R> {
                 }
                 Ok(self.outcome(false))
             }
+            // With scripts on, the listeners already ran; there is no default action to add.
+            _ if self.runtime.is_some() => Ok(self.outcome(false)),
             "button" => Err(ActError::Unsupported("a button that runs page scripts")),
             _ => Err(ActError::NotApplicable("nothing to click here")),
         }

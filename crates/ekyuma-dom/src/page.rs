@@ -139,3 +139,66 @@ pub fn load_request<R: Resolve>(
         document: parse_html(&text).map_err(LoadError::Parse)?,
     })
 }
+
+/// Why a text subresource did not arrive.
+#[derive(Debug)]
+pub enum TextError {
+    Fetch(FetchError),
+    Status(u16),
+}
+
+impl fmt::Display for TextError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TextError::Fetch(e) => write!(f, "{e}"),
+            TextError::Status(s) => write!(f, "status {s}"),
+        }
+    }
+}
+
+impl std::error::Error for TextError {}
+
+/// Fetch a text subresource (a script) through the door. Logged like a page, with the same
+/// redaction; a refusal is logged too. A reply that is not a success is an error, and the text is
+/// decoded as the response says.
+pub fn fetch_text<R: Resolve>(
+    connector: &Connector,
+    door: &mut Door<R>,
+    url: &str,
+    clock: &dyn Clock,
+    log: &mut EventLog,
+    jar: Option<&mut dyn CookieStore>,
+) -> Result<String, TextError> {
+    let shown = Url::parse(url)
+        .map(|u| redact_url(&u))
+        .unwrap_or_else(|_| "[invalid url]".to_owned());
+    let mut steps = Vec::new();
+    let result = connector.request_with(door, url, Request::get(), clock, &mut steps, jar);
+    for s in &steps {
+        log.push(Event::Request {
+            method: s.method.to_owned(),
+            url: s.url.clone(),
+        });
+        log.push(Event::Response {
+            url: s.url.clone(),
+            status: s.status,
+        });
+    }
+    let (resp, _) = match result {
+        Ok(ok) => ok,
+        Err(e) => {
+            if let FetchError::Refused(r) = &e {
+                log.push(Event::Refused {
+                    url: shown,
+                    code: r.code().to_owned(),
+                });
+            }
+            return Err(TextError::Fetch(e));
+        }
+    };
+    if !(200..300).contains(&resp.status) {
+        return Err(TextError::Status(resp.status));
+    }
+    let ct = resp.header("content-type").map(str::to_owned);
+    Ok(decode(&resp.body, ct.as_deref()))
+}

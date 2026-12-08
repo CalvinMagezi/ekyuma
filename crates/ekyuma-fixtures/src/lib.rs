@@ -86,6 +86,24 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
                 page("303 See Other", "", "Location: /login\r\n")
             }
         }
+        ("GET", "/app") => page(
+            "200 OK",
+            r#"<title>App</title><h1>Counter</h1><p id=count>Count: 0</p><button id=inc>Add one</button>
+            <script>
+              let n = 0;
+              document.getElementById('inc').addEventListener('click', () => { n++; document.getElementById('count').textContent = 'Count: ' + n; console.log('clicked ' + n); });
+              setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Loaded later'; document.body.appendChild(p); }, 300);
+            </script>
+            <script src="/app.js"></script>"#,
+            "",
+        ),
+        ("GET", "/app.js") => {
+            let body = "document.title = 'App (script ran)';";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        }
         ("GET", "/form") => page(
             "200 OK",
             r#"<title>Form</title><form action="/save" method="post">

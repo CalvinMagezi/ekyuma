@@ -1,0 +1,15 @@
+[package]
+name = "ekyuma-script"
+description = "Page scripts: Boa with a DOM written in JavaScript over a few Rust natives"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ekyuma-dom = { path = "../ekyuma-dom" }
+boa_engine = "0.22"
+url = "2"

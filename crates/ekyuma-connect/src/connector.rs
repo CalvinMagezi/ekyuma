@@ -24,6 +24,9 @@ pub const USER_AGENT: &str = concat!(
 pub enum Method {
     Get,
     Post,
+    Put,
+    Patch,
+    Delete,
 }
 
 impl Method {
@@ -31,6 +34,9 @@ impl Method {
         match self {
             Method::Get => "GET",
             Method::Post => "POST",
+            Method::Put => "PUT",
+            Method::Patch => "PATCH",
+            Method::Delete => "DELETE",
         }
     }
 }
@@ -274,7 +280,12 @@ impl Connector {
             };
             pinned = door.redirect(&pinned, &location, clock.now_ms())?;
             // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
-            if matches!(resp.status, 301..=303) && req.method == Method::Post {
+            let turns_to_get = match resp.status {
+                301 | 302 => req.method == Method::Post,
+                303 => req.method != Method::Get,
+                _ => false,
+            };
+            if turns_to_get {
                 req.method = Method::Get;
                 req.body.clear();
                 req.headers
@@ -341,7 +352,7 @@ impl Connector {
 }
 
 fn read_response<B: BufRead>(r: &mut B, method: Method) -> Result<Response, HttpError> {
-    let _ = method; // no HEAD yet: every method we send has a body to read
+    let _ = method; // no HEAD: every method we send has a body to read
     let head = http::read_head(r)?;
     let body = http::read_body(r, &head, false)?;
     Ok(Response {
@@ -425,7 +436,7 @@ fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchError> {
         out.push_str(v);
         out.push_str("\r\n");
     }
-    if req.method == Method::Post {
+    if req.method != Method::Get {
         out.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
     }
     out.push_str("\r\n");

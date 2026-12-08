@@ -68,6 +68,9 @@ pub struct PolicySpec {
     pub max_bytes: Option<u64>,
     pub max_millis: Option<u64>,
     pub max_redirects: Option<u8>,
+    /// Run page scripts. Off by default: a host that never sends this sees what it saw before scripts existed.
+    #[serde(default)]
+    pub scripts: bool,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy)]

@@ -15,6 +15,7 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/ekyuma-connect/tests/tls.rs",
     "crates/ekyuma-dom/tests/load.rs",
     "crates/ekyuma-act/tests/flows.rs",
+    "crates/ekyuma-act/tests/common/mod.rs",
     "crates/ekyuma-fixtures/src/lib.rs",
     "crates/ekyuma-tool/tests/protocol.rs",
     "crates/ekyuma-tool/tests/replay.rs",

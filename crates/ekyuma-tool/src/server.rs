@@ -163,6 +163,7 @@ use std::io::Read;
 
 fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> String {
     if let Op::Init { policy, profiles } = op {
+        let scripts = policy.scripts;
         if session.is_some() {
             return err(id, "already_initialized", "init was already sent");
         }
@@ -180,6 +181,9 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             Door::new(policy, SystemResolver, 0),
             Box::new(clock),
         );
+        if scripts {
+            s.enable_scripts();
+        }
         for spec in &profiles {
             match build_profile(spec) {
                 Ok(p) => s.add_profile(p),
