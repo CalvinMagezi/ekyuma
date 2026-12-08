@@ -1,0 +1,41 @@
+# Ekyuma
+
+A small browser engine in Rust, built for software agents to drive and for test runs to trust.
+
+Ekyuma is not a browser for people. It does not try to replace Chrome or Safari, and it has no tabs,
+extensions or sync. It is an engine that an agent (or a test runner) can load a page into, read as
+structure instead of pixels, act on with typed actions, record exactly, replay exactly, and fork.
+
+Status: day zero. Nothing renders yet. See [docs/ROADMAP.md](docs/ROADMAP.md) for the stages and the
+gate each one must pass, and [docs/DESIGN.md](docs/DESIGN.md) for why it is built this way.
+
+## What makes it different
+
+- **Deterministic by construction.** A virtual clock, seeded randomness and recorded network answers,
+  so the same run can be replayed byte for byte.
+- **Forkable.** One process per page, so a signed-in page can be forked into many lanes with the
+  operating system's copy-on-write, and rolled back after a risky step.
+- **Secrets as labels.** A secret can be used inside the engine and can never appear in a snapshot, log,
+  trace or agent result. Enforced in the engine, not by convention.
+- **The event log is the recording.** One typed, append-only stream per page. No trace-file conversion.
+- **Semantic first.** The primary output is a structured tree with stable element references. Painting
+  is optional and on request.
+- **Honest.** A truthful user agent, no fingerprint spoofing, no bot-challenge evasion, no telemetry.
+  Pages it cannot handle are reported as unsupported, not faked.
+
+## What it is built on
+
+Mature pure-Rust crates where they exist (html5ever, Stylo, Taffy, Parley, Vello through Blitz, Boa for
+JavaScript behind a swappable runtime trait), and its own code for the engine core, the DOM and web
+APIs, and the agent layer. The check on correctness is the web-platform tests, test262, and
+differential runs against Chromium.
+
+## Build
+
+```
+cargo test --workspace
+```
+
+## Licence
+
+MIT or Apache-2.0, at your option.
