@@ -1,10 +1,8 @@
 //! The worker's entry point, shared by the `ekyuma` binary and by a host that runs the worker as a
 //! subcommand of its own binary (so there is nothing separate to install).
 
-use std::io::{BufReader, stdin, stdout};
-use std::process::ExitCode;
-
 use crate::{Limits, serve};
+use std::io::{BufReader, stdin, stdout};
 
 enum Parsed {
     Run { cpu: Option<u64>, mem: Option<u64> },
@@ -51,29 +49,30 @@ fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
 /// `[--max-cpu-secs N] [--max-memory-mb N]` or `--version`. Exit code 2 means bad arguments or a
-/// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly.
-pub fn run_worker(args: impl Iterator<Item = String>) -> ExitCode {
+/// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
+/// code instead of exiting, so a host decides how to leave its own process.
+pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
     let (cpu, mem) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
-            return ExitCode::SUCCESS;
+            return 0;
         }
         Ok(Parsed::Run { cpu, mem }) => (cpu, mem),
         Err(m) => {
             eprintln!("ekyuma: {m}");
-            return ExitCode::from(2);
+            return 2;
         }
     };
     if let Err(m) = apply_limits(cpu, mem) {
         eprintln!("ekyuma: {m}");
-        return ExitCode::from(2);
+        return 2;
     }
     match serve(
         BufReader::new(stdin().lock()),
         stdout().lock(),
         Limits::default(),
     ) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(_) => ExitCode::from(1),
+        Ok(()) => 0,
+        Err(_) => 1,
     }
 }
