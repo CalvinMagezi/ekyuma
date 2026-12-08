@@ -167,6 +167,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ekyuma-snapshot"
+version = "0.0.0"
+dependencies = [
+ "ekyuma-dom",
+ "ekyuma-net",
+ "url",
+]
+
+[[package]]
 name = "encoding_rs"
 version = "0.8.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"

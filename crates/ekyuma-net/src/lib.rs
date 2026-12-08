@@ -18,6 +18,6 @@ mod resolve;
 pub use budget::Budget;
 pub use door::{Door, Pinned};
 pub use policy::{Origin, Policy, Scheme, Scope, Target};
-pub use redact::redact_url;
+pub use redact::{display_url, redact_url};
 pub use refusal::Refusal;
 pub use resolve::{Resolve, ResolveFailure, StaticResolver};

@@ -27,6 +27,60 @@ pub fn redact_url(url: &Url) -> String {
     out
 }
 
+/// Query parameter names whose values are shown as `[redacted]` even in a display URL.
+const SENSITIVE: &[&str] = &[
+    "token",
+    "key",
+    "secret",
+    "session",
+    "sess",
+    "auth",
+    "password",
+    "passwd",
+    "pwd",
+    "code",
+    "sig",
+    "signature",
+    "credential",
+    "jwt",
+    "otp",
+    "csrf",
+    "nonce",
+    "apikey",
+    "api_key",
+];
+
+fn sensitive_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    SENSITIVE.iter().any(|s| n.contains(s))
+}
+
+/// A URL for an agent to read: path and query kept, so it can tell `?page=2` from `?page=3`, but
+/// token-like path segments are masked and the value of any query parameter that sounds like a
+/// credential is replaced. The fragment is dropped. Acting on a link goes through its reference, not
+/// through this text, so masking costs nothing.
+pub fn display_url(url: &Url) -> String {
+    let mut out = redact_url(url);
+    if let Some(i) = out.find("?[query]") {
+        out.truncate(i);
+    }
+    if url.query().is_some() {
+        let pairs: Vec<String> = url
+            .query_pairs()
+            .map(|(k, v)| {
+                if sensitive_name(&k) || looks_like_token(&v) {
+                    format!("{k}=[redacted]")
+                } else {
+                    format!("{k}={v}")
+                }
+            })
+            .collect();
+        out.push('?');
+        out.push_str(&pairs.join("&"));
+    }
+    out
+}
+
 fn looks_like_token(seg: &str) -> bool {
     if is_uuid(seg) {
         return true;
@@ -64,6 +118,15 @@ mod tests {
 
     fn r(s: &str) -> String {
         redact_url(&Url::parse(s).unwrap())
+    }
+
+    #[test]
+    fn display_url_keeps_ordinary_query_and_masks_credentials() {
+        let u = Url::parse("https://example.com/list?page=2&sort=name&access_token=abc&x=a1b2c3d4e5f6a7b8c9d0e1f2#top").unwrap();
+        assert_eq!(
+            display_url(&u),
+            "https://example.com/list?page=2&sort=name&access_token=[redacted]&x=[redacted]"
+        );
     }
 
     #[test]
