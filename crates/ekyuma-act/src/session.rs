@@ -193,10 +193,12 @@ impl<R: Resolve> Session<R> {
     }
 
     fn scrub(&self, text: &str) -> String {
-        self.profiles
+        let scrubbed = self
+            .profiles
             .values()
             .flat_map(Profile::secrets)
-            .fold(text.to_owned(), |t, s| s.scrub(&t))
+            .fold(text.to_owned(), |t, s| s.scrub(&t));
+        scripts::hide_placeholders(&scrubbed)
     }
 
     fn overrides(&self) -> Overrides {

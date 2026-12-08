@@ -9,7 +9,9 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 - Page scripts, off unless a lane sends `"scripts": true` in `init` (protocol stays 1: the field is optional and a host that never sends it sees nothing new).
 - `ekyuma-script`: Boa with a DOM written in JavaScript over one native; elements, text, events with capture and bubble, `onclick` attributes, `classList`, `style`, `dataset`, `querySelector`, timers on a virtual clock, `location`, storage, a seeded `Math.random`, and a `console` that is recorded (200 entries, 200 characters).
 - `ekyuma-dom`: an edit API (`create_element`, `append_child`, `insert_before`, `detach`, `set_attr`, `set_inner_html`, `clone_node`, `inner_html`, `outer_html`) with cycle, node (500,000) and depth (2,000) checks, a selector engine (`query_selector_all`, `closest`), and `fetch_text` for scripts.
-- Scripts are fetched through the policy door like any request; refusals are logged. A field holding a secret reads as empty to page scripts. See `docs/techdebt/script-limits.md` for what is not there yet (fetch, modules, layout).
+- `fetch`, `XMLHttpRequest` (asynchronous), `Headers`, `Response`, `URL` and `URLSearchParams` for page scripts, through the policy door with the lane's cookie jar. `ekyuma-connect` sends PUT, PATCH and DELETE too.
+- A field holding a secret reads to page scripts as a placeholder. The real value replaces it only inside a request to an origin the profile lists, so a page that signs in with `fetch` works and no script, console line or snapshot ever holds the secret.
+- Scripts are fetched through the policy door like any request; refusals are logged. See `docs/techdebt/script-limits.md` for what is not there yet (modules, layout, binary bodies).
 - New fixture pages `/app` and `/app.js`, and a transcript `conformance/protocol/scripts.jsonl`.
 
 ## 0.1.1

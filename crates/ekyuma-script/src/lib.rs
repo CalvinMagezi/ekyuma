@@ -12,6 +12,9 @@
 //! runtime per thread; a second one is refused.
 
 mod host;
+mod net;
+
+pub use net::{FetchRequest, FetchResponse, Net};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -107,8 +110,10 @@ pub(crate) struct State {
     pub cfg: Config,
     pub values: HashMap<u32, String>,
     pub checked: HashMap<u32, bool>,
-    pub secret_fields: HashSet<u32>,
+    pub secret_fields: HashMap<u32, String>,
     pub no_run: HashSet<u32>,
+    pub pending: Vec<(u32, FetchRequest)>,
+    pub next_fetch: u32,
     pub report: Report,
     pub now_ms: i64,
 }
@@ -166,8 +171,10 @@ impl ScriptRuntime {
                 cfg,
                 values: HashMap::new(),
                 checked: HashMap::new(),
-                secret_fields: HashSet::new(),
+                secret_fields: HashMap::new(),
                 no_run,
+                pending: Vec::new(),
+                next_fetch: 1,
                 report: Report::default(),
                 now_ms: 0,
             });
@@ -211,11 +218,13 @@ impl ScriptRuntime {
         Ok(rt)
     }
 
-    /// Fields whose value is a secret: scripts read them as the empty string.
-    pub fn set_secret_fields(&mut self, ids: impl IntoIterator<Item = NodeId>) {
+    /// Fields whose value is a secret. A script reads each as its placeholder, an opaque string the
+    /// host later replaces with the real value, only on a request it has checked. The real value is
+    /// never in this crate.
+    pub fn set_secret_fields(&mut self, fields: impl IntoIterator<Item = (NodeId, String)>) {
         STATE.with(|s| {
             if let Some(st) = s.borrow_mut().as_mut() {
-                st.secret_fields = ids.into_iter().map(|n| n.0).collect();
+                st.secret_fields = fields.into_iter().map(|(n, t)| (n.0, t)).collect();
             }
         });
     }
@@ -305,10 +314,7 @@ impl ScriptRuntime {
     /// Run every script in the page, in order, including ones added by earlier scripts, then fire
     /// `DOMContentLoaded` and `load`. `fetch` gets an absolute URL and returns the script text; it
     /// is where the policy door sits.
-    pub fn run_page_scripts(
-        &mut self,
-        fetch: &mut dyn FnMut(&str) -> Result<String, String>,
-    ) -> Report {
+    pub fn run_page_scripts(&mut self, net: &mut dyn Net) -> Report {
         // Scripts already in the page when it parsed (innerHTML-made ones are marked off by the host).
         let mut total = 0;
         while let Some(id) = self.next_script() {
@@ -345,8 +351,20 @@ impl ScriptRuntime {
                 _ => continue,
             }
             let code = match src {
-                Some(Ok(u)) => match fetch(u.as_str()) {
-                    Ok(t) if t.len() <= MAX_SCRIPT_BYTES => t,
+                Some(Ok(u)) => match net.fetch(FetchRequest {
+                    method: "GET".to_owned(),
+                    url: u.to_string(),
+                    headers: Vec::new(),
+                    body: None,
+                }) {
+                    Ok(r) if !(200..300).contains(&r.status) => {
+                        self.note_error(&format!(
+                            "a script could not be loaded: status {}",
+                            r.status
+                        ));
+                        continue;
+                    }
+                    Ok(r) if r.body.len() <= MAX_SCRIPT_BYTES => r.body,
                     Ok(_) => {
                         self.note_error("a script is larger than 2 MB");
                         continue;
@@ -364,10 +382,12 @@ impl ScriptRuntime {
             };
             self.eval(&format!("__ek.setScript({})", id.0));
             self.eval(&code);
+            self.pump(net);
             self.eval("__ek.setScript(-1)");
             STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);
         }
         self.eval("__ek.lifecycle()");
+        self.pump(net);
         self.take_report()
     }
 
@@ -393,25 +413,28 @@ impl ScriptRuntime {
 
     /// Send a click to a node the way a pointer does. Returns whether a listener cancelled the
     /// default action; the caller does the default (follow the link, submit) when it did not.
-    pub fn click(&mut self, id: NodeId) -> (bool, Report) {
+    pub fn click(&mut self, id: NodeId, net: &mut dyn Net) -> (bool, Report) {
         let v = self.eval(&format!("__ek.click({})", id.0));
+        self.pump(net);
         let prevented = v.is_some_and(|v| v.to_boolean());
         (prevented, self.take_report())
     }
 
     /// Tell the page a field changed (`input` and `change` events), after the agent typed.
-    pub fn changed(&mut self, id: NodeId) -> Report {
+    pub fn changed(&mut self, id: NodeId, net: &mut dyn Net) -> Report {
         self.eval(&format!("__ek.fireInput({})", id.0));
+        self.pump(net);
         self.take_report()
     }
 
     /// Move the virtual clock forward and run the timers that come due.
-    pub fn advance(&mut self, ms: u32) -> Report {
+    pub fn advance(&mut self, ms: u32, net: &mut dyn Net) -> Report {
         STATE.with(|s| s.borrow_mut().as_mut().expect("state").now_ms += i64::from(ms));
         let fired = self
             .eval(&format!("__ek.advance({ms})"))
             .and_then(|v| v.as_number())
             .unwrap_or(0.0);
+        self.pump(net);
         let mut r = self.take_report();
         r.timers_fired += fired as usize;
         r
@@ -426,12 +449,12 @@ impl ScriptRuntime {
 
     /// Run timers until none are due within `budget_ms` of virtual time, in steps, so a page that
     /// settles after a few timeouts is settled when the agent looks.
-    pub fn settle(&mut self, budget_ms: u32) -> Report {
+    pub fn settle(&mut self, budget_ms: u32, net: &mut dyn Net) -> Report {
         let mut all = Report::default();
         let mut spent = 0;
         while spent < budget_ms && self.timers_pending() {
             let step = 50.min(budget_ms - spent);
-            all.merge(self.advance(step));
+            all.merge(self.advance(step, net));
             spent += step;
         }
         all

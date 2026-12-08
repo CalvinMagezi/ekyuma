@@ -5,7 +5,9 @@ use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue};
 use ekyuma_dom::{EditError, NodeId, NodeKind};
 
-use crate::{MAX_CONSOLE, MAX_ERRORS, STATE, State, clip};
+use url::Url;
+
+use crate::{FetchRequest, MAX_CONSOLE, MAX_ERRORS, STATE, State, clip};
 
 fn throw(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
@@ -14,6 +16,15 @@ fn throw(msg: impl Into<String>) -> JsError {
 fn text(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<String> {
     let v = args.get(i).cloned().unwrap_or(JsValue::undefined());
     Ok(v.to_string(ctx)?.to_std_string_escaped())
+}
+
+/// A string argument that was already converted by `call`'s pre-pass or is a plain string: no page
+/// code can run here, because strings and numbers convert without calling anything.
+fn text_clone(args: &[JsValue], i: usize) -> String {
+    args.get(i)
+        .and_then(JsValue::as_string)
+        .map(|s| s.to_std_string_escaped())
+        .unwrap_or_default()
 }
 
 fn num(args: &[JsValue], i: usize) -> JsResult<f64> {
@@ -72,6 +83,20 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     } else {
         None
     };
+    // `fetch` carries its headers as a flat [name, value, ...] array in slot 3.
+    let headers = if op == "fetch" {
+        flat_pairs(args.get(3), ctx)?
+    } else {
+        Vec::new()
+    };
+    let body = if op == "fetch" {
+        match args.get(4) {
+            Some(v) if !v.is_null() && !v.is_undefined() => Some(text(args, 4, ctx)?),
+            _ => None,
+        }
+    } else {
+        None
+    };
     // `log` carries its text in slot 2 and `setattr` its value in slot 3.
     let log_text = match op.as_str() {
         "log" => Some(text(args, 2, ctx)?),
@@ -81,21 +106,65 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     STATE.with(|cell| {
         let mut guard = cell.borrow_mut();
         let st = guard.as_mut().ok_or_else(|| throw("no page"))?;
-        dispatch(&op, args, st, s0, s1, sel, log_text, ctx)
+        dispatch(
+            &op,
+            args,
+            st,
+            Pre {
+                s0,
+                s1,
+                sel,
+                log_text,
+                headers,
+                body,
+            },
+            ctx,
+        )
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn dispatch(
-    op: &str,
-    args: &[JsValue],
-    st: &mut State,
+/// Arguments converted to Rust before the state is borrowed: converting may run page code.
+struct Pre {
     s0: Option<String>,
     s1: Option<String>,
     sel: Option<String>,
     log_text: Option<String>,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+fn flat_pairs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
+    let Some(obj) = v.and_then(JsValue::as_object) else {
+        return Ok(Vec::new());
+    };
+    let arr = JsArray::from_object(obj.clone())?;
+    let len = arr.length(ctx)?.min(200);
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < len {
+        let k = arr.get(i, ctx)?.to_string(ctx)?.to_std_string_escaped();
+        let v = arr.get(i + 1, ctx)?.to_string(ctx)?.to_std_string_escaped();
+        out.push((k, v));
+        i += 2;
+    }
+    Ok(out)
+}
+
+fn dispatch(
+    op: &str,
+    args: &[JsValue],
+    st: &mut State,
+    pre: Pre,
     ctx: &mut Context,
 ) -> JsResult<JsValue> {
+    let Pre {
+        s0,
+        s1,
+        sel,
+        log_text,
+        headers,
+        body,
+    } = pre;
     let one = || s0.clone().unwrap_or_default();
     let two = || s1.clone().unwrap_or_default();
     match op {
@@ -264,8 +333,8 @@ fn dispatch(
         "byid" => Ok(opt(st.doc.element_by_id(&one()))),
         "getvalue" => {
             let n = node(args, 1, st)?;
-            if st.secret_fields.contains(&n.0) {
-                return Ok(string(""));
+            if let Some(token) = st.secret_fields.get(&n.0) {
+                return Ok(string(token));
             }
             Ok(st.values.get(&n.0).map_or(JsValue::null(), |v| string(v)))
         }
@@ -316,6 +385,74 @@ fn dispatch(
             Ok(JsValue::undefined())
         }
         "tick" => Ok(JsValue::undefined()),
+        "fetch" => {
+            let method = text_clone(args, 1);
+            if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {
+                return Err(throw(format!("the method {method} is not supported")));
+            }
+            let url = st
+                .url
+                .join(&text_clone(args, 2))
+                .map_err(|_| throw("Invalid URL"))?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(throw("only http and https addresses can be fetched"));
+            }
+            if st.pending.len() >= 100 {
+                return Err(throw("too many requests at once"));
+            }
+            let id = st.next_fetch;
+            st.next_fetch += 1;
+            st.pending.push((
+                id,
+                FetchRequest {
+                    method,
+                    url: url.to_string(),
+                    headers,
+                    body,
+                },
+            ));
+            Ok(JsValue::from(f64::from(id)))
+        }
+        "urlparse" => {
+            let raw = text_clone(args, 1);
+            let base = args
+                .get(2)
+                .filter(|v| !v.is_undefined() && !v.is_null())
+                .map(|_| text_clone(args, 2));
+            let parsed = match base {
+                Some(b) => Url::parse(&b).and_then(|b| b.join(&raw)),
+                None => Url::parse(&raw),
+            }
+            .map_err(|_| throw("Invalid URL"))?;
+            let host = parsed.host_str().unwrap_or("").to_owned();
+            let port = parsed.port().map(|p| p.to_string()).unwrap_or_default();
+            let parts = [
+                parsed.as_str().to_owned(),
+                parsed.origin().ascii_serialization(),
+                format!("{}:", parsed.scheme()),
+                if port.is_empty() {
+                    host.clone()
+                } else {
+                    format!("{host}:{port}")
+                },
+                host,
+                port,
+                parsed.path().to_owned(),
+                parsed
+                    .query()
+                    .filter(|q| !q.is_empty())
+                    .map(|q| format!("?{q}"))
+                    .unwrap_or_default(),
+                parsed
+                    .fragment()
+                    .filter(|f| !f.is_empty())
+                    .map(|f| format!("#{f}"))
+                    .unwrap_or_default(),
+                parsed.username().to_owned(),
+                parsed.password().unwrap_or("").to_owned(),
+            ];
+            Ok(JsArray::from_iter(parts.iter().map(|p| string(p)), ctx).into())
+        }
         _ => Err(throw(format!("unknown host operation {op}"))),
     }
 }
