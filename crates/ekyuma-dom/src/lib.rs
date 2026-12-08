@@ -5,11 +5,15 @@
 //! code, and every string in a [`Document`] came from the page and is untrusted.
 
 mod dom;
+mod edit;
 mod page;
 mod parse;
+mod select;
 mod text;
 
 pub use dom::{Document, Element, Namespace, NodeId, NodeKind};
+pub use edit::{EditError, MAX_NODES};
 pub use page::{LoadError, Page, load, load_request};
 pub use parse::{MAX_DEPTH, ParseError, parse_html};
+pub use select::{Selector, SelectorError};
 pub use text::decode;

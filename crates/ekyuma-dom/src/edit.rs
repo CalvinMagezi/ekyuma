@@ -1,0 +1,487 @@
+//! Changing a parsed page: the list operations the tree builder and page scripts share, and the
+//! checked, public edit methods on [`Document`].
+//!
+//! Page code is hostile, so every public edit is checked: no cycles, no text under text, a node cap
+//! and a depth cap. The tree builder uses the unchecked list operations only, because it keeps its
+//! own invariants.
+
+use std::fmt;
+
+use html5ever::tendril::TendrilSink;
+use html5ever::{LocalName, QualName, ns, parse_fragment};
+
+use crate::dom::{Document, Element, Node, NodeId, NodeKind};
+use crate::parse::{MAX_DEPTH, new_sink};
+
+/// How many nodes a document may hold, scripts included. A page that wants more is refused the
+/// next node, not crashed.
+pub const MAX_NODES: usize = 500_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditError {
+    /// The node would become its own ancestor.
+    Cycle,
+    /// The parent cannot hold children (text, comment, doctype) or the child cannot be moved
+    /// (the document itself).
+    BadParent,
+    /// The reference node is not a child of the parent.
+    NotAChild,
+    TooManyNodes,
+    TooDeep,
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            EditError::Cycle => write!(f, "a node cannot contain itself"),
+            EditError::BadParent => write!(f, "that node cannot hold children"),
+            EditError::NotAChild => write!(f, "the reference is not a child of the parent"),
+            EditError::TooManyNodes => write!(f, "the page holds more than {MAX_NODES} nodes"),
+            EditError::TooDeep => write!(f, "elements nest deeper than {MAX_DEPTH}"),
+        }
+    }
+}
+
+impl std::error::Error for EditError {}
+
+pub(crate) fn detach(nodes: &mut [Node], id: NodeId) {
+    let (parent, prev, next) = {
+        let n = &mut nodes[id.0 as usize];
+        (n.parent.take(), n.prev.take(), n.next.take())
+    };
+    match next {
+        Some(nx) => nodes[nx.0 as usize].prev = prev,
+        None => {
+            if let Some(p) = parent {
+                nodes[p.0 as usize].last_child = prev;
+            }
+        }
+    }
+    match prev {
+        Some(pv) => nodes[pv.0 as usize].next = next,
+        None => {
+            if let Some(p) = parent {
+                nodes[p.0 as usize].first_child = next;
+            }
+        }
+    }
+}
+
+pub(crate) fn append(nodes: &mut [Node], parent: NodeId, child: NodeId) {
+    detach(nodes, child);
+    let last = nodes[parent.0 as usize].last_child;
+    nodes[child.0 as usize].parent = Some(parent);
+    nodes[child.0 as usize].prev = last;
+    match last {
+        Some(l) => nodes[l.0 as usize].next = Some(child),
+        None => nodes[parent.0 as usize].first_child = Some(child),
+    }
+    nodes[parent.0 as usize].last_child = Some(child);
+}
+
+pub(crate) fn insert_before(nodes: &mut [Node], sibling: NodeId, new: NodeId) {
+    detach(nodes, new);
+    let parent = nodes[sibling.0 as usize].parent;
+    let prev = nodes[sibling.0 as usize].prev;
+    nodes[new.0 as usize].parent = parent;
+    nodes[new.0 as usize].next = Some(sibling);
+    nodes[new.0 as usize].prev = prev;
+    nodes[sibling.0 as usize].prev = Some(new);
+    match prev {
+        Some(pv) => nodes[pv.0 as usize].next = Some(new),
+        None => {
+            if let Some(p) = parent {
+                nodes[p.0 as usize].first_child = Some(new);
+            }
+        }
+    }
+}
+
+const VOID: &[&str] = &[
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr", "frame", "basefont", "bgsound", "keygen",
+];
+const RAW_TEXT: &[&str] = &[
+    "style",
+    "script",
+    "xmp",
+    "iframe",
+    "noembed",
+    "noframes",
+    "plaintext",
+    "noscript",
+];
+
+fn escape(s: &str, attr: bool, out: &mut String) {
+    for c in s.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '\u{a0}' => out.push_str("&nbsp;"),
+            '"' if attr => out.push_str("&quot;"),
+            '<' if !attr => out.push_str("&lt;"),
+            '>' if !attr => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+}
+
+impl Document {
+    fn push(&mut self, kind: NodeKind) -> Result<NodeId, EditError> {
+        if self.nodes.len() >= MAX_NODES {
+            return Err(EditError::TooManyNodes);
+        }
+        self.nodes.push(Node::new(kind));
+        Ok(NodeId((self.nodes.len() - 1) as u32))
+    }
+
+    /// A new, unattached HTML element. The tag is lowercased, as `document.createElement` does.
+    pub fn create_element(&mut self, tag: &str) -> Result<NodeId, EditError> {
+        let name = QualName::new(None, ns!(html), LocalName::from(tag.to_ascii_lowercase()));
+        let template_contents = if tag.eq_ignore_ascii_case("template") {
+            Some(self.push(NodeKind::Document)?)
+        } else {
+            None
+        };
+        self.push(NodeKind::Element(Element {
+            name,
+            attrs: Vec::new(),
+            template_contents,
+        }))
+    }
+
+    pub fn create_text(&mut self, text: &str) -> Result<NodeId, EditError> {
+        self.push(NodeKind::Text(text.to_string()))
+    }
+
+    pub fn create_comment(&mut self, text: &str) -> Result<NodeId, EditError> {
+        self.push(NodeKind::Comment(text.to_string()))
+    }
+
+    pub fn last_child(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes[id.0 as usize].last_child
+    }
+
+    pub fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
+        self.nodes[id.0 as usize].prev
+    }
+
+    fn can_hold_children(&self, id: NodeId) -> bool {
+        matches!(
+            self.nodes[id.0 as usize].kind,
+            NodeKind::Document | NodeKind::Element(_)
+        )
+    }
+
+    fn depth_of(&self, id: NodeId) -> usize {
+        let mut depth = 0;
+        let mut at = id;
+        while let Some(p) = self.nodes[at.0 as usize].parent {
+            depth += 1;
+            at = p;
+        }
+        depth
+    }
+
+    fn height_of(&self, id: NodeId) -> usize {
+        let (mut max, mut stack) = (0usize, vec![(id, 0usize)]);
+        while let Some((n, d)) = stack.pop() {
+            max = max.max(d);
+            stack.extend(self.children(n).map(|c| (c, d + 1)));
+        }
+        max
+    }
+
+    fn check_insert(&self, parent: NodeId, child: NodeId) -> Result<(), EditError> {
+        if !self.can_hold_children(parent) || child == self.root() {
+            return Err(EditError::BadParent);
+        }
+        let mut at = Some(parent);
+        while let Some(a) = at {
+            if a == child {
+                return Err(EditError::Cycle);
+            }
+            at = self.nodes[a.0 as usize].parent;
+        }
+        if self.depth_of(parent) + 1 + self.height_of(child) > MAX_DEPTH {
+            return Err(EditError::TooDeep);
+        }
+        Ok(())
+    }
+
+    /// Put `child` last under `parent`, moving it if it is already somewhere.
+    pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), EditError> {
+        self.check_insert(parent, child)?;
+        append(&mut self.nodes, parent, child);
+        Ok(())
+    }
+
+    /// Put `child` under `parent` before `reference`, or last when `reference` is `None`.
+    pub fn insert_before(
+        &mut self,
+        parent: NodeId,
+        child: NodeId,
+        reference: Option<NodeId>,
+    ) -> Result<(), EditError> {
+        let Some(reference) = reference else {
+            return self.append_child(parent, child);
+        };
+        if self.nodes[reference.0 as usize].parent != Some(parent) {
+            return Err(EditError::NotAChild);
+        }
+        if reference == child {
+            return Ok(());
+        }
+        self.check_insert(parent, child)?;
+        insert_before(&mut self.nodes, reference, child);
+        Ok(())
+    }
+
+    /// Take a node out of the tree. Its subtree goes with it and stays addressable.
+    pub fn detach(&mut self, id: NodeId) {
+        if id != self.root() {
+            detach(&mut self.nodes, id);
+        }
+    }
+
+    pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
+        let name = name.to_ascii_lowercase();
+        if let NodeKind::Element(e) = &mut self.nodes[id.0 as usize].kind {
+            match e.attrs.iter_mut().find(|(k, _)| *k == name) {
+                Some((_, v)) => *v = value.to_string(),
+                None => e.attrs.push((name, value.to_string())),
+            }
+        }
+    }
+
+    pub fn remove_attr(&mut self, id: NodeId, name: &str) {
+        let name = name.to_ascii_lowercase();
+        if let NodeKind::Element(e) = &mut self.nodes[id.0 as usize].kind {
+            e.attrs.retain(|(k, _)| *k != name);
+        }
+    }
+
+    /// Set the data of a text or comment node.
+    pub fn set_data(&mut self, id: NodeId, data: &str) {
+        match &mut self.nodes[id.0 as usize].kind {
+            NodeKind::Text(t) | NodeKind::Comment(t) => *t = data.to_string(),
+            _ => {}
+        }
+    }
+
+    /// The data of a text or comment node.
+    pub fn data(&self, id: NodeId) -> Option<&str> {
+        match &self.nodes[id.0 as usize].kind {
+            NodeKind::Text(t) | NodeKind::Comment(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    fn clear_children(&mut self, id: NodeId) {
+        while let Some(c) = self.nodes[id.0 as usize].first_child {
+            detach(&mut self.nodes, c);
+        }
+    }
+
+    /// `textContent = ...`: replace all children with one text node (none when empty).
+    pub fn set_text_content(&mut self, id: NodeId, text: &str) -> Result<(), EditError> {
+        if matches!(
+            self.nodes[id.0 as usize].kind,
+            NodeKind::Text(_) | NodeKind::Comment(_)
+        ) {
+            self.set_data(id, text);
+            return Ok(());
+        }
+        if !self.can_hold_children(id) {
+            return Err(EditError::BadParent);
+        }
+        self.clear_children(id);
+        if !text.is_empty() {
+            let t = self.create_text(text)?;
+            append(&mut self.nodes, id, t);
+        }
+        Ok(())
+    }
+
+    /// Copy a node, and its subtree when `deep`. The copy has no parent.
+    pub fn clone_node(&mut self, id: NodeId, deep: bool) -> Result<NodeId, EditError> {
+        let kind = self.nodes[id.0 as usize].kind.clone();
+        let kind = match kind {
+            NodeKind::Element(mut e) => {
+                if e.template_contents.is_some() {
+                    e.template_contents = Some(self.push(NodeKind::Document)?);
+                }
+                NodeKind::Element(e)
+            }
+            k => k,
+        };
+        let copy = self.push(kind)?;
+        if deep {
+            let mut stack = vec![(id, copy)];
+            while let Some((from, to)) = stack.pop() {
+                let kids: Vec<NodeId> = self.children(from).collect();
+                for k in kids {
+                    let kind = self.nodes[k.0 as usize].kind.clone();
+                    let kc = self.push(kind)?;
+                    append(&mut self.nodes, to, kc);
+                    stack.push((k, kc));
+                }
+            }
+        }
+        Ok(copy)
+    }
+
+    /// `innerHTML = ...`: parse `html` as a fragment in the context of this element and replace
+    /// its children with the result.
+    pub fn set_inner_html(&mut self, id: NodeId, html: &str) -> Result<(), EditError> {
+        let Some(el) = self.element(id) else {
+            return Err(EditError::BadParent);
+        };
+        if crate::parse::estimated_depth(html) > MAX_DEPTH {
+            return Err(EditError::TooDeep);
+        }
+        let context = el.name.clone();
+        let parsed =
+            parse_fragment(new_sink(), Default::default(), context, Vec::new(), false).one(html);
+        // The fragment parser puts everything under one `html` element child of the document.
+        let Some(root) = parsed
+            .children(parsed.root())
+            .find(|c| parsed.element(*c).is_some())
+        else {
+            self.clear_children(id);
+            return Ok(());
+        };
+        if self.nodes.len() + parsed.nodes.len() > MAX_NODES {
+            return Err(EditError::TooManyNodes);
+        }
+        let kids: Vec<NodeId> = parsed.children(root).collect();
+        if self.depth_of(id) + 1 + kids.iter().map(|k| parsed.height_of(*k)).max().unwrap_or(0)
+            > MAX_DEPTH
+        {
+            return Err(EditError::TooDeep);
+        }
+        self.clear_children(id);
+        for k in kids {
+            let copy = self.graft(&parsed, k)?;
+            append(&mut self.nodes, id, copy);
+        }
+        Ok(())
+    }
+
+    /// Copy a subtree out of another document into this one, unattached.
+    fn graft(&mut self, from: &Document, root: NodeId) -> Result<NodeId, EditError> {
+        let top = self.graft_one(from, root)?;
+        let mut stack = vec![(root, top)];
+        while let Some((src, dst)) = stack.pop() {
+            for k in from.children(src) {
+                let kc = self.graft_one(from, k)?;
+                append(&mut self.nodes, dst, kc);
+                stack.push((k, kc));
+            }
+        }
+        Ok(top)
+    }
+
+    fn graft_one(&mut self, from: &Document, id: NodeId) -> Result<NodeId, EditError> {
+        let kind = match &from.nodes[id.0 as usize].kind {
+            NodeKind::Element(e) => {
+                let template_contents = match e.template_contents {
+                    Some(_) => Some(self.push(NodeKind::Document)?),
+                    None => None,
+                };
+                NodeKind::Element(Element {
+                    name: e.name.clone(),
+                    attrs: e.attrs.clone(),
+                    template_contents,
+                })
+            }
+            k => k.clone(),
+        };
+        self.push(kind)
+    }
+
+    /// The HTML of the children of `id`, as `innerHTML` returns it.
+    pub fn inner_html(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        let raw = self
+            .element(id)
+            .is_some_and(|e| RAW_TEXT.contains(&e.tag()));
+        for c in self.children(id) {
+            self.serialize(c, raw, &mut out);
+        }
+        out
+    }
+
+    /// The HTML of `id` itself and its subtree, as `outerHTML` returns it.
+    pub fn outer_html(&self, id: NodeId) -> String {
+        let mut out = String::new();
+        self.serialize(id, false, &mut out);
+        out
+    }
+
+    fn serialize(&self, root: NodeId, raw_parent: bool, out: &mut String) {
+        enum Step {
+            Open(NodeId, bool),
+            Close(NodeId),
+        }
+        let mut stack = vec![Step::Open(root, raw_parent)];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Close(n) => {
+                    if let Some(e) = self.element(n) {
+                        out.push_str("</");
+                        out.push_str(e.tag());
+                        out.push('>');
+                    }
+                }
+                Step::Open(n, raw) => match &self.nodes[n.0 as usize].kind {
+                    NodeKind::Text(t) => {
+                        if raw {
+                            out.push_str(t);
+                        } else {
+                            escape(t, false, out);
+                        }
+                    }
+                    NodeKind::Comment(t) => {
+                        out.push_str("<!--");
+                        out.push_str(t);
+                        out.push_str("-->");
+                    }
+                    NodeKind::Doctype { name } => {
+                        out.push_str("<!DOCTYPE ");
+                        out.push_str(name);
+                        out.push('>');
+                    }
+                    NodeKind::ProcessingInstruction => {}
+                    NodeKind::Document => {
+                        let kids: Vec<_> = self.children(n).collect();
+                        stack.extend(kids.into_iter().rev().map(|k| Step::Open(k, false)));
+                    }
+                    NodeKind::Element(e) => {
+                        out.push('<');
+                        out.push_str(e.tag());
+                        for (k, v) in e.attrs() {
+                            out.push(' ');
+                            out.push_str(k);
+                            out.push_str("=\"");
+                            escape(v, true, out);
+                            out.push('"');
+                        }
+                        out.push('>');
+                        let void =
+                            e.namespace() == crate::dom::Namespace::Html && VOID.contains(&e.tag());
+                        if !void {
+                            stack.push(Step::Close(n));
+                            let raw_kids = e.namespace() == crate::dom::Namespace::Html
+                                && RAW_TEXT.contains(&e.tag());
+                            let kids: Vec<_> = self.children(n).collect();
+                            stack.extend(kids.into_iter().rev().map(|k| Step::Open(k, raw_kids)));
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
