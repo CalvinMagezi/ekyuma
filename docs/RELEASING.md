@@ -26,7 +26,7 @@ HQ depends on the tool crate by tag:
 ekyuma-tool = { git = "https://github.com/CalvinMagezi/ekyuma", tag = "v0.1.0" }
 ```
 
-`Cargo.lock` then pins the commit, and HQ builds with `--locked`. Updating the engine is a one-line pull
+HQ runs the worker as a hidden subcommand of its own binary that calls `ekyuma_tool::run_worker`, so there is no second binary to install or keep in step. `Cargo.lock` then pins the commit, and HQ builds with `--locked`. Updating the engine is a one-line pull
 request in HQ (new tag, `cargo update -p ekyuma-tool`) that runs HQ's own gates plus the checks below.
 
 What crosses the line between the two programs is only the tool protocol, so a version bump cannot change
