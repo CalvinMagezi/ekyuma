@@ -128,6 +128,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ekyuma-act"
+version = "0.0.0"
+dependencies = [
+ "ekyuma-connect",
+ "ekyuma-core",
+ "ekyuma-dom",
+ "ekyuma-net",
+ "ekyuma-snapshot",
+ "url",
+]
+
+[[package]]
 name = "ekyuma-connect"
 version = "0.0.0"
 dependencies = [

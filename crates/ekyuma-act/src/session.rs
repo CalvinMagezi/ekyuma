@@ -1,0 +1,613 @@
+use std::collections::HashMap;
+use std::fmt;
+
+use ekyuma_connect::{Clock, Connector, Method, Request};
+use ekyuma_core::{Event, EventLog};
+use ekyuma_dom::{LoadError, NodeId, Page, load_request};
+use ekyuma_net::{Door, Origin, Resolve, display_url};
+use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
+use url::Url;
+
+use crate::cookies::CookieJar;
+use crate::form::{self, FieldValue};
+use crate::profile::Profile;
+
+/// What an agent can ask for. Things are named by snapshot references, secrets by profile and label.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Click {
+        reference: String,
+    },
+    Fill {
+        reference: String,
+        text: String,
+    },
+    /// Type a labelled secret from a profile. The value never passes through the caller.
+    FillSecret {
+        reference: String,
+        profile: String,
+        secret: String,
+    },
+    Select {
+        reference: String,
+        option: String,
+    },
+    Check {
+        reference: String,
+        checked: bool,
+    },
+    /// Only `Enter` is supported, which submits the field's form.
+    Press {
+        reference: String,
+        key: String,
+    },
+    Submit {
+        reference: String,
+    },
+    Back,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Outcome {
+    pub navigated: bool,
+    pub status: Option<u16>,
+    /// The page URL in display form.
+    pub url: String,
+}
+
+#[derive(Debug)]
+pub enum ActError {
+    NoPage,
+    Ref(RefError),
+    Load(LoadError),
+    /// The reference names something this action does not apply to.
+    NotApplicable(&'static str),
+    /// The page needs something this engine does not do yet (scripts, file upload, multipart).
+    Unsupported(&'static str),
+    Disabled,
+    UnknownProfile,
+    UnknownSecret,
+    UnknownOption,
+    /// The profile does not list the origin the secret was about to be typed or sent on.
+    SecretOrigin,
+    NoHistory,
+}
+
+impl fmt::Display for ActError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ActError::NoPage => f.write_str("no page is open"),
+            ActError::Ref(r) => write!(f, "{r}"),
+            ActError::Load(e) => write!(f, "{e}"),
+            ActError::NotApplicable(m) => write!(f, "not applicable: {m}"),
+            ActError::Unsupported(m) => write!(f, "not supported yet: {m}"),
+            ActError::Disabled => f.write_str("the control is disabled"),
+            ActError::UnknownProfile => f.write_str("no such profile"),
+            ActError::UnknownSecret => f.write_str("the profile has no such secret"),
+            ActError::UnknownOption => f.write_str("the select has no such option"),
+            ActError::SecretOrigin => {
+                f.write_str("the profile does not allow its secrets on this origin")
+            }
+            ActError::NoHistory => f.write_str("nothing to go back to"),
+        }
+    }
+}
+
+impl std::error::Error for ActError {}
+
+pub struct Session<R: Resolve> {
+    connector: Connector,
+    door: Door<R>,
+    clock: Box<dyn Clock>,
+    log: EventLog,
+    jar: CookieJar,
+    profiles: HashMap<String, Profile>,
+    page: Option<Page>,
+    epoch: u32,
+    typed: HashMap<NodeId, Value>,
+    secret_fields: HashMap<NodeId, (String, String)>,
+    history: Vec<Url>,
+    previous: Option<Snapshot>,
+}
+
+impl<R: Resolve> Session<R> {
+    pub fn new(connector: Connector, door: Door<R>, clock: Box<dyn Clock>) -> Self {
+        Self {
+            connector,
+            door,
+            clock,
+            log: EventLog::default(),
+            jar: CookieJar::new(),
+            profiles: HashMap::new(),
+            page: None,
+            epoch: 0,
+            typed: HashMap::new(),
+            secret_fields: HashMap::new(),
+            history: Vec::new(),
+            previous: None,
+        }
+    }
+
+    pub fn add_profile(&mut self, p: Profile) {
+        self.profiles.insert(p.name().to_owned(), p);
+    }
+
+    pub fn events(&self) -> &EventLog {
+        &self.log
+    }
+
+    pub fn cookies(&self) -> &CookieJar {
+        &self.jar
+    }
+
+    pub fn page(&self) -> Option<&Page> {
+        self.page.as_ref()
+    }
+
+    pub fn open(&mut self, url: &str) -> Result<Outcome, ActError> {
+        self.navigate(url, Request::get(), true)
+    }
+
+    /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
+    pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
+        let snap = self.build()?;
+        let text = self.scrub(&render(&snap, max_chars));
+        self.previous = Some(snap);
+        Ok(text)
+    }
+
+    /// What changed since the last snapshot of this page, or the full snapshot after a navigation.
+    pub fn snapshot_diff(&mut self, max_chars: usize) -> Result<String, ActError> {
+        let snap = self.build()?;
+        let out = match &self.previous {
+            Some(prev) if prev.epoch == snap.epoch => {
+                let d: Diff = diff(prev, &snap);
+                self.scrub(&d.render())
+            }
+            _ => self.scrub(&render(&snap, max_chars)),
+        };
+        self.previous = Some(snap);
+        Ok(out)
+    }
+
+    pub fn act(&mut self, action: Action) -> Result<Outcome, ActError> {
+        let result = self.do_act(&action);
+        if let Err(e) = &result {
+            // The error text is ours, never the page's, so it is safe to keep.
+            self.log.push(Event::Action {
+                verb: "failed".into(),
+                target: e.to_string(),
+            });
+        }
+        result
+    }
+
+    fn scrub(&self, text: &str) -> String {
+        self.profiles
+            .values()
+            .flat_map(Profile::secrets)
+            .fold(text.to_owned(), |t, s| s.scrub(&t))
+    }
+
+    fn overrides(&self) -> Overrides {
+        Overrides {
+            values: self.typed.clone(),
+        }
+    }
+
+    fn build(&self) -> Result<Snapshot, ActError> {
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        Ok(snapshot(
+            &page.document,
+            &page.url,
+            self.epoch,
+            &self.overrides(),
+        ))
+    }
+
+    fn outcome(&self, navigated: bool) -> Outcome {
+        let page = self.page.as_ref();
+        Outcome {
+            navigated,
+            status: page.map(|p| p.status),
+            url: page.map(|p| display_url(&p.url)).unwrap_or_default(),
+        }
+    }
+
+    fn log_action(&mut self, verb: &str, target: &str) {
+        self.log.push(Event::Action {
+            verb: verb.into(),
+            target: target.into(),
+        });
+    }
+
+    fn navigate(&mut self, url: &str, req: Request, record: bool) -> Result<Outcome, ActError> {
+        let get = req.method == Method::Get;
+        let page = load_request(
+            &self.connector,
+            &mut self.door,
+            url,
+            req,
+            &*self.clock,
+            &mut self.log,
+            Some(&mut self.jar),
+        )
+        .map_err(ActError::Load)?;
+        if record && get {
+            self.history.push(page.url.clone());
+        }
+        self.page = Some(page);
+        self.epoch += 1;
+        self.typed.clear();
+        self.secret_fields.clear();
+        self.previous = None;
+        Ok(self.outcome(true))
+    }
+
+    fn page_url(&self) -> Result<Url, ActError> {
+        Ok(self.page.as_ref().ok_or(ActError::NoPage)?.url.clone())
+    }
+
+    fn do_act(&mut self, action: &Action) -> Result<Outcome, ActError> {
+        match action {
+            Action::Back => {
+                self.log_action("back", "");
+                if self.history.len() < 2 {
+                    return Err(ActError::NoHistory);
+                }
+                self.history.pop();
+                let prev = self.history.pop().expect("checked above");
+                self.navigate(prev.as_str(), Request::get(), true)
+            }
+            Action::Click { reference } => {
+                let id = self.resolve(reference)?;
+                self.log_action("click", reference);
+                self.click(id)
+            }
+            Action::Fill { reference, text } => {
+                let id = self.resolve(reference)?;
+                self.require_text_field(id)?;
+                self.log_action("fill", reference);
+                self.secret_fields.remove(&id);
+                self.typed.insert(id, Value::Text(text.clone()));
+                Ok(self.outcome(false))
+            }
+            Action::FillSecret {
+                reference,
+                profile,
+                secret,
+            } => {
+                let id = self.resolve(reference)?;
+                self.require_text_field(id)?;
+                let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::SecretOrigin)?;
+                let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
+                if p.secret(secret).is_none() {
+                    return Err(ActError::UnknownSecret);
+                }
+                if !p.allows(&origin) {
+                    return Err(ActError::SecretOrigin);
+                }
+                self.log_action("fill_secret", &format!("{reference} {profile}/{secret}"));
+                self.secret_fields
+                    .insert(id, (profile.clone(), secret.clone()));
+                self.typed.insert(id, Value::Secret(secret.clone()));
+                Ok(self.outcome(false))
+            }
+            Action::Select { reference, option } => {
+                let id = self.resolve(reference)?;
+                let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+                let doc = &page.document;
+                if doc.tag(id) != Some("select") {
+                    return Err(ActError::NotApplicable("only a select has options"));
+                }
+                if doc.attr(id, "disabled").is_some() {
+                    return Err(ActError::Disabled);
+                }
+                let value = doc
+                    .descendants(id)
+                    .into_iter()
+                    .filter(|o| doc.tag(*o) == Some("option"))
+                    .find(|o| {
+                        let v = form::option_value(doc, *o);
+                        let label = doc
+                            .text_content(*o)
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        v == *option || label == *option
+                    })
+                    .map(|o| form::option_value(doc, o))
+                    .ok_or(ActError::UnknownOption)?;
+                self.log_action("select", reference);
+                self.typed.insert(id, Value::Text(value));
+                Ok(self.outcome(false))
+            }
+            Action::Check { reference, checked } => {
+                let id = self.resolve(reference)?;
+                self.log_action("check", reference);
+                self.set_checked(id, *checked)?;
+                Ok(self.outcome(false))
+            }
+            Action::Press { reference, key } => {
+                let id = self.resolve(reference)?;
+                if !key.eq_ignore_ascii_case("enter") {
+                    return Err(ActError::Unsupported("keys other than Enter"));
+                }
+                self.log_action("press", reference);
+                let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+                let form = form::owner(&page.document, id)
+                    .ok_or(ActError::NotApplicable("the field is not in a form"))?;
+                let button = form::default_button(&page.document, form);
+                self.submit(form, button)
+            }
+            Action::Submit { reference } => {
+                let id = self.resolve(reference)?;
+                self.log_action("submit", reference);
+                let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+                let form = if page.document.tag(id) == Some("form") {
+                    id
+                } else {
+                    form::owner(&page.document, id)
+                        .ok_or(ActError::NotApplicable("not in a form"))?
+                };
+                self.submit(form, None)
+            }
+        }
+    }
+
+    fn resolve(&self, reference: &str) -> Result<NodeId, ActError> {
+        self.build()?.resolve(reference).map_err(ActError::Ref)
+    }
+
+    fn require_text_field(&self, id: NodeId) -> Result<(), ActError> {
+        let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
+        let e = doc
+            .element(id)
+            .ok_or(ActError::NotApplicable("not an element"))?;
+        let ty = e
+            .attr("type")
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let ok = e.is_html("textarea")
+            || (e.is_html("input")
+                && !matches!(
+                    ty.as_str(),
+                    "checkbox"
+                        | "radio"
+                        | "submit"
+                        | "button"
+                        | "reset"
+                        | "image"
+                        | "file"
+                        | "hidden"
+                        | "range"
+                        | "color"
+                ));
+        if !ok {
+            return Err(ActError::NotApplicable("not a text field"));
+        }
+        if e.has_attr("disabled") || e.has_attr("readonly") {
+            return Err(ActError::Disabled);
+        }
+        Ok(())
+    }
+
+    fn set_checked(&mut self, id: NodeId, checked: bool) -> Result<(), ActError> {
+        let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
+        let e = doc
+            .element(id)
+            .ok_or(ActError::NotApplicable("not an element"))?;
+        let ty = e
+            .attr("type")
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        if !e.is_html("input") || !matches!(ty.as_str(), "checkbox" | "radio") {
+            return Err(ActError::NotApplicable("not a checkbox or radio"));
+        }
+        if e.has_attr("disabled") {
+            return Err(ActError::Disabled);
+        }
+        if ty == "radio" {
+            if !checked {
+                return Err(ActError::NotApplicable(
+                    "a radio cannot be unchecked directly",
+                ));
+            }
+            let group = e.attr("name").map(str::to_owned);
+            let form = form::owner(doc, id);
+            let others: Vec<NodeId> = doc
+                .elements_by_tag("input")
+                .into_iter()
+                .filter(|o| {
+                    *o != id
+                        && doc
+                            .attr(*o, "type")
+                            .is_some_and(|t| t.eq_ignore_ascii_case("radio"))
+                })
+                .filter(|o| {
+                    doc.attr(*o, "name").map(str::to_owned) == group && form::owner(doc, *o) == form
+                })
+                .collect();
+            for o in others {
+                self.typed.insert(o, Value::Checked(false));
+            }
+        }
+        self.typed.insert(id, Value::Checked(checked));
+        Ok(())
+    }
+
+    fn click(&mut self, id: NodeId) -> Result<Outcome, ActError> {
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        let doc = &page.document;
+        let e = doc
+            .element(id)
+            .ok_or(ActError::NotApplicable("not an element"))?;
+        if e.has_attr("disabled") {
+            return Err(ActError::Disabled);
+        }
+        let ty = e
+            .attr("type")
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        match e.tag() {
+            "a" => {
+                let href = e
+                    .attr("href")
+                    .ok_or(ActError::NotApplicable("a link without a target"))?;
+                let target = page
+                    .url
+                    .join(href.trim())
+                    .map_err(|_| ActError::NotApplicable("a link with an unusable target"))?;
+                let mut here = page.url.clone();
+                let mut there = target.clone();
+                here.set_fragment(None);
+                there.set_fragment(None);
+                if here == there {
+                    return Ok(self.outcome(false));
+                }
+                let req = self.with_referer(Request::get(), &target);
+                self.navigate(target.as_str(), req, true)
+            }
+            "input" | "button" if form::is_submit_control(doc, id) => {
+                let form = form::owner(doc, id)
+                    .ok_or(ActError::NotApplicable("a submit button outside a form"))?;
+                self.submit(form, Some(id))
+            }
+            "input" if matches!(ty.as_str(), "checkbox") => {
+                let now = form::is_checked(doc, id, &self.typed);
+                self.set_checked(id, !now)?;
+                Ok(self.outcome(false))
+            }
+            "input" if ty == "radio" => {
+                self.set_checked(id, true)?;
+                Ok(self.outcome(false))
+            }
+            "input" | "button" if ty == "reset" => {
+                let form = form::owner(doc, id)
+                    .ok_or(ActError::NotApplicable("a reset button outside a form"))?;
+                for c in form::controls(doc, form) {
+                    self.typed.remove(&c);
+                    self.secret_fields.remove(&c);
+                }
+                Ok(self.outcome(false))
+            }
+            "button" => Err(ActError::Unsupported("a button that runs page scripts")),
+            _ => Err(ActError::NotApplicable("nothing to click here")),
+        }
+    }
+
+    fn with_referer(&self, mut req: Request, to: &Url) -> Request {
+        if let Some(page) = &self.page
+            && let Some(r) = referer(&page.url, to)
+        {
+            req.headers.push(("Referer".into(), r));
+        }
+        req
+    }
+
+    fn submit(&mut self, form: NodeId, submitter: Option<NodeId>) -> Result<Outcome, ActError> {
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        let doc = &page.document;
+        let attr = |name: &str, fallback: &str| -> Option<String> {
+            submitter
+                .and_then(|s| doc.attr(s, name))
+                .or_else(|| doc.attr(form, fallback))
+                .map(str::to_owned)
+        };
+        let enctype = attr("formenctype", "enctype")
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if enctype.starts_with("multipart/") {
+            return Err(ActError::Unsupported("multipart/form-data"));
+        }
+        if enctype == "text/plain" {
+            return Err(ActError::Unsupported("text/plain forms"));
+        }
+        let action = attr("formaction", "action").filter(|a| !a.trim().is_empty());
+        let mut target = match action {
+            Some(a) => page
+                .url
+                .join(a.trim())
+                .map_err(|_| ActError::NotApplicable("the form's target is unusable"))?,
+            None => page.url.clone(),
+        };
+        target.set_fragment(None);
+        let post = attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
+
+        let fields = form::collect(doc, form, submitter, &self.typed, &self.secret_fields);
+        let page_origin = Origin::of(&page.url).map_err(|_| ActError::SecretOrigin)?;
+        let target_origin = Origin::of(&target).map_err(|_| ActError::SecretOrigin)?;
+        let page_url = page.url.clone();
+
+        // The only place a secret's value is read: after both the page and the destination are
+        // checked against the profile's origins, straight into the encoder.
+        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        for f in &fields {
+            match &f.value {
+                FieldValue::Text(t) => {
+                    ser.append_pair(&f.name, t);
+                }
+                FieldValue::Secret { profile, label } => {
+                    let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
+                    if !p.allows(&page_origin) || !p.allows(&target_origin) {
+                        return Err(ActError::SecretOrigin);
+                    }
+                    let s = p.secret(label).ok_or(ActError::UnknownSecret)?;
+                    ser.append_pair(&f.name, s.expose());
+                }
+            }
+        }
+        let encoded = ser.finish();
+
+        let mut req;
+        if post {
+            req = Request {
+                method: Method::Post,
+                headers: vec![(
+                    "Content-Type".into(),
+                    "application/x-www-form-urlencoded".into(),
+                )],
+                body: encoded.into_bytes(),
+            };
+            req.headers
+                .push(("Origin".into(), origin_string(&page_origin)));
+        } else {
+            target.set_query(Some(&encoded));
+            req = Request::get();
+        }
+        if let Some(r) = referer(&page_url, &target) {
+            req.headers.push(("Referer".into(), r));
+        }
+        let url = target.to_string();
+        self.navigate(&url, req, !post)
+    }
+}
+
+fn origin_string(o: &Origin) -> String {
+    let scheme = match o.scheme() {
+        ekyuma_net::Scheme::Http => "http",
+        ekyuma_net::Scheme::Https => "https",
+    };
+    let default = o.scheme().default_port();
+    if o.port() == default {
+        format!("{scheme}://{}", o.host())
+    } else {
+        format!("{scheme}://{}:{}", o.host(), o.port())
+    }
+}
+
+/// strict-origin-when-cross-origin: the full address to the same origin, only the origin to another,
+/// nothing when going from https to http.
+fn referer(from: &Url, to: &Url) -> Option<String> {
+    if from.scheme() == "https" && to.scheme() == "http" {
+        return None;
+    }
+    let (fo, to_o) = (Origin::of(from).ok()?, Origin::of(to).ok()?);
+    if fo == to_o {
+        let mut f = from.clone();
+        f.set_fragment(None);
+        Some(f.to_string())
+    } else {
+        Some(format!("{}/", origin_string(&fo)))
+    }
+}

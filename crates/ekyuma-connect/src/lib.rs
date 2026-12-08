@@ -13,4 +13,4 @@ mod http;
 mod tls;
 
 pub use clock::{Clock, FixedClock, MonotonicClock};
-pub use connector::{Connector, FetchError, Method, Request, Response, Step};
+pub use connector::{Connector, CookieStore, FetchError, Method, Request, Response, Step};

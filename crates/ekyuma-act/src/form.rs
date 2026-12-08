@@ -1,0 +1,191 @@
+//! Collecting a form's fields the way the standard says a browser does, before they are encoded.
+
+use std::collections::HashMap;
+
+use ekyuma_dom::{Document, NodeId};
+use ekyuma_snapshot::Value;
+
+/// A field's value. A secret is a place to look it up, not the value.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum FieldValue {
+    Text(String),
+    Secret { profile: String, label: String },
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Field {
+    pub name: String,
+    pub value: FieldValue,
+}
+
+pub(crate) fn is_submit_control(doc: &Document, id: NodeId) -> bool {
+    let Some(e) = doc.element(id) else {
+        return false;
+    };
+    let ty = e.attr("type").map(str::to_ascii_lowercase);
+    match e.tag() {
+        "button" => !matches!(ty.as_deref(), Some("button" | "reset")),
+        "input" => matches!(ty.as_deref(), Some("submit" | "image")),
+        _ => false,
+    }
+}
+
+/// The form a control belongs to: its `form` attribute, else the nearest `<form>` above it.
+pub(crate) fn owner(doc: &Document, id: NodeId) -> Option<NodeId> {
+    if let Some(fid) = doc.attr(id, "form") {
+        return doc
+            .element_by_id(fid)
+            .filter(|n| doc.tag(*n) == Some("form"));
+    }
+    let mut p = doc.parent(id);
+    while let Some(n) = p {
+        if doc.tag(n) == Some("form") {
+            return Some(n);
+        }
+        p = doc.parent(n);
+    }
+    None
+}
+
+/// Every control that belongs to `form`, in document order.
+pub(crate) fn controls(doc: &Document, form: NodeId) -> Vec<NodeId> {
+    doc.descendants(doc.root())
+        .into_iter()
+        .filter(|n| {
+            matches!(
+                doc.tag(*n),
+                Some("input" | "select" | "textarea" | "button")
+            )
+        })
+        .filter(|n| owner(doc, *n) == Some(form))
+        .collect()
+}
+
+/// The control that a bare Enter in a field of this form presses: the first submit button.
+pub(crate) fn default_button(doc: &Document, form: NodeId) -> Option<NodeId> {
+    controls(doc, form)
+        .into_iter()
+        .find(|c| is_submit_control(doc, *c))
+}
+
+pub(crate) fn is_checked(doc: &Document, id: NodeId, typed: &HashMap<NodeId, Value>) -> bool {
+    match typed.get(&id) {
+        Some(Value::Checked(b)) => *b,
+        _ => doc.element(id).is_some_and(|e| e.has_attr("checked")),
+    }
+}
+
+/// The fields a submission carries. `secrets` says which controls were filled from a labelled secret.
+pub(crate) fn collect(
+    doc: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    typed: &HashMap<NodeId, Value>,
+    secrets: &HashMap<NodeId, (String, String)>,
+) -> Vec<Field> {
+    let mut out = Vec::new();
+    for c in controls(doc, form) {
+        let e = doc.element(c).expect("a control is an element");
+        let name = e.attr("name").unwrap_or("");
+        if name.is_empty() || e.has_attr("disabled") {
+            continue;
+        }
+        let ty = e
+            .attr("type")
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let text = |v: String| FieldValue::Text(v);
+        match e.tag() {
+            "button" | "input" if is_submit_control(doc, c) => {
+                if Some(c) == submitter {
+                    out.push(Field {
+                        name: name.to_owned(),
+                        value: text(e.attr("value").unwrap_or("").to_owned()),
+                    });
+                }
+            }
+            "button" => {}
+            "input" => match ty.as_str() {
+                "button" | "reset" | "file" => {}
+                "checkbox" | "radio" => {
+                    if is_checked(doc, c, typed) {
+                        out.push(Field {
+                            name: name.to_owned(),
+                            value: text(e.attr("value").unwrap_or("on").to_owned()),
+                        });
+                    }
+                }
+                _ => out.push(Field {
+                    name: name.to_owned(),
+                    value: field_value(c, e.attr("value").unwrap_or(""), typed, secrets),
+                }),
+            },
+            "textarea" => {
+                out.push(Field {
+                    name: name.to_owned(),
+                    value: field_value(c, &doc.text_content(c), typed, secrets),
+                });
+            }
+            "select" => {
+                let options: Vec<NodeId> = doc
+                    .descendants(c)
+                    .into_iter()
+                    .filter(|o| doc.tag(*o) == Some("option"))
+                    .collect();
+                let chosen = match typed.get(&c) {
+                    Some(Value::Text(v)) => vec![v.clone()],
+                    _ => {
+                        let marked: Vec<NodeId> = options
+                            .iter()
+                            .copied()
+                            .filter(|o| doc.attr(*o, "selected").is_some())
+                            .collect();
+                        let picks = if marked.is_empty() && !e.has_attr("multiple") {
+                            options.iter().copied().take(1).collect()
+                        } else {
+                            marked
+                        };
+                        picks.into_iter().map(|o| option_value(doc, o)).collect()
+                    }
+                };
+                for v in chosen {
+                    out.push(Field {
+                        name: name.to_owned(),
+                        value: text(v),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn option_value(doc: &Document, option: NodeId) -> String {
+    match doc.attr(option, "value") {
+        Some(v) => v.to_owned(),
+        None => doc
+            .text_content(option)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+fn field_value(
+    id: NodeId,
+    page_value: &str,
+    typed: &HashMap<NodeId, Value>,
+    secrets: &HashMap<NodeId, (String, String)>,
+) -> FieldValue {
+    if let Some((profile, label)) = secrets.get(&id) {
+        return FieldValue::Secret {
+            profile: profile.clone(),
+            label: label.clone(),
+        };
+    }
+    match typed.get(&id) {
+        Some(Value::Text(t)) => FieldValue::Text(t.clone()),
+        _ => FieldValue::Text(page_value.to_owned()),
+    }
+}

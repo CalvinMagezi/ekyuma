@@ -36,6 +36,28 @@ impl Secret {
         &self.value
     }
 
+    /// `text` with every copy of the value replaced by the label, in the plain, percent-encoded and
+    /// base64 spellings a page might echo it in. The value itself never leaves this method. An empty
+    /// secret scrubs nothing.
+    pub fn scrub(&self, text: &str) -> String {
+        if self.value.is_empty() {
+            return text.to_owned();
+        }
+        let label = self.redacted();
+        let mut spellings = vec![
+            self.value.clone(),
+            percent_encode(&self.value),
+            base64(self.value.as_bytes()),
+        ];
+        spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        spellings.dedup();
+        let mut out = text.to_owned();
+        for sp in spellings {
+            out = out.replace(&sp, &label);
+        }
+        out
+    }
+
     /// The text every outside surface shows instead of the value.
     pub fn redacted(&self) -> String {
         format!("[secret:{}]", self.name)
@@ -58,6 +80,36 @@ impl Serialize for Secret {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&self.redacted())
     }
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
 }
 
 /// One thing that happened in a page. Kept small on purpose: more kinds are added as the
@@ -121,6 +173,18 @@ mod tests {
     use super::*;
 
     const CANARY: &str = "canary-7f3a91-do-not-print";
+
+    #[test]
+    fn scrub_removes_every_spelling_and_keeps_the_rest() {
+        let s = Secret::new("login", "p@ss w0rd");
+        let text = "plain p@ss w0rd, encoded p%40ss%20w0rd, b64 cEBzcyB3MHJk, end";
+        let out = s.scrub(text);
+        assert_eq!(
+            out,
+            "plain [secret:login], encoded [secret:login], b64 [secret:login], end"
+        );
+        assert_eq!(Secret::new("e", "").scrub("abc"), "abc");
+    }
 
     #[test]
     fn a_secret_never_prints_or_serialises() {

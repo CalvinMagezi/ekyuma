@@ -35,13 +35,32 @@ impl Method {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Request {
     pub method: Method,
     /// Extra headers (cookies, content type). `Host`, `User-Agent`, `Content-Length`,
     /// `Connection` and `Accept-Encoding` are the connector's and are refused here.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// Header values (cookies, tokens) and the body (form fields, which may hold a secret) are never
+/// printed: only their sizes.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Request")
+            .field("method", &self.method)
+            .field(
+                "headers",
+                &self
+                    .headers
+                    .iter()
+                    .map(|(k, _)| k.as_str())
+                    .collect::<Vec<_>>(),
+            )
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 impl Request {
@@ -54,11 +73,31 @@ impl Request {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Response {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+/// A response can carry a session cookie in its headers and personal data in its body, so `Debug`
+/// shows the status and sizes only.
+impl fmt::Debug for Response {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Response")
+            .field("status", &self.status)
+            .field("headers", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+/// Where cookies live. The connector asks for the `Cookie` header before each request, including
+/// each redirect hop, and hands over every `Set-Cookie` it gets back, so a login that sets a cookie
+/// on a redirect works. The jar belongs to one lane; nothing here is shared.
+pub trait CookieStore {
+    fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String>;
+    fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64);
 }
 
 impl Response {
@@ -188,14 +227,43 @@ impl Connector {
         &self,
         door: &mut Door<R>,
         url: &str,
+        req: Request,
+        clock: &dyn Clock,
+        steps: &mut Vec<Step>,
+    ) -> Result<(Response, Pinned), FetchError> {
+        self.request_with(door, url, req, clock, steps, None)
+    }
+
+    /// The general form: traced, and with a cookie jar when one is given.
+    pub fn request_with<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
         mut req: Request,
         clock: &dyn Clock,
         steps: &mut Vec<Step>,
+        mut jar: Option<&mut dyn CookieStore>,
     ) -> Result<(Response, Pinned), FetchError> {
         check_request(&req)?;
         let mut pinned = door.open(url, clock.now_ms())?;
         loop {
-            let resp = self.send(door, &pinned, &req, clock)?;
+            let mut hop = req.clone();
+            if let Some(j) = jar.as_deref()
+                && !hop
+                    .headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+                && let Some(h) = j.cookie_header(pinned.url(), clock.now_ms())
+            {
+                hop.headers.push(("Cookie".into(), h));
+            }
+            let resp = self.send(door, &pinned, &hop, clock)?;
+            if let Some(j) = jar.as_deref_mut() {
+                let set: Vec<&str> = resp.header_all("set-cookie").collect();
+                if !set.is_empty() {
+                    j.store(pinned.url(), &set, clock.now_ms());
+                }
+            }
             steps.push(Step {
                 method: req.method.as_str(),
                 url: redact_url(pinned.url()),
