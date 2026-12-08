@@ -1,0 +1,30 @@
+[package]
+name = "ekyuma-tool"
+description = "The worker a host starts: JSON lines on stdio over a lane's session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "ekyuma_tool"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ekyuma"
+path = "src/main.rs"
+
+[dependencies]
+ekyuma-core = { path = "../ekyuma-core" }
+ekyuma-net = { path = "../ekyuma-net" }
+ekyuma-connect = { path = "../ekyuma-connect" }
+ekyuma-act = { path = "../ekyuma-act" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rlimit = "0.10"
+
+[dev-dependencies]
+ekyuma-fixtures = { path = "../ekyuma-fixtures" }
