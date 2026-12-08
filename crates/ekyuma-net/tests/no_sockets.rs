@@ -2,13 +2,17 @@
 //! source of every crate in the workspace and fails if code outside the allowed files names a
 //! networking API or depends on a networking crate.
 //!
-//! The allowed files are the ones that implement the door's connector. There are none yet; when the
-//! connector lands it is listed here, in the same pull request, and a reviewer reads that line.
+//! The allowed files are the connector and its tests. A new line here is read by a reviewer.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const ALLOWED_FILES: &[&str] = &[];
+const ALLOWED_FILES: &[&str] = &[
+    "crates/ekyuma-connect/src/connector.rs",
+    // A scripted local server to test the connector against.
+    "crates/ekyuma-connect/tests/connector.rs",
+    "crates/ekyuma-connect/tests/tls.rs",
+];
 
 const API_TOKENS: &[&str] = &[
     "TcpStream",
@@ -109,6 +113,9 @@ fn no_crate_depends_on_a_networking_crate() {
     for f in manifests {
         let name = rel(&f);
         if !name.ends_with("Cargo.toml") {
+            continue;
+        }
+        if name == "crates/ekyuma-connect/Cargo.toml" {
             continue;
         }
         let text = fs::read_to_string(&f).unwrap();

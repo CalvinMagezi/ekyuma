@@ -46,6 +46,11 @@ impl Budget {
         Ok(())
     }
 
+    /// Milliseconds left on the caller's clock, at least 1 while any is left, 0 when spent.
+    pub fn remaining_ms(&self, now_ms: u64) -> u64 {
+        self.deadline_ms.saturating_sub(now_ms)
+    }
+
     pub fn requests(&self) -> u32 {
         self.requests
     }

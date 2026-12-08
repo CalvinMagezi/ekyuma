@@ -1,0 +1,20 @@
+[package]
+name = "ekyuma-connect"
+description = "The connector: dials only what the policy door pinned, speaks HTTP/1.1, counts bytes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ekyuma-net = { path = "../ekyuma-net" }
+httparse = "1.10"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+url = "2"
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
