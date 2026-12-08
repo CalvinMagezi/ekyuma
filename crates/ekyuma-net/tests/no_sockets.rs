@@ -9,11 +9,15 @@ use std::path::{Path, PathBuf};
 
 const ALLOWED_FILES: &[&str] = &[
     "crates/ekyuma-connect/src/connector.rs",
+    "crates/ekyuma-connect/src/system_resolver.rs",
     // A scripted local server to test the connector against.
     "crates/ekyuma-connect/tests/connector.rs",
     "crates/ekyuma-connect/tests/tls.rs",
     "crates/ekyuma-dom/tests/load.rs",
     "crates/ekyuma-act/tests/flows.rs",
+    "crates/ekyuma-fixtures/src/lib.rs",
+    "crates/ekyuma-tool/tests/protocol.rs",
+    "crates/ekyuma-tool/tests/replay.rs",
 ];
 
 const API_TOKENS: &[&str] = &[

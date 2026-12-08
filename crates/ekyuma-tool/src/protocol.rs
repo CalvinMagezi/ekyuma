@@ -1,0 +1,153 @@
+use std::collections::BTreeMap;
+
+use ekyuma_act::Action;
+use serde::Deserialize;
+
+/// Bumped on any change a host could notice. While the major version is 0 that also raises the
+/// minor version of the release.
+pub const PROTOCOL: u32 = 1;
+
+pub fn hello_line() -> String {
+    serde_json::json!({
+        "hello": "ekyuma",
+        "protocol": PROTOCOL,
+        "version": env!("CARGO_PKG_VERSION"),
+    })
+    .to_string()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Request {
+    #[serde(default)]
+    pub id: serde_json::Value,
+    #[serde(flatten)]
+    pub op: Op,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Op {
+    /// First request. Sets the policy and hands over the profiles (and so the secrets) this lane may use.
+    Init {
+        policy: PolicySpec,
+        #[serde(default)]
+        profiles: Vec<ProfileSpec>,
+    },
+    Open {
+        url: String,
+    },
+    Snapshot {
+        #[serde(default)]
+        max_chars: Option<usize>,
+    },
+    /// What changed since the last snapshot of this page.
+    Diff {
+        #[serde(default)]
+        max_chars: Option<usize>,
+    },
+    Act {
+        action: ActionSpec,
+    },
+    /// The event log from entry `since` (default 0).
+    Log {
+        #[serde(default)]
+        since: usize,
+    },
+    Close,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicySpec {
+    pub scope: ScopeSpec,
+    #[serde(default)]
+    pub allow: Vec<String>,
+    #[serde(default)]
+    pub allow_private: Vec<String>,
+    pub max_requests: Option<u32>,
+    pub max_bytes: Option<u64>,
+    pub max_millis: Option<u64>,
+    pub max_redirects: Option<u8>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeSpec {
+    Listed,
+    PublicWeb,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSpec {
+    pub name: String,
+    pub origins: Vec<String>,
+    #[serde(default)]
+    pub secrets: BTreeMap<String, String>,
+}
+
+// Secret values arrive in this message. It is never printed.
+impl std::fmt::Debug for ProfileSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProfileSpec")
+            .field("name", &self.name)
+            .field("secrets", &self.secrets.keys().collect::<Vec<_>>())
+            .finish()
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ActionSpec {
+    Click {
+        reference: String,
+    },
+    Fill {
+        reference: String,
+        text: String,
+    },
+    FillSecret {
+        reference: String,
+        profile: String,
+        secret: String,
+    },
+    Select {
+        reference: String,
+        option: String,
+    },
+    Check {
+        reference: String,
+        checked: bool,
+    },
+    Press {
+        reference: String,
+        key: String,
+    },
+    Submit {
+        reference: String,
+    },
+    Back,
+}
+
+impl From<ActionSpec> for Action {
+    fn from(a: ActionSpec) -> Self {
+        match a {
+            ActionSpec::Click { reference } => Action::Click { reference },
+            ActionSpec::Fill { reference, text } => Action::Fill { reference, text },
+            ActionSpec::FillSecret {
+                reference,
+                profile,
+                secret,
+            } => Action::FillSecret {
+                reference,
+                profile,
+                secret,
+            },
+            ActionSpec::Select { reference, option } => Action::Select { reference, option },
+            ActionSpec::Check { reference, checked } => Action::Check { reference, checked },
+            ActionSpec::Press { reference, key } => Action::Press { reference, key },
+            ActionSpec::Submit { reference } => Action::Submit { reference },
+            ActionSpec::Back => Action::Back,
+        }
+    }
+}

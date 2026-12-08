@@ -12,3 +12,5 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 | `rcgen` (dev only) | `ekyuma-connect` tests | Makes a throwaway authority and certificate for the TLS tests. |
 | `html5ever` | `ekyuma-dom` | The HTML parsing algorithm from the standard, as browsers run it. Used through its tree-builder interface into our own arena. Its cost grows faster than nesting depth, so `ekyuma-dom` refuses pages nested over 2,000 deep before parsing. |
 | `encoding_rs` | `ekyuma-dom` | Character set decoding from the Encoding Standard. |
+| `serde`, `serde_json` | `ekyuma-tool` | The line protocol between HQ and a lane: one JSON object per line. Typed requests, so a malformed line is a refusal, not a guess. |
+| `rlimit` | `ekyuma-tool` | Sets the worker's CPU-seconds and address-space caps from inside the process before it reads a request. Memory cap is enforced on Linux only (`techdebt/lane-limits.md`). |

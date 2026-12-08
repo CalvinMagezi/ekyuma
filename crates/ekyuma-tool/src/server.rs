@@ -1,0 +1,227 @@
+use std::io::{BufRead, Write};
+
+use ekyuma_act::{ActError, Outcome, Profile, Session};
+use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
+use ekyuma_core::Secret;
+use ekyuma_net::{Door, Policy};
+use serde_json::{Value, json};
+
+use crate::protocol::{Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
+
+/// What the worker will accept. Anything over a limit is refused, not truncated.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    /// The longest request line in bytes. A line is read whole, so this caps memory per request.
+    pub max_line: usize,
+    pub default_snapshot_chars: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_line: 1 << 20,
+            default_snapshot_chars: 12_000,
+        }
+    }
+}
+
+type Live = Session<SystemResolver>;
+
+fn ok(id: &Value, result: Value) -> String {
+    json!({ "id": id, "ok": true, "result": result }).to_string()
+}
+
+fn err(id: &Value, code: &str, message: &str) -> String {
+    json!({ "id": id, "ok": false, "error": { "code": code, "message": message } }).to_string()
+}
+
+fn outcome(o: &Outcome) -> Value {
+    json!({ "navigated": o.navigated, "status": o.status, "url": o.url })
+}
+
+fn act_error(id: &Value, e: &ActError) -> String {
+    let code = match e {
+        ActError::NoPage => "no_page".to_owned(),
+        ActError::Ref(ekyuma_act::RefError::Stale) => "ref_stale".to_owned(),
+        ActError::Ref(ekyuma_act::RefError::Unknown) => "ref_unknown".to_owned(),
+        ActError::Ref(ekyuma_act::RefError::Malformed) => "ref_malformed".to_owned(),
+        ActError::Load(ekyuma_act::LoadError::Fetch(FetchError::Refused(r))) => {
+            format!("refused_{}", r.code())
+        }
+        ActError::Load(ekyuma_act::LoadError::Fetch(_)) => "fetch_failed".to_owned(),
+        ActError::Load(ekyuma_act::LoadError::NotHtml { .. }) => "not_html".to_owned(),
+        ActError::Load(ekyuma_act::LoadError::Parse(_)) => "page_too_deep".to_owned(),
+        ActError::NotApplicable(_) => "not_applicable".to_owned(),
+        ActError::Unsupported(_) => "unsupported".to_owned(),
+        ActError::Disabled => "disabled".to_owned(),
+        ActError::UnknownProfile => "unknown_profile".to_owned(),
+        ActError::UnknownSecret => "unknown_secret".to_owned(),
+        ActError::UnknownOption => "unknown_option".to_owned(),
+        ActError::SecretOrigin => "secret_origin".to_owned(),
+        ActError::NoHistory => "no_history".to_owned(),
+    };
+    // ActError's text is written here, never copied from a page.
+    err(id, &code, &e.to_string())
+}
+
+fn build_policy(spec: &PolicySpec) -> Result<Policy, String> {
+    let mut p = match spec.scope {
+        ScopeSpec::Listed => Policy::listed(),
+        ScopeSpec::PublicWeb => Policy::public_web(),
+    };
+    for o in &spec.allow {
+        p = p
+            .allow(o)
+            .map_err(|_| "a policy origin is not scheme://host[:port]".to_owned())?;
+    }
+    for o in &spec.allow_private {
+        p = p
+            .allow_private(o)
+            .map_err(|_| "a policy origin is not scheme://host[:port]".to_owned())?;
+    }
+    if let Some(v) = spec.max_requests {
+        p.max_requests = v;
+    }
+    if let Some(v) = spec.max_bytes {
+        p.max_bytes = v;
+    }
+    if let Some(v) = spec.max_millis {
+        p.max_millis = v;
+    }
+    if let Some(v) = spec.max_redirects {
+        p.max_redirects = v;
+    }
+    Ok(p)
+}
+
+fn build_profile(spec: &ProfileSpec) -> Result<Profile, String> {
+    let origins: Vec<&str> = spec.origins.iter().map(String::as_str).collect();
+    let mut p = Profile::new(&spec.name, &origins).map_err(|e| e.to_string())?;
+    for (label, value) in &spec.secrets {
+        p = p.with_secret(label, Secret::new(label.clone(), value.clone()));
+    }
+    Ok(p)
+}
+
+/// Run the protocol until `close`, end of input, or an unreadable line. Returns the exit reason.
+pub fn serve<R: BufRead, W: Write>(
+    mut input: R,
+    mut output: W,
+    limits: Limits,
+) -> std::io::Result<()> {
+    writeln!(output, "{}", hello_line())?;
+    output.flush()?;
+    let mut session: Option<Live> = None;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        // Read at most one byte past the limit so an endless line cannot fill memory.
+        let n = (&mut input)
+            .take(limits.max_line as u64 + 1)
+            .read_until(b'\n', &mut line)?;
+        if n == 0 {
+            return Ok(());
+        }
+        if line.len() > limits.max_line {
+            writeln!(
+                output,
+                "{}",
+                err(
+                    &Value::Null,
+                    "line_too_long",
+                    "request line over the limit; the worker stops"
+                )
+            )?;
+            output.flush()?;
+            return Ok(());
+        }
+        let reply = match serde_json::from_slice::<Request>(&line) {
+            Err(_) => {
+                // Echo the id when the line was JSON at all, so a host can match the reply.
+                let id = serde_json::from_slice::<Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("id").cloned())
+                    .unwrap_or(Value::Null);
+                err(&id, "bad_request", "not a request this worker understands")
+            }
+            Ok(req) => {
+                let id = req.id.clone();
+                if matches!(req.op, Op::Close) {
+                    writeln!(output, "{}", ok(&id, json!({})))?;
+                    output.flush()?;
+                    return Ok(());
+                }
+                handle(&mut session, &id, req.op, &limits)
+            }
+        };
+        writeln!(output, "{reply}")?;
+        output.flush()?;
+    }
+}
+
+use std::io::Read;
+
+fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> String {
+    if let Op::Init { policy, profiles } = op {
+        if session.is_some() {
+            return err(id, "already_initialized", "init was already sent");
+        }
+        let policy = match build_policy(&policy) {
+            Ok(p) => p,
+            Err(m) => return err(id, "bad_policy", &m),
+        };
+        let connector = match Connector::new() {
+            Ok(c) => c,
+            Err(_) => return err(id, "tls_unavailable", "could not set up TLS"),
+        };
+        let clock = MonotonicClock::new();
+        let mut s = Session::new(
+            connector,
+            Door::new(policy, SystemResolver, 0),
+            Box::new(clock),
+        );
+        for spec in &profiles {
+            match build_profile(spec) {
+                Ok(p) => s.add_profile(p),
+                Err(m) => return err(id, "bad_profile", &m),
+            }
+        }
+        *session = Some(s);
+        return ok(id, json!({ "profiles": profiles.len() }));
+    }
+    let Some(s) = session.as_mut() else {
+        return err(id, "not_initialized", "send init first");
+    };
+    match op {
+        Op::Open { url } => match s.open(&url) {
+            Ok(o) => ok(id, outcome(&o)),
+            Err(e) => act_error(id, &e),
+        },
+        Op::Snapshot { max_chars } => {
+            match s.snapshot(max_chars.unwrap_or(limits.default_snapshot_chars)) {
+                Ok(text) => ok(id, json!({ "text": text })),
+                Err(e) => act_error(id, &e),
+            }
+        }
+        Op::Diff { max_chars } => {
+            match s.snapshot_diff(max_chars.unwrap_or(limits.default_snapshot_chars)) {
+                Ok(text) => ok(id, json!({ "text": text })),
+                Err(e) => act_error(id, &e),
+            }
+        }
+        Op::Act { action } => match s.act(action.into()) {
+            Ok(o) => ok(id, outcome(&o)),
+            Err(e) => act_error(id, &e),
+        },
+        Op::Log { since } => {
+            let events = s.events().events();
+            let from = since.min(events.len());
+            let list: Vec<Value> = events[from..]
+                .iter()
+                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                .collect();
+            ok(id, json!({ "events": list, "next": events.len() }))
+        }
+        Op::Init { .. } | Op::Close => unreachable!("handled above"),
+    }
+}

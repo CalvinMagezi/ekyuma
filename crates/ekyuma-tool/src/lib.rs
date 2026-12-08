@@ -1,0 +1,14 @@
+//! The worker a host starts. It reads one JSON request per line on stdin and writes one JSON reply
+//! per line on stdout, over one lane's [`Session`]. Nothing else is written to stdout, and nothing
+//! to stderr that came from a page or from a secret.
+//!
+//! The protocol is versioned ([`PROTOCOL`]). The first line the worker writes is
+//! `{"hello":"ekyuma","protocol":N,"version":"X.Y.Z"}`; a host that does not know `N` must stop.
+//! Recorded transcripts in `conformance/protocol/` pin the exact shape, and both this repository and
+//! the host replay them.
+
+mod protocol;
+mod server;
+
+pub use protocol::{PROTOCOL, Request, hello_line};
+pub use server::{Limits, serve};

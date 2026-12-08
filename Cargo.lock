@@ -172,6 +172,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ekyuma-fixtures"
+version = "0.0.0"
+
+[[package]]
 name = "ekyuma-net"
 version = "0.0.0"
 dependencies = [
@@ -185,6 +189,20 @@ dependencies = [
  "ekyuma-dom",
  "ekyuma-net",
  "url",
+]
+
+[[package]]
+name = "ekyuma-tool"
+version = "0.0.0"
+dependencies = [
+ "ekyuma-act",
+ "ekyuma-connect",
+ "ekyuma-core",
+ "ekyuma-fixtures",
+ "ekyuma-net",
+ "rlimit",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -639,6 +657,15 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys",
+]
+
+[[package]]
+name = "rlimit"
+version = "0.10.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7043b63bd0cd1aaa628e476b80e6d4023a3b50eb32789f2728908107bd0c793a"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

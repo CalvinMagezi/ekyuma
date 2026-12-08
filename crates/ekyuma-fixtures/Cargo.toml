@@ -1,0 +1,18 @@
+[package]
+name = "ekyuma-fixtures"
+description = "A small deterministic web app on loopback that the protocol transcripts run against"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+name = "ekyuma_fixtures"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ekyuma-fixtures"
+path = "src/main.rs"

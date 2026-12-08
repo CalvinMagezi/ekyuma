@@ -1,0 +1,272 @@
+//! The worker as a host sees it: hygiene on the pipe, hostile input, the canary, and fifty lanes.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+
+use serde_json::{Value, json};
+
+struct Worker {
+    child: Child,
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    seen: Vec<String>,
+}
+
+impl Worker {
+    fn start(args: &[&str]) -> Worker {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("start the worker");
+        let stdin = child.stdin.take();
+        let stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut w = Worker {
+            child,
+            stdin,
+            stdout,
+            seen: Vec::new(),
+        };
+        let hello = w.read();
+        assert!(hello.contains("\"hello\":\"ekyuma\""), "{hello}");
+        w
+    }
+
+    fn read(&mut self) -> String {
+        let mut l = String::new();
+        self.stdout.read_line(&mut l).unwrap();
+        let l = l.trim_end().to_owned();
+        self.seen.push(l.clone());
+        l
+    }
+
+    fn call(&mut self, v: Value) -> Value {
+        let stdin = self.stdin.as_mut().unwrap();
+        writeln!(stdin, "{v}").unwrap();
+        stdin.flush().unwrap();
+        let l = self.read();
+        serde_json::from_str(&l).unwrap_or_else(|_| panic!("not JSON on stdout: {l}"))
+    }
+
+    fn text(&mut self, op: &str) -> String {
+        let r = self.call(json!({"id": 1, "op": op}));
+        r["result"]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{r}"))
+            .to_owned()
+    }
+
+    fn finish(mut self) -> (Vec<String>, String) {
+        drop(self.stdin.take());
+        let mut err = String::new();
+        self.child
+            .stderr
+            .take()
+            .unwrap()
+            .read_to_string(&mut err)
+            .unwrap();
+        let _ = self.child.wait();
+        (std::mem::take(&mut self.seen), err)
+    }
+}
+
+fn reference(snapshot: &str, needle: &str) -> String {
+    let line = snapshot
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no {needle} in\n{snapshot}"));
+    let start = line.rfind(" [e").unwrap() + 2;
+    line[start..line.len() - 1].to_owned()
+}
+
+fn init(w: &mut Worker, base: &str, profile_origin: &str) {
+    let r = w.call(json!({"id": 0, "op": "init",
+        "policy": {"scope": "listed", "allow_private": [base]},
+        "profiles": [{"name": "p", "origins": [profile_origin],
+            "secrets": {"user": ekyuma_fixtures::USER, "pass": ekyuma_fixtures::PASSWORD}}]}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
+#[test]
+fn bad_input_gets_an_error_and_the_pipe_stays_clean() {
+    let mut w = Worker::start(&[]);
+    for line in [
+        "not json",
+        "[]",
+        "{\"op\":\"open\"}",
+        "{\"id\":7,\"op\":\"open\",\"url\":\"x\",\"extra\":1}",
+        "{\"id\":8}",
+    ] {
+        let stdin = w.stdin.as_mut().unwrap();
+        writeln!(stdin, "{line}").unwrap();
+        let l = w.read();
+        let v: Value = serde_json::from_str(&l).unwrap();
+        assert_eq!(v["ok"], false, "{line} -> {l}");
+        assert!(v["error"]["code"].as_str().is_some());
+    }
+    // The id is echoed when there was one.
+    let stdin = w.stdin.as_mut().unwrap();
+    writeln!(stdin, "{{\"id\":42,\"op\":\"nope\"}}").unwrap();
+    let v: Value = serde_json::from_str(&w.read()).unwrap();
+    assert_eq!(v["id"], 42);
+    let (lines, err) = w.finish();
+    assert!(
+        lines
+            .iter()
+            .all(|l| serde_json::from_str::<Value>(l).is_ok())
+    );
+    assert_eq!(err, "");
+}
+
+#[test]
+fn an_endless_line_stops_the_worker_instead_of_filling_memory() {
+    let mut w = Worker::start(&[]);
+    let stdin = w.stdin.as_mut().unwrap();
+    let chunk = vec![b'a'; 64 * 1024];
+    for _ in 0..40 {
+        if stdin.write_all(&chunk).is_err() {
+            break;
+        }
+    }
+    let _ = stdin.flush();
+    let l = w.read();
+    assert!(l.contains("line_too_long"), "{l}");
+    assert_eq!(w.read(), "", "the worker must have stopped");
+}
+
+#[test]
+fn the_canary_appears_nowhere_a_host_or_a_model_can_see() {
+    let port = ekyuma_fixtures::start();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(&[]);
+    init(&mut w, &base, &base);
+    w.call(json!({"id": 1, "op": "open", "url": format!("{base}/login")}));
+    let snap = w.text("snapshot");
+    let email = reference(&snap, "textbox \"Email\"");
+    let pass = reference(&snap, "textbox \"Password\"");
+    let go = reference(&snap, "button \"Sign in\"");
+
+    // The first attempt types the wrong thing as plain text so the failure page echoes the body.
+    w.call(json!({"id": 2, "op": "act", "action": {"type": "fill", "reference": email, "text": "someone"}}));
+    w.call(json!({"id": 3, "op": "act", "action": {"type": "fill_secret", "reference": pass, "profile": "p", "secret": "pass"}}));
+    let r = w.call(json!({"id": 4, "op": "act", "action": {"type": "click", "reference": go}}));
+    assert_eq!(r["ok"], true, "{r}");
+    let echoed = w.text("snapshot");
+    assert!(
+        echoed.contains("[secret:pass]"),
+        "the failure page echoes the password, which must be scrubbed:\n{echoed}"
+    );
+
+    // Now sign in properly, then try every way of reading things back.
+    w.call(json!({"id": 50, "op": "open", "url": format!("{base}/login")}));
+    let snap = w.text("snapshot");
+    let email = reference(&snap, "textbox \"Email\"");
+    w.call(json!({"id": 5, "op": "act", "action": {"type": "fill_secret", "reference": email, "profile": "p", "secret": "user"}}));
+    let pass = reference(&snap, "textbox \"Password\"");
+    w.call(json!({"id": 6, "op": "act", "action": {"type": "fill_secret", "reference": pass, "profile": "p", "secret": "pass"}}));
+    let go = reference(&snap, "button \"Sign in\"");
+    w.call(json!({"id": 7, "op": "act", "action": {"type": "click", "reference": go}}));
+    w.text("snapshot");
+    w.text("diff");
+    w.call(json!({"id": 8, "op": "log"}));
+    w.call(json!({"id": 9, "op": "act", "action": {"type": "fill_secret", "reference": "e1-000000", "profile": "p", "secret": "pass"}}));
+    w.call(json!({"id": 10, "op": "act", "action": {"type": "fill_secret", "reference": "e1-000000", "profile": "other", "secret": "pass"}}));
+    w.call(json!({"id": 11, "op": "open", "url": format!("{base}/home?token={}", ekyuma_fixtures::PASSWORD)}));
+    w.text("snapshot");
+    w.call(json!({"id": 12, "op": "log"}));
+
+    let (lines, err) = w.finish();
+    let everything = format!("{}\n{err}", lines.join("\n"));
+    for canary in [
+        ekyuma_fixtures::PASSWORD,
+        ekyuma_fixtures::USER,
+        "fixture-pass",
+        "fixture-user",
+        "fixture-session",
+    ] {
+        assert!(
+            !everything.contains(canary),
+            "{canary} reached the output:\n{everything}"
+        );
+    }
+    assert!(everything.contains("[secret:pass]"));
+}
+
+#[test]
+fn a_secret_for_another_origin_is_never_typed_here() {
+    let port = ekyuma_fixtures::start();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(&[]);
+    init(&mut w, &base, "https://staging.example.com");
+    w.call(json!({"id": 1, "op": "open", "url": format!("{base}/login")}));
+    let snap = w.text("snapshot");
+    let pass = reference(&snap, "textbox \"Password\"");
+    let r = w.call(json!({"id": 2, "op": "act", "action": {"type": "fill_secret", "reference": pass, "profile": "p", "secret": "pass"}}));
+    assert_eq!(r["error"]["code"], "secret_origin", "{r}");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn fifty_lanes_fit_in_two_gigabytes() {
+    let port = ekyuma_fixtures::start();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut workers: Vec<Worker> = (0..50).map(|_| Worker::start(&[])).collect();
+    for w in &mut workers {
+        init(w, &base, &base);
+        let r = w.call(json!({"id": 1, "op": "open", "url": format!("{base}/form")}));
+        assert_eq!(r["ok"], true, "{r}");
+        assert!(w.text("snapshot").contains("combobox"));
+    }
+    let mut total_kb = 0u64;
+    for w in &workers {
+        let status = std::fs::read_to_string(format!("/proc/{}/status", w.child.id())).unwrap();
+        let rss = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        total_kb += rss
+            .split_whitespace()
+            .nth(1)
+            .unwrap()
+            .parse::<u64>()
+            .unwrap();
+    }
+    eprintln!(
+        "50 lanes: {} MB resident in total, {} MB each",
+        total_kb / 1024,
+        total_kb / 1024 / 50
+    );
+    assert!(total_kb < 2 * 1024 * 1024, "{} MB", total_kb / 1024);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn the_process_caps_are_really_set() {
+    let w = Worker::start(&["--max-memory-mb", "4096", "--max-cpu-secs", "7"]);
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", w.child.id())).unwrap();
+    let line = |name: &str| {
+        limits
+            .lines()
+            .find(|l| l.starts_with(name))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    assert!(line("Max address space").contains("4294967296"), "{limits}");
+    assert!(line("Max cpu time").contains(" 7 "), "{limits}");
+}
+
+#[test]
+fn flags_are_checked() {
+    for args in [["--max-cpu-secs", "nope"], ["--frobnicate", "1"]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+            .args(args)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2));
+    }
+    let v = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&v.stdout).starts_with("ekyuma "));
+}

@@ -10,7 +10,9 @@
 mod clock;
 mod connector;
 mod http;
+mod system_resolver;
 mod tls;
 
 pub use clock::{Clock, FixedClock, MonotonicClock};
 pub use connector::{Connector, CookieStore, FetchError, Method, Request, Response, Step};
+pub use system_resolver::SystemResolver;
