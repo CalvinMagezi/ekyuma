@@ -1,0 +1,15 @@
+[package]
+name = "ekyuma-snapshot"
+description = "Structure, not pixels: a semantic tree of a page with stable references"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ekyuma-dom = { path = "../ekyuma-dom" }
+ekyuma-net = { path = "../ekyuma-net" }
+url = "2"
