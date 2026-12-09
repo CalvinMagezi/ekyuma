@@ -7,7 +7,7 @@ use ekyuma_dom::{EditError, NodeId, NodeKind};
 
 use url::Url;
 
-use crate::{FetchRequest, MAX_CONSOLE, MAX_ERRORS, STATE, State, clip};
+use crate::{FetchRequest, MAX_CONSOLE, MAX_ERRORS, STATE, State, clip, clip_error};
 
 fn throw(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
@@ -366,7 +366,7 @@ fn dispatch(
         }
         "error" => {
             if st.report.errors.len() < MAX_ERRORS {
-                st.report.errors.push(clip(&one()));
+                st.report.errors.push(clip_error(&one()));
             }
             Ok(JsValue::undefined())
         }

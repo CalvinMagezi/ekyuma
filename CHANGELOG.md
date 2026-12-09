@@ -4,6 +4,19 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.3
+
+Found by running HQ's own built web app (chat, vault, settings) in the engine. All three pages now
+render with their data; sending a chat message still needs a WebSocket (next).
+
+- `<link rel=modulepreload>` hints are fetched (with the static graph under each), so a router's lazy route chunk is found when the page names it.
+- A file's lazy imports count as data only past 64 different specifiers, counted once each: a router that names each route twice no longer looks like a table.
+- Only paths are fetched ahead; the scanner no longer asks for `/assets/,` when minified code has `from` before a quote.
+- A `<link>` a script adds (stylesheet, preload, modulepreload) answers with `load`. A bundler's preload helper waits for it, so before this a lazily loaded route never rendered.
+- `WebSocket.CONNECTING`, `OPEN`, `CLOSING` and `CLOSED`. A page that tests `readyState !== WebSocket.OPEN` took the wrong branch and sent on a socket that did not exist.
+- Platform members pages assume: element scroll position and `scrollTo`/`scrollBy`, `animate`, pointer capture, input selection (`selectionStart`, `setSelectionRange`, `select`), validity (always valid), `form.requestSubmit`, `reset`, `elements`, `IntersectionObserver` (everything in view), `ResizeObserver`, `PerformanceObserver`, `document.visibilityState`, `fonts`, `forms`, `links`, `getSelection`, `navigator.clipboard` (refuses), `permissions`, more event classes, `DOMRect`, `NodeFilter`.
+- An error report keeps 800 characters (a console line keeps 200), so a stack says which function failed. A module that never finishes is reported instead of looking like a page that did nothing.
+
 ## 0.1.2
 
 - Page scripts, off unless a lane sends `"scripts": true` in `init` (protocol stays 1: the field is optional and a host that never sends it sees nothing new).

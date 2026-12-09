@@ -13,7 +13,20 @@
   const timers = [];
   let seed = N('seed') >>> 0 || 1;
 
-  class EventTarget {
+    // A stylesheet or module hint added by a script answers with `load`: there is no layout to wait
+  // for, and a page (a router's preload helper, for one) that waits for the event would wait forever.
+  function linkInserted(parent, c) {
+    if (!c || c.nodeType !== 1 || c.tagName !== 'LINK' || !parent.isConnected) return;
+    const rel = String(c.getAttribute('rel') || '').toLowerCase().split(/\s+/);
+    if (!(rel.includes('stylesheet') || rel.includes('modulepreload') || rel.includes('preload'))) return;
+    g.setTimeout(() => {
+      const e = new Event('load');
+      const f = c.onload;
+      if (typeof f === 'function') { try { f.call(c, e); } catch (x) { N('error', String(x && x.message || x)); } }
+      c.dispatchEvent(e);
+    }, 0);
+  }
+class EventTarget {
     addEventListener(type, fn, opts) {
       if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
@@ -133,8 +146,8 @@
     get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? N('data', this.__id) : null; }
     set nodeValue(v) { if (this.nodeType === 3 || this.nodeType === 8) N('setdata', this.__id, String(v)); }
     get nodeName() { return this.nodeType === 1 ? this.tagName : this.nodeType === 3 ? '#text' : this.nodeType === 8 ? '#comment' : '#document'; }
-    appendChild(c) { N('append', this.__id, c.__id); return c; }
-    insertBefore(c, ref) { N('insert', this.__id, c.__id, ref ? ref.__id : -1); return c; }
+    appendChild(c) { N('append', this.__id, c.__id); linkInserted(this, c); return c; }
+    insertBefore(c, ref) { N('insert', this.__id, c.__id, ref ? ref.__id : -1); linkInserted(this, c); return c; }
     removeChild(c) { if (c.parentNode !== this) throw new Error('NotFoundError: not a child'); N('detach', c.__id); return c; }
     replaceChild(n, old) { this.insertBefore(n, old); this.removeChild(old); return old; }
     remove() { N('detach', this.__id); }
@@ -453,7 +466,152 @@
   g.getComputedStyle = () => ({ getPropertyValue: () => '', display: '', visibility: '' });
   g.matchMedia = (q) => ({ matches: false, media: String(q), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
   g.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
-  g.ResizeObserver = g.IntersectionObserver = g.MutationObserver;
+  // No layout: nothing resizes, and everything counts as inside the viewport (a page that renders
+  // rows only once they are "visible" would otherwise render none).
+  g.ResizeObserver = class ResizeObserver { constructor(cb) { this.cb = cb; } observe() {} unobserve() {} disconnect() {} };
+  g.IntersectionObserver = class IntersectionObserver {
+    constructor(cb, opts) { this.cb = cb; this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; this.thresholds = [0]; this.seen = new Set(); }
+    observe(el) {
+      if (this.seen.has(el)) return;
+      this.seen.add(el);
+      g.setTimeout(() => { if (!this.seen.has(el)) return; const r = el.getBoundingClientRect(); this.cb([{ target: el, isIntersecting: true, intersectionRatio: 1, time: now, boundingClientRect: r, intersectionRect: r, rootBounds: null }], this); }, 0);
+    }
+    unobserve(el) { this.seen.delete(el); }
+    disconnect() { this.seen.clear(); }
+    takeRecords() { return []; }
+  };
+  g.PerformanceObserver = class PerformanceObserver { constructor(cb) { this.cb = cb; } observe() {} disconnect() {} takeRecords() { return []; } static get supportedEntryTypes() { return []; } };
+
+  // Layout-shaped members answer what a page with no layout can honestly say: zero, nothing scrolled.
+  {
+    const scroll = new WeakMap();
+    const sc = (el) => { let m = scroll.get(el); if (!m) scroll.set(el, (m = { x: 0, y: 0 })); return m; };
+    const def = (proto, name, desc) => { if (!Object.getOwnPropertyDescriptor(proto, name)) Object.defineProperty(proto, name, { configurable: true, ...desc }); };
+    const E = Element.prototype;
+    const num = (v) => (Number.isFinite(+v) ? +v : 0);
+    def(E, 'scrollTop', { get() { return sc(this).y; }, set(v) { sc(this).y = Math.max(0, num(v)); } });
+    def(E, 'scrollLeft', { get() { return sc(this).x; }, set(v) { sc(this).x = Math.max(0, num(v)); } });
+    for (const p of ['scrollHeight', 'scrollWidth', 'clientTop', 'clientLeft', 'offsetTop', 'offsetLeft']) def(E, p, { get() { return 0; } });
+    def(E, 'offsetParent', { get() { return null; } });
+    def(E, 'scrollTo', { value(a, b) { const m = sc(this); if (a && typeof a === 'object') { if (a.left !== undefined) m.x = Math.max(0, num(a.left)); if (a.top !== undefined) m.y = Math.max(0, num(a.top)); } else if (a !== undefined) { m.x = Math.max(0, num(a)); m.y = Math.max(0, num(b)); } } });
+    def(E, 'scroll', { value(...a) { return this.scrollTo(...a); } });
+    def(E, 'scrollBy', { value(a, b) { const m = sc(this); if (a && typeof a === 'object') { m.x = Math.max(0, m.x + num(a.left)); m.y = Math.max(0, m.y + num(a.top)); } else { m.x = Math.max(0, m.x + num(a)); m.y = Math.max(0, m.y + num(b)); } } });
+    def(E, 'scrollIntoViewIfNeeded', { value() {} });
+    def(E, 'getClientRects', { value() { return []; } });
+    for (const m of ['setPointerCapture', 'releasePointerCapture']) def(E, m, { value() {} });
+    def(E, 'hasPointerCapture', { value() { return false; } });
+    def(E, 'getAnimations', { value() { return []; } });
+    def(E, 'animate', { value() { const done = Promise.resolve(); const a = { finished: done, ready: done, playState: 'finished', currentTime: 0, onfinish: null, oncancel: null, cancel() {}, finish() {}, play() {}, pause() {}, reverse() {}, addEventListener() {}, removeEventListener() {} }; g.setTimeout(() => { if (typeof a.onfinish === 'function') a.onfinish({ type: 'finish' }); }, 0); return a; } });
+    def(E, 'checkVisibility', { value() { for (let n = this; n && n.nodeType === 1; n = n.parentNode) { if (n.hasAttribute('hidden') || n.getAttribute('aria-hidden') === 'true' || /display:\s*none/i.test(n.getAttribute('style') || '')) return false; } return true; } });
+    def(E, 'insertAdjacentText', { value(pos, text) { this.insertAdjacentElement(pos, document.createTextNode(String(text))); } });
+    def(E, 'normalize', { value() {} });
+    def(E, 'isSameNode', { value(o) { return this === o; } });
+    def(E, 'isEqualNode', { value(o) { return !!o && this.nodeType === o.nodeType && this.nodeType === 1 ? this.outerHTML === o.outerHTML : this === o || (!!o && this.nodeValue === o.nodeValue && this.nodeType === o.nodeType); } });
+    def(E, 'compareDocumentPosition', { value(o) { if (this === o) return 0; if (this.contains(o)) return 20; if (o.contains(this)) return 10; const all = document.querySelectorAll('*'); const a = all.indexOf(this); const b = all.indexOf(o); return (a < b ? 4 : 2) | 32; } });
+    def(E, 'contentEditable', { get() { return this.getAttribute('contenteditable') || 'inherit'; }, set(v) { this.setAttribute('contenteditable', String(v)); } });
+    def(E, 'isContentEditable', { get() { const v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; } });
+    def(E, 'draggable', { get() { return this.getAttribute('draggable') === 'true'; }, set(v) { this.setAttribute('draggable', v ? 'true' : 'false'); } });
+    def(E, 'slot', { get() { return this.getAttribute('slot') || ''; }, set(v) { this.setAttribute('slot', String(v)); } });
+    def(E, 'namespaceURI', { get() { return 'http://www.w3.org/1999/xhtml'; } });
+    def(E, 'prefix', { get() { return null; } });
+    def(E, 'baseURI', { get() { return g.location.href; } });
+    def(E, 'outerText', { get() { return this.innerText; }, set(v) { this.textContent = v; } });
+
+    // Fields: the selection is remembered, validation always passes (the server judges the form).
+    const sel = new WeakMap();
+    const selOf = (el) => { let m = sel.get(el); if (!m) sel.set(el, (m = { s: null, e: null, d: 'none' })); return m; };
+    const len = (el) => String(el.value || '').length;
+    for (const [proto, kinds] of [[g.HTMLInputElement && g.HTMLInputElement.prototype, 'input'], [g.HTMLTextAreaElement && g.HTMLTextAreaElement.prototype, 'textarea']]) {
+      if (!proto) continue;
+      def(proto, 'selectionStart', { get() { const m = selOf(this); return m.s === null ? len(this) : Math.min(m.s, len(this)); }, set(v) { selOf(this).s = num(v); } });
+      def(proto, 'selectionEnd', { get() { const m = selOf(this); return m.e === null ? len(this) : Math.min(m.e, len(this)); }, set(v) { selOf(this).e = num(v); } });
+      def(proto, 'selectionDirection', { get() { return selOf(this).d; } });
+      def(proto, 'setSelectionRange', { value(a, b, d) { const m = selOf(this); m.s = num(a); m.e = num(b); m.d = d || 'none'; } });
+      def(proto, 'select', { value() { const m = selOf(this); m.s = 0; m.e = len(this); } });
+      def(proto, 'setRangeText', { value(text, a, b) { const v = String(this.value || ''); const m = selOf(this); const s = a === undefined ? (m.s === null ? v.length : m.s) : num(a); const e = b === undefined ? (m.e === null ? v.length : m.e) : num(b); this.value = v.slice(0, s) + String(text) + v.slice(e); m.s = m.e = s + String(text).length; } });
+      def(proto, 'checkValidity', { value() { return true; } });
+      def(proto, 'reportValidity', { value() { return true; } });
+      def(proto, 'setCustomValidity', { value() {} });
+      def(proto, 'validity', { get() { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; } });
+      def(proto, 'validationMessage', { get() { return ''; } });
+      def(proto, 'willValidate', { get() { return !this.disabled; } });
+      def(proto, 'labels', { get() { const id = this.getAttribute('id'); const out = id ? document.querySelectorAll('label[for="' + id + '"]') : []; const p = this.closest('label'); if (p) out.push(p); return out; } });
+      for (const a of ['min', 'max', 'step', 'pattern', 'autocomplete']) def(proto, a, { get() { return this.getAttribute(a) || ''; }, set(v) { this.setAttribute(a, String(v)); } });
+      def(proto, 'maxLength', { get() { const v = this.getAttribute('maxlength'); return v === null ? -1 : num(v); }, set(v) { this.setAttribute('maxlength', String(v)); } });
+      def(proto, 'defaultValue', { get() { return kinds === 'textarea' ? this.textContent : (this.getAttribute('value') || ''); }, set(v) { if (kinds === 'textarea') this.textContent = String(v); else this.setAttribute('value', String(v)); } });
+    }
+    const inp = g.HTMLInputElement && g.HTMLInputElement.prototype;
+    if (inp) {
+      def(inp, 'valueAsNumber', { get() { const n = parseFloat(this.value); return Number.isNaN(n) ? NaN : n; }, set(v) { this.value = String(v); } });
+      def(inp, 'indeterminate', { get() { return false; }, set() {} });
+      def(inp, 'files', { get() { return []; } });
+      for (const m of ['stepUp', 'stepDown']) def(inp, m, { value() {} });
+    }
+    const ta = g.HTMLTextAreaElement && g.HTMLTextAreaElement.prototype;
+    if (ta) {
+      def(ta, 'rows', { get() { return num(this.getAttribute('rows')) || 2; }, set(v) { this.setAttribute('rows', String(v)); } });
+      def(ta, 'cols', { get() { return num(this.getAttribute('cols')) || 20; }, set(v) { this.setAttribute('cols', String(v)); } });
+      def(ta, 'textLength', { get() { return len(this); } });
+    }
+    const form = g.HTMLFormElement && g.HTMLFormElement.prototype;
+    if (form) {
+      def(form, 'elements', { get() { return this.querySelectorAll('input,select,textarea,button,fieldset'); } });
+      def(form, 'length', { get() { return this.elements.length; } });
+      def(form, 'encType', { get() { return this.getAttribute('enctype') || 'application/x-www-form-urlencoded'; } });
+      def(form, 'checkValidity', { value() { return true; } });
+      def(form, 'reportValidity', { value() { return true; } });
+      def(form, 'requestSubmit', { value(submitter) { const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (this.dispatchEvent(ev) !== false && !ev.defaultPrevented) this.submit(); } });
+      def(form, 'reset', { value() { for (const f of this.elements) { if (f.localName === 'input' && (f.type === 'checkbox' || f.type === 'radio')) f.checked = f.hasAttribute('checked'); else if (f.localName === 'input' || f.localName === 'textarea') f.value = f.defaultValue; } } });
+    }
+
+    // The document: what is true of a page that is loaded, visible and has no layout.
+    const D = document;
+    const defd = (name, desc) => { if (!(name in D)) Object.defineProperty(D, name, { configurable: true, ...desc }); };
+    defd('visibilityState', { get() { return 'visible'; } });
+    defd('hidden', { get() { return false; } });
+    defd('referrer', { get() { return ''; } });
+    defd('domain', { get() { return g.location.hostname; } });
+    defd('characterSet', { get() { return 'UTF-8'; } });
+    defd('contentType', { get() { return 'text/html'; } });
+    defd('compatMode', { get() { return 'CSS1Compat'; } });
+    defd('documentURI', { get() { return g.location.href; } });
+    defd('doctype', { get() { return null; } });
+    defd('dir', { get() { return ''; } });
+    defd('scrollingElement', { get() { return D.documentElement; } });
+    defd('fullscreenElement', { get() { return null; } });
+    defd('forms', { get() { return D.querySelectorAll('form'); } });
+    defd('links', { get() { return D.querySelectorAll('a[href],area[href]'); } });
+    defd('images', { get() { return D.querySelectorAll('img'); } });
+    defd('scripts', { get() { return D.querySelectorAll('script'); } });
+    defd('styleSheets', { get() { return []; } });
+    defd('adoptedStyleSheets', { get() { return []; }, set() {} });
+    defd('fonts', { get() { return { ready: Promise.resolve(), status: 'loaded', load() { return Promise.resolve([]); }, check() { return true; }, addEventListener() {}, removeEventListener() {}, forEach() {} }; } });
+    if (!D.getElementsByName) D.getElementsByName = (n) => D.querySelectorAll('[name="' + String(n).replace(/"/g, '') + '"]');
+    if (!D.elementsFromPoint) D.elementsFromPoint = () => [];
+    if (!D.getSelection) D.getSelection = () => g.getSelection();
+  }
+  g.getSelection = () => ({ rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0, toString: () => '', removeAllRanges() {}, addRange() {}, removeRange() {}, collapse() {}, getRangeAt() { throw new Error('IndexSizeError'); } });
+  g.reportError = (e) => { N('error', String(e && e.message || e)); };
+  g.print = () => {};
+  g.open = () => null;
+  g.close = () => {};
+  g.visualViewport = { width: 1280, height: 800, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, addEventListener() {}, removeEventListener() {} };
+  g.DOMRect = class DOMRect { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = Math.min(y, y + h); this.left = Math.min(x, x + w); this.right = Math.max(x, x + w); this.bottom = Math.max(y, y + h); } toJSON() { return { ...this }; } };
+  g.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
+  for (const [name, base] of [['FocusEvent', 'UIEvent'], ['WheelEvent', 'MouseEvent'], ['TouchEvent', 'UIEvent'], ['DragEvent', 'MouseEvent'], ['CompositionEvent', 'UIEvent'], ['ClipboardEvent', 'Event'], ['StorageEvent', 'Event'], ['HashChangeEvent', 'Event'], ['PopStateEvent', 'Event'], ['ErrorEvent', 'Event'], ['ProgressEvent', 'Event']]) {
+    if (g[name]) continue;
+    const B = g[base];
+    const C = { [name]: class extends B { constructor(t, init) { super(t, init); if (init) for (const k of Object.keys(init)) if (!(k in this)) this[k] = init[k]; } } }[name];
+    g[name] = C;
+  }
+  // Names a page tests with instanceof or reads constants from; none of these can be built by a page.
+  for (const n of ['NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'CSSStyleDeclaration', 'Attr', 'DOMStringMap', 'ShadowRoot', 'HTMLDialogElement', 'SVGSVGElement']) if (!g[n]) g[n] = class { constructor() { throw new TypeError('Illegal constructor'); } };
+  g.navigator.hardwareConcurrency = 1;
+  g.navigator.maxTouchPoints = 0;
+  g.navigator.vendor = '';
+  g.navigator.sendBeacon = () => false;
+  g.navigator.permissions = { query: () => Promise.resolve({ state: 'denied', addEventListener() {}, removeEventListener() {} }) };
+  g.navigator.clipboard = { writeText: () => Promise.reject(new DOMException('Clipboard access is not allowed here', 'NotAllowedError')), readText: () => Promise.reject(new DOMException('Clipboard access is not allowed here', 'NotAllowedError')), write: () => Promise.reject(new DOMException('Clipboard access is not allowed here', 'NotAllowedError')), read: () => Promise.reject(new DOMException('Clipboard access is not allowed here', 'NotAllowedError')) };
 
   const console = {};
   for (const level of ['log', 'info', 'debug', 'warn', 'error', 'trace']) {
@@ -486,7 +644,7 @@
   g.requestIdleCallback = (fn) => g.setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 0 }), 1);
   g.cancelIdleCallback = g.clearTimeout;
   if (typeof g.queueMicrotask !== 'function') g.queueMicrotask = (f) => Promise.resolve().then(f);
-  g.performance = { now: () => now, timeOrigin: N('epoch'), mark() {}, measure() {} };
+  g.performance = { now: () => now, timeOrigin: N('epoch'), mark() {}, measure() {}, getEntriesByType: () => [], getEntriesByName: () => [], getEntries: () => [], clearMarks() {}, clearMeasures() {}, toJSON: () => ({}) };
   // ---- network: requests go to the host, which applies the policy door; replies come back through
   // `__ek.deliver`. Nothing here opens a connection.
   class Headers {
@@ -627,6 +785,7 @@
     send() { throw new g.DOMException('WebSocket is not open', 'InvalidStateError'); }
     close() { this.readyState = 3; }
   };
+  for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED', 3]]) { g.WebSocket[k] = v; g.WebSocket.prototype[k] = v; }
   g.Worker = class { constructor() { throw new TypeError('Worker is not available'); } };
   // ---- small platform pieces apps expect to find
   g.TextEncoder = class TextEncoder {

@@ -20,7 +20,10 @@ use crate::net::{FetchRequest, Net};
 
 /// Modules fetched for one page, and bytes, so a hostile page cannot ask for the world.
 pub(crate) const MAX_MODULES: usize = 400;
-const MAX_DYNAMIC_PER_FILE: usize = 24;
+/// Distinct literal dynamic imports in one file past which they are data (a table of languages or
+/// themes), not routes. A router's own table lists each chunk once or twice, so the count is of
+/// different specifiers, not of occurrences.
+const MAX_DYNAMIC_PER_FILE: usize = 64;
 pub(crate) const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
@@ -163,12 +166,56 @@ pub(crate) fn specifiers(source: &str) -> Vec<(String, bool)> {
     out
 }
 
+/// Only a relative or absolute path (or an http address) can be fetched: a bare name needs an import
+/// map the engine does not have, and the scanner also trips on ordinary code (`from` before a quote).
+fn looks_like_a_path(spec: &str) -> bool {
+    (spec.starts_with("./")
+        || spec.starts_with("../")
+        || spec.starts_with('/')
+        || spec.starts_with("http://")
+        || spec.starts_with("https://"))
+        && !spec.contains(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')' | '{' | '}'))
+}
+
 fn prev_is_boundary(b: &[u8], i: usize) -> bool {
     i == 0
         || !(b[i - 1].is_ascii_alphanumeric()
             || b[i - 1] == b'_'
             || b[i - 1] == b'$'
             || b[i - 1] == b'.')
+}
+
+/// Fetch the modules a page listed with `<link rel=modulepreload>`, and what they import. A failed
+/// hint is skipped: it was a hint.
+pub(crate) fn preload_hints(
+    loader: &PageModules,
+    hrefs: &[String],
+    net: &mut dyn Net,
+    errors: &mut Vec<String>,
+) {
+    for href in hrefs {
+        let Some(url) = resolve(href, "") else {
+            continue;
+        };
+        if loader.has(&url) {
+            continue;
+        }
+        if loader.count() >= MAX_MODULES || loader.bytes() > MAX_MODULE_BYTES {
+            errors
+                .push("the page imports more modules than the engine will fetch ahead".to_owned());
+            return;
+        }
+        if let Ok(r) = net.fetch(FetchRequest {
+            method: "GET".to_owned(),
+            url: url.clone(),
+            headers: Vec::new(),
+            body: None,
+        }) && (200..300).contains(&r.status)
+        {
+            loader.insert(&url, r.body.clone());
+            prefetch(loader, &url, &r.body, net, errors);
+        }
+    }
 }
 
 /// Fetch every module reachable from `entry` (already fetched, at `entry_url`) through `net`.
@@ -196,8 +243,17 @@ pub(crate) fn prefetch(
         };
         while let Some((url, source)) = queue.pop() {
             let found = specifiers(&source);
-            let many_dynamic = found.iter().filter(|(_, d)| *d).count() > MAX_DYNAMIC_PER_FILE;
+            let many_dynamic = found
+                .iter()
+                .filter(|(_, d)| *d)
+                .map(|(spec, _)| spec.as_str())
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                > MAX_DYNAMIC_PER_FILE;
             for (spec, dynamic) in found {
+                if !looks_like_a_path(&spec) {
+                    continue;
+                }
                 let Some(next) = resolve(&url, &spec) else {
                     continue;
                 };
@@ -255,6 +311,16 @@ mod tests {
                 ("./side.js".to_owned(), false)
             ]
         );
+    }
+
+    #[test]
+    fn only_paths_are_fetched_ahead() {
+        assert!(looks_like_a_path("./a.js"));
+        assert!(looks_like_a_path("/assets/a.js"));
+        assert!(looks_like_a_path("https://cdn.example.com/a.js"));
+        assert!(!looks_like_a_path("react"));
+        assert!(!looks_like_a_path(","));
+        assert!(!looks_like_a_path("./a b.js"));
     }
 
     #[test]

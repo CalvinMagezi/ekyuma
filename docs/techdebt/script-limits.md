@@ -15,8 +15,11 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
 - **Script files go through the door, but are GET only, no `integrity`, no `defer`/`async` ordering:**
   every script runs in document order as it is found.
 - **ES modules are prefetched, not loaded lazily.** Static imports and imports written as string
-  literals are fetched through the door before the module runs (400 files, 16 MB, 24 literal dynamic
-  imports per file; a file with more is not scanned for them). A dynamic import whose specifier is
+  literals are fetched through the door before the module runs (400 files, 16 MB, 64 different
+  literal dynamic imports per file; a file with more is treated as data and not scanned for them).
+  Every `<link rel=modulepreload>` the page lists is fetched too, with the static graph under it, so
+  a router's chunk behind a long table is found when the page names it. Only paths are fetched ahead
+  (`./x.js`, `/x.js`, `https://...`), never a bare name. A dynamic import whose specifier is
   computed, or one past those caps, rejects. No import maps, no `import.meta.resolve`, no worker
   modules. Close this with a loader that can wait on the host once Boa's job executor allows it.
 - **A field holding a secret reads as a placeholder** (`U+E000 secret:<profile>/<label> U+E001`) to page
@@ -28,7 +31,10 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   show a copied placeholder as `[secret]`.
 - **`document.cookie` is empty and ignores writes.** The jar belongs to the session.
 - **No layout.** `getBoundingClientRect`, `offsetWidth` and friends return zeros; `getComputedStyle`
-  returns empty values; `IntersectionObserver` and `MutationObserver` are inert.
+  returns empty values. `ResizeObserver` and `MutationObserver` are inert, and `IntersectionObserver`
+  reports every target as fully in view once (there is nothing to scroll into view). Scroll
+  positions are remembered and nothing else about them is real. A `<link>` a script adds (stylesheet,
+  preload, modulepreload) answers with `load` at once, because a bundler's preload helper waits for it.
 - **`innerHTML` scripts never run** (as in a browser); scripts added with `createElement` do.
 - **One runtime per thread** (the document sits in thread-local state because Boa's native functions
   are plain function pointers and this workspace forbids `unsafe`). One lane is one process, so this
