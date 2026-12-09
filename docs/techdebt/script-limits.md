@@ -39,3 +39,5 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
 - **One runtime per thread** (the document sits in thread-local state because Boa's native functions
   are plain function pointers and this workspace forbids `unsafe`). One lane is one process, so this
   costs nothing today. Close this if lanes ever share a process.
+
+- **Dates**: only ISO text (and its space form) and RFC 2822 parse; text like `Dec 9, 2026` is `NaN`. Locale methods ignore the locale and zone (English, UTC); `timeZoneName` and non-English months are not produced.

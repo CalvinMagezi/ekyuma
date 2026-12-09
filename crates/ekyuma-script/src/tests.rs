@@ -864,3 +864,45 @@ ws.onclose = () => { document.getElementById('out').textContent = 'closed:' + ws
     let (rt, _) = run(html);
     assert_eq!(text_of(&rt, "out"), "closed:3");
 }
+
+#[test]
+fn on_handlers_are_properties_and_events_are_detectable() {
+    let (rt, r) = run(r#"<html><body><p id="o"></p><input id="i"><script>
+const out = [];
+out.push('oninput' in document, 'oninput' in document.createElement('textarea'), 'onclick' in window);
+const i = document.getElementById('i');
+out.push(i.oninput === null);
+i.oninput = (e) => { out.push('prop:' + e.target.value); };
+i.addEventListener('input', () => out.push('listener'));
+i.value = 'x';
+i.dispatchEvent(new Event('input', { bubbles: true }));
+i.oninput = null;
+i.dispatchEvent(new Event('input', { bubbles: true }));
+window.onclick = () => out.push('window click');
+document.body.dispatchEvent(new Event('click', { bubbles: true }));
+document.getElementById('o').textContent = out.join(',');
+</script></body></html>"#);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        text_of(&rt, "o"),
+        "true,true,true,true,listener,prop:x,listener,window click"
+    );
+}
+
+#[test]
+fn dates_read_sqlite_text_and_print_english_locale_forms() {
+    let (rt, r) = run(r#"<html><body><p id="o"></p><script>
+const a = new Date('2026-12-09 02:10:52');
+const b = new Date(1765249000000);
+document.getElementById('o').textContent = [
+  a.toISOString(), Date.parse('2026-12-09 02:10') === Date.parse('2026-12-09T02:10:00Z'), new Date('2026-12-09T02:10:52.702868Z').getTime(),
+  b instanceof Date, typeof Date(), b.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+  b.toLocaleDateString([], { day: 'numeric', month: 'long' }), new Date('nonsense').toLocaleTimeString(),
+].join('|');
+</script></body></html>"#);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        text_of(&rt, "o"),
+        "2026-12-09T02:10:52.000Z|true|1796782252702|true|string|02:56 AM|December 9|Invalid Date"
+    );
+}

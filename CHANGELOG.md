@@ -4,6 +4,15 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.5
+
+Found by sending a chat message in HQ's web app: the Send button never turned on.
+
+- `oninput`, `onchange`, `onclick` and the other `on<event>` members exist on elements, `document` and `window`, and handlers assigned to them run (after the node's listeners). Before this `'oninput' in document` was false, so React decided the browser had no `input` event and never saw typing.
+- `Date` reads `2026-12-09 02:10:52` (SQLite's form: a space, no zone) and ISO text with any number of fraction digits, both as UTC. Boa read neither, so a page showed "Invalid Date" for stored times.
+- `toLocaleTimeString`, `toLocaleDateString` and `toLocaleString` give the English forms (`02:56 AM`, `December 9`, `12/9/2026`) in UTC instead of the long `toString` form.
+- Known limits: `docs/techdebt/script-limits.md`.
+
 ## 0.1.4
 
 HQ's chat sends a message over a WebSocket. This version makes that work.
