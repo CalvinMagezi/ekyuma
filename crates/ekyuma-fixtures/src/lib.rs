@@ -104,6 +104,20 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
                 body.len()
             )
         }
+        ("GET", "/live") => page(
+            "200 OK",
+            r#"<title>Live</title><h1>Live</h1><ul id=log></ul><input id=msg aria-label=Message><button id=send>Send</button>
+            <script>
+              const log = document.getElementById('log');
+              const add = (t) => { const li = document.createElement('li'); li.textContent = t; log.appendChild(li); };
+              const ws = new WebSocket('ws://' + location.host + '/ws');
+              ws.onopen = () => add('open');
+              ws.onmessage = (e) => add('got ' + e.data);
+              ws.onclose = (e) => add('closed ' + e.code);
+              document.getElementById('send').addEventListener('click', () => { if (ws.readyState === WebSocket.OPEN) ws.send(document.getElementById('msg').value); });
+            </script>"#,
+            "",
+        ),
         ("GET", "/form") => page(
             "200 OK",
             r#"<title>Form</title><form action="/save" method="post">
@@ -157,6 +171,16 @@ fn handle(mut c: TcpStream) {
         .find(|(k, _)| k == "content-length")
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
+    if path.split('?').next() == Some("/ws")
+        && let Some((_, key)) = headers.iter().find(|(k, _)| k == "sec-websocket-key")
+    {
+        let accept = ekyuma_connect::ws_accept_key(key);
+        let _ = c.write_all(
+            format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes(),
+        );
+        ws_session(c);
+        return;
+    }
     let mut body = vec![0u8; len.min(1 << 20)];
     let _ = c.read_exact(&mut body);
     let reply = route(method, path, &headers, &String::from_utf8_lossy(&body));
@@ -173,4 +197,81 @@ pub fn start() -> u16 {
         }
     });
     port
+}
+
+fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
+    let mut f = vec![0x80 | opcode];
+    if payload.len() < 126 {
+        f.push(payload.len() as u8);
+    } else {
+        f.push(126);
+        f.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    }
+    f.extend_from_slice(payload);
+    f
+}
+
+/// The socket behind `/ws`: says `hello` on open, answers `echo:<text>`, answers `three` with three
+/// messages in one write (so a reader sees them together), answers `bye` by closing, and drops the
+/// connection without a closing handshake on `drop`.
+fn ws_session(mut c: TcpStream) {
+    let _ = c.write_all(&ws_frame(0x1, b"hello"));
+    loop {
+        let mut head = [0u8; 2];
+        if c.read_exact(&mut head).is_err() {
+            return;
+        }
+        let opcode = head[0] & 0x0f;
+        let mut len = usize::from(head[1] & 0x7f);
+        if len == 126 {
+            let mut l = [0u8; 2];
+            if c.read_exact(&mut l).is_err() {
+                return;
+            }
+            len = usize::from(u16::from_be_bytes(l));
+        }
+        let mut mask = [0u8; 4];
+        if c.read_exact(&mut mask).is_err() {
+            return;
+        }
+        let mut payload = vec![0u8; len];
+        if c.read_exact(&mut payload).is_err() {
+            return;
+        }
+        for (i, b) in payload.iter_mut().enumerate() {
+            *b ^= mask[i % 4];
+        }
+        match opcode {
+            0x1 => {
+                let text = String::from_utf8_lossy(&payload).into_owned();
+                match text.as_str() {
+                    "bye" => {
+                        let mut body = 1000u16.to_be_bytes().to_vec();
+                        body.extend_from_slice(b"bye");
+                        let _ = c.write_all(&ws_frame(0x8, &body));
+                        return;
+                    }
+                    "drop" => return,
+                    "three" => {
+                        let mut all = Vec::new();
+                        for n in 1..=3 {
+                            all.extend(ws_frame(0x1, format!("n{n}").as_bytes()));
+                        }
+                        let _ = c.write_all(&all);
+                    }
+                    _ => {
+                        let _ = c.write_all(&ws_frame(0x1, format!("echo:{text}").as_bytes()));
+                    }
+                }
+            }
+            0x8 => {
+                let _ = c.write_all(&ws_frame(0x8, &payload[..payload.len().min(2)]));
+                return;
+            }
+            0x9 => {
+                let _ = c.write_all(&ws_frame(0xa, &payload));
+            }
+            _ => {}
+        }
+    }
 }

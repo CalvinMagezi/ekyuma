@@ -48,6 +48,11 @@ pub enum Op {
     Act {
         action: ActionSpec,
     },
+    /// Wait up to `ms` (at most 30,000) of real time for the page to do something by itself: a
+    /// message on a WebSocket, a timer, a navigation. Answers at once when nothing could happen.
+    Wait {
+        ms: u32,
+    },
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]

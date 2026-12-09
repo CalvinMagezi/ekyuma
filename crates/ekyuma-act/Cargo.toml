@@ -17,3 +17,6 @@ ekyuma-dom = { path = "../ekyuma-dom" }
 ekyuma-snapshot = { path = "../ekyuma-snapshot" }
 ekyuma-script = { path = "../ekyuma-script" }
 url = "2"
+
+[dev-dependencies]
+ekyuma-fixtures = { path = "../ekyuma-fixtures" }

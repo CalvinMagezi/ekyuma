@@ -9,6 +9,9 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[dependencies]
+ekyuma-connect = { path = "../ekyuma-connect" }
+
 [lib]
 name = "ekyuma_fixtures"
 path = "src/lib.rs"

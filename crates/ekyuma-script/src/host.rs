@@ -413,6 +413,74 @@ fn dispatch(
             ));
             Ok(JsValue::from(f64::from(id)))
         }
+        "wsopen" => {
+            let url = st
+                .url
+                .join(&text_clone(args, 1))
+                .map_err(|_| throw("SyntaxError: the WebSocket address is not valid"))?;
+            let url = match url.scheme() {
+                "ws" | "wss" => url,
+                // The standard lets a page name the http address of its own socket.
+                "http" | "https" => {
+                    let raw = url.as_str();
+                    let swapped = if url.scheme() == "http" { "ws" } else { "wss" };
+                    Url::parse(&format!("{swapped}{}", &raw[url.scheme().len()..]))
+                        .map_err(|_| throw("SyntaxError: the WebSocket address is not valid"))?
+                }
+                _ => {
+                    return Err(throw(
+                        "SyntaxError: a WebSocket address starts with ws: or wss:",
+                    ));
+                }
+            };
+            if url.fragment().is_some() {
+                return Err(throw("SyntaxError: a WebSocket address has no fragment"));
+            }
+            let protocols: Vec<String> = text_clone(args, 2)
+                .split(',')
+                .filter(|p| !p.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if st.ws_ops.len() >= 100 {
+                return Err(throw("too many socket calls at once"));
+            }
+            let id = st.next_ws;
+            st.next_ws += 1;
+            st.ws_ops.push(crate::net::WsOp::Open {
+                id,
+                url: url.to_string(),
+                protocols,
+            });
+            Ok(JsValue::from(f64::from(id)))
+        }
+        "wssend" => {
+            let id = num(args, 1)? as u32;
+            let data = text_clone(args, 2);
+            if data.len() > crate::net::MAX_BODY {
+                return Err(throw("the message is larger than 1 MB"));
+            }
+            if data.contains('\u{E000}') {
+                return Err(throw(
+                    "a secret cannot be sent on a WebSocket; the engine only puts secrets in requests it has checked",
+                ));
+            }
+            if st.ws_ops.len() >= 100 {
+                return Err(throw("too many socket calls at once"));
+            }
+            st.ws_ops.push(crate::net::WsOp::Send {
+                id,
+                data: data.into_bytes(),
+                binary: false,
+            });
+            Ok(JsValue::undefined())
+        }
+        "wsclose" => {
+            let id = num(args, 1)? as u32;
+            let code = num(args, 2)? as u16;
+            let reason = text_clone(args, 3);
+            st.ws_ops.push(crate::net::WsOp::Close { id, code, reason });
+            Ok(JsValue::undefined())
+        }
         "urlparse" => {
             let raw = text_clone(args, 1);
             let base = args

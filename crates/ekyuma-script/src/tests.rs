@@ -763,3 +763,104 @@ fn a_router_that_lists_each_lazy_route_twice_still_gets_its_chunks_fetched_ahead
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert_eq!(text_of(&rt, "o"), "route three");
 }
+
+/// A network whose sockets are scripted: it accepts every open, echoes text as `echo:<text>`, and
+/// remembers what the page sent.
+#[derive(Default)]
+struct Sockets {
+    open: Vec<u32>,
+    sent: Vec<(u32, Vec<u8>, bool)>,
+    inbox: Vec<(u32, crate::WsEvent)>,
+    refuse: bool,
+    closed: Vec<(u32, u16, String)>,
+}
+
+impl Net for Sockets {
+    fn fetch(&mut self, _req: FetchRequest) -> Result<FetchResponse, String> {
+        Err("no fetch here".into())
+    }
+
+    fn ws_open(&mut self, id: u32, _url: &str, _protocols: &[String]) -> Result<String, String> {
+        if self.refuse {
+            return Err("refused by the policy door".into());
+        }
+        self.open.push(id);
+        Ok(String::new())
+    }
+
+    fn ws_send(&mut self, id: u32, data: &[u8], binary: bool) -> Result<(), String> {
+        self.sent.push((id, data.to_vec(), binary));
+        if !binary {
+            let text = format!("echo:{}", String::from_utf8_lossy(data));
+            self.inbox.push((id, crate::WsEvent::Text(text)));
+        }
+        Ok(())
+    }
+
+    fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
+        self.open.retain(|o| *o != id);
+        self.closed.push((id, code, reason.to_owned()));
+    }
+
+    fn ws_poll(&mut self, _wait_ms: u32) -> Vec<(u32, crate::WsEvent)> {
+        std::mem::take(&mut self.inbox)
+    }
+
+    fn ws_any_open(&self) -> bool {
+        !self.open.is_empty()
+    }
+}
+
+const SOCKET_PAGE: &str = r#"<html><body><p id="out"></p><script>
+const out = document.getElementById('out');
+const log = [];
+const ws = new WebSocket('wss://app.example.com/live');
+ws.onopen = () => { log.push('open:' + ws.readyState); ws.send('hi'); };
+ws.onmessage = (e) => { log.push('msg:' + e.data); out.textContent = log.join(',');
+  if (e.data === 'echo:hi') ws.close(1000, 'done'); };
+ws.onclose = (e) => { log.push('close:' + e.code + ':' + e.wasClean); out.textContent = log.join(','); };
+</script></body></html>"#;
+
+#[test]
+fn a_websocket_opens_sends_hears_and_closes_through_the_host() {
+    let mut rt = start(SOCKET_PAGE);
+    let mut net = Sockets::default();
+    rt.run_page_scripts(&mut net);
+    let report = rt.listen(0, &mut net);
+    assert!(report.messages >= 1);
+    assert_eq!(net.sent.len(), 1);
+    assert_eq!(net.sent[0].1, b"hi");
+    assert_eq!(net.closed.len(), 1);
+    let text = text_of(&rt, "out");
+    assert!(text.starts_with("open:1,msg:echo:hi"), "{text}");
+}
+
+#[test]
+fn a_refused_websocket_gives_error_then_close_and_never_open() {
+    let html = r#"<html><body><p id="out"></p><script>
+const log = [];
+const ws = new WebSocket('wss://elsewhere.example.net/x');
+ws.onopen = () => log.push('open');
+ws.onerror = () => log.push('error');
+ws.onclose = (e) => { log.push('close:' + e.code); document.getElementById('out').textContent = log.join(','); };
+</script></body></html>"#;
+    let mut rt = start(html);
+    let mut net = Sockets {
+        refuse: true,
+        ..Sockets::default()
+    };
+    rt.run_page_scripts(&mut net);
+    rt.listen(0, &mut net);
+    let text = text_of(&rt, "out");
+    assert_eq!(text, "error,close:1006");
+}
+
+#[test]
+fn a_host_without_sockets_makes_every_websocket_fail() {
+    let html = r#"<html><body><p id="out"></p><script>
+const ws = new WebSocket('wss://app.example.com/live');
+ws.onclose = () => { document.getElementById('out').textContent = 'closed:' + ws.readyState; };
+</script></body></html>"#;
+    let (rt, _) = run(html);
+    assert_eq!(text_of(&rt, "out"), "closed:3");
+}

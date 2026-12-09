@@ -780,10 +780,45 @@ class EventTarget {
     }
   };
   g.XMLHttpRequest.UNSENT = 0; g.XMLHttpRequest.OPENED = 1; g.XMLHttpRequest.DONE = 4;
+  // Sockets are the host's: the page's calls queue, the host does them through the policy door and
+  // hands back events (`api.wsEvent`). Nothing arrives except while the engine is being used.
+  const sockets = new Map();
   g.WebSocket = class WebSocket extends EventTarget {
-    constructor(url) { super(); this.url = String(url); this.readyState = 0; this.bufferedAmount = 0; setTimeout(() => { this.readyState = 3; const e = new Event('error'); if (this.onerror) this.onerror(e); this.dispatchEvent(e); const c = new Event('close'); c.code = 1006; c.wasClean = false; if (this.onclose) this.onclose(c); this.dispatchEvent(c); }, 0); }
-    send() { throw new g.DOMException('WebSocket is not open', 'InvalidStateError'); }
-    close() { this.readyState = 3; }
+    constructor(url, protocols) {
+      super();
+      const list = protocols === undefined ? [] : Array.isArray(protocols) ? protocols.map(String) : [String(protocols)];
+      if (new Set(list).size !== list.length) throw new g.DOMException('The subprotocol list has a repeat', 'SyntaxError');
+      this.__id = N('wsopen', String(url), list.join(','));
+      this.url = N('urlparse', String(url), g.location.href)[0].replace(/^http/, 'ws');
+      this.readyState = 0; this.bufferedAmount = 0; this.protocol = ''; this.extensions = ''; this.binaryType = 'blob';
+      this.onopen = this.onmessage = this.onerror = this.onclose = null;
+      sockets.set(this.__id, this);
+    }
+    send(data) {
+      if (this.readyState === 0) throw new g.DOMException('Still in CONNECTING state', 'InvalidStateError');
+      if (this.readyState !== 1) return;
+      if (typeof data !== 'string') {
+        if (data && typeof data === 'object' && !(data instanceof g.Blob) && 'byteLength' in data) throw new TypeError('binary WebSocket messages are not supported by this engine');
+        data = data instanceof g.Blob ? data.__t : String(data);
+      }
+      N('wssend', this.__id, data);
+    }
+    close(code, reason) {
+      if (code !== undefined && code !== 1000 && !(code >= 3000 && code <= 4999)) throw new g.DOMException('The close code must be 1000 or between 3000 and 4999', 'InvalidAccessError');
+      if (this.readyState === 2 || this.readyState === 3) return;
+      const was = this.readyState;
+      this.readyState = 2;
+      N('wsclose', this.__id, code === undefined ? 1005 : code, reason === undefined ? '' : String(reason));
+      if (was === 0) g.setTimeout(() => this.__finish(1006, '', false), 0);
+    }
+    __fire(e) { const f = this['on' + e.type]; if (typeof f === 'function') { try { f.call(this, e); } catch (x) { N('error', String(x && x.message || x)); } } this.dispatchEvent(e); }
+    __finish(code, reason, clean) {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      sockets.delete(this.__id);
+      const e = new Event('close'); e.code = code; e.reason = reason; e.wasClean = clean;
+      this.__fire(e);
+    }
   };
   for (const [k, v] of [['CONNECTING', 0], ['OPEN', 1], ['CLOSING', 2], ['CLOSED', 3]]) { g.WebSocket[k] = v; g.WebSocket.prototype[k] = v; }
   g.Worker = class { constructor() { throw new TypeError('Worker is not available'); } };
@@ -908,6 +943,21 @@ class EventTarget {
         const hs = new Headers();
         for (let i = 0; i + 1 < flat.length; i += 2) hs.append(flat[i], flat[i + 1]);
         done(ok, status, text, finalUrl, hs);
+      },
+      wsEvent(id, kind, a, b) {
+        const w = sockets.get(id);
+        if (!w) return;
+        if (kind === 'open') { if (w.readyState !== 0) return; w.readyState = 1; w.protocol = a || ''; w.__fire(new Event('open')); }
+        else if (kind === 'text' || kind === 'binary') {
+          if (w.readyState !== 1) return;
+          const e = new Event('message'); e.origin = new URL(w.url).origin.replace(/^http/, 'ws'); e.lastEventId = ''; e.source = null; e.ports = [];
+          if (kind === 'text') e.data = a;
+          else if (w.binaryType === 'arraybuffer') e.data = new Uint8Array(a).buffer;
+          else e.data = new g.Blob([String.fromCharCode(...a)]);
+          w.__fire(e);
+        }
+        else if (kind === 'error') { w.__fire(new Event('error')); }
+        else if (kind === 'close') { w.__finish(a, b.slice(1), b[0] === '1'); }
       },
       advance(ms) {
         const target = now + ms;
