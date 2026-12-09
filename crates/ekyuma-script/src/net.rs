@@ -2,7 +2,7 @@
 //! no sockets; the host's implementation of [`Net`] is where the policy door, the cookie jar and the
 //! secret rules apply.
 
-use crate::{STATE, ScriptRuntime, clip};
+use crate::{STATE, ScriptRuntime, clip, clip_error};
 use boa_engine::{JsString, JsValue, js_string};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +39,7 @@ impl ScriptRuntime {
     pub(crate) fn pump(&mut self, net: &mut dyn Net) {
         for _ in 0..MAX_ROUNDS {
             if let Err(e) = self.ctx.run_jobs() {
-                self.note_error(&clip(&e.to_string()));
+                self.note_error(&clip_error(&e.to_string()));
             }
             let batch = STATE
                 .with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").pending));
@@ -100,7 +100,7 @@ impl ScriptRuntime {
             f.call(&JsValue::from(api.clone()), &args, &mut self.ctx)
         })();
         if let Err(e) = call {
-            self.note_error(&clip(&e.to_string()));
+            self.note_error(&clip_error(&e.to_string()));
         }
     }
 }

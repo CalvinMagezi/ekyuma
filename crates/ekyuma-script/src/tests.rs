@@ -662,3 +662,104 @@ fn a_web_socket_fails_to_open_instead_of_throwing() {
     all.extend(more.console.iter().map(|c| c.1.clone()));
     assert_eq!(all, vec!["error".to_owned(), "close 3".to_owned()]);
 }
+
+#[test]
+fn a_router_chunk_behind_a_long_table_of_dynamic_imports_is_fetched_from_the_modulepreload_hint() {
+    // The entry holds 70 different dynamic imports (a table of data, not fetched ahead), and the page names the
+    // one it needs with a modulepreload link. Without the hint `route-7` would never load.
+    let mut table = String::new();
+    for i in 0..70 {
+        table.push_str(&format!(
+            "routes['r{i}'] = () => import('./route-{i}.js');\n"
+        ));
+    }
+    let main = format!(
+        "const routes = {{}};\n{table}\nexport const load = (n) => routes[n]();\nload('r7').then((m) => {{ document.getElementById('o').textContent = m.name; }});"
+    );
+    let mut rt = start(
+        "<head><link rel=modulepreload href='/main.js'><link rel=modulepreload href='/route-7.js'></head><body><p id=o></p><script type=module>import('/main.js')</script></body>",
+    );
+    let mut net = Canned::with(&[
+        ("https://app.example.com/main.js", 200, main.as_str()),
+        (
+            "https://app.example.com/route-7.js",
+            200,
+            "export const name = 'route seven';",
+        ),
+    ]);
+    let r = rt.run_page_scripts(&mut net);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "route seven");
+    // The 69 routes nobody asked for were not fetched.
+    assert_eq!(
+        net.seen.len(),
+        2,
+        "{:?}",
+        net.seen.iter().map(|q| &q.url).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_stylesheet_or_preload_link_a_script_adds_answers_with_load() {
+    // The bundler's preload helper adds a <link> and waits for its `load` event before it lets a
+    // route render; with no layout there is nothing to wait for, so the event fires at once.
+    let (mut rt, r) = run("<body><p id=o>waiting</p><script>
+        const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = '/a.css';
+        l.addEventListener('load', () => { document.getElementById('o').textContent = 'loaded'; });
+        document.head.appendChild(l);
+        </script></body>");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    rt.settle(100, &mut no_net());
+    assert_eq!(text_of(&rt, "o"), "loaded");
+}
+
+#[test]
+fn layout_shaped_members_answer_without_layout_and_scrolling_is_remembered() {
+    let (rt, r) = run("<body><div id=d></div><input id=i value=hello><textarea id=t>abc</textarea><p id=o></p><script>
+        const d = document.getElementById('d');
+        d.scrollTo({ top: 120 }); d.scrollBy({ top: 30 });
+        const i = document.getElementById('i'); i.setSelectionRange(1, 3);
+        const t = document.getElementById('t');
+        const io = new IntersectionObserver((es) => { document.getElementById('o').dataset.seen = String(es[0].isIntersecting); });
+        io.observe(d);
+        document.getElementById('o').textContent = [d.scrollTop, d.scrollHeight, i.selectionStart, i.selectionEnd, t.selectionEnd, i.checkValidity(), WebSocket.OPEN, typeof ResizeObserver].join(',');
+        </script></body>");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "150,0,1,3,3,true,1,function");
+}
+
+#[test]
+fn intersection_observers_report_everything_as_in_view_because_there_is_no_layout() {
+    let (mut rt, r) = run("<body><div id=d></div><p id=o></p><script>
+        new IntersectionObserver((es) => { document.getElementById('o').textContent = 'in view ' + es.length; }).observe(document.getElementById('d'));
+        </script></body>");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    rt.settle(100, &mut no_net());
+    assert_eq!(text_of(&rt, "o"), "in view 1");
+}
+
+#[test]
+fn a_router_that_lists_each_lazy_route_twice_still_gets_its_chunks_fetched_ahead() {
+    // 30 routes, each named twice (a preload map and the import itself): 60 occurrences, 30 distinct.
+    let mut table = String::new();
+    for i in 0..30 {
+        table.push_str(&format!(
+            "routes['r{i}'] = () => import('./route-{i}.js'); routes['again{i}'] = () => import('./route-{i}.js');\n"
+        ));
+    }
+    let main = format!(
+        "const routes = {{}};\n{table}\nroutes['r3']().then((m) => {{ document.getElementById('o').textContent = m.name; }});"
+    );
+    let mut rt = start("<body><p id=o></p><script type=module>import('/main.js')</script></body>");
+    let mut net = Canned::with(&[
+        ("https://app.example.com/main.js", 200, main.as_str()),
+        (
+            "https://app.example.com/route-3.js",
+            200,
+            "export const name = 'route three';",
+        ),
+    ]);
+    let r = rt.run_page_scripts(&mut net);
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "route three");
+}

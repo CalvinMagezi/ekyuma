@@ -33,6 +33,8 @@ const SHIM: &str = include_str!("shim.js");
 const MAX_CONSOLE: usize = 200;
 const MAX_ERRORS: usize = 50;
 const MAX_TEXT: usize = 200;
+/// An error report is cut longer than a console line: its stack is what says which function failed.
+const MAX_ERROR_TEXT: usize = 800;
 const MAX_SCRIPTS: usize = 1000;
 const MAX_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 
@@ -156,6 +158,10 @@ pub struct ScriptRuntime {
 
 fn clip(s: &str) -> String {
     s.chars().take(MAX_TEXT).collect()
+}
+
+fn clip_error(s: &str) -> String {
+    s.chars().take(MAX_ERROR_TEXT).collect()
 }
 
 impl ScriptRuntime {
@@ -289,7 +295,7 @@ impl ScriptRuntime {
                     .is_some_and(|b| b.report.errors.iter().any(|e| e.contains(&head)))
             });
             if !seen {
-                self.note_error(&format!("unhandled rejection: {}", clip(&text)));
+                self.note_error(&format!("unhandled rejection: {}", clip_error(&text)));
             }
         }
     }
@@ -303,7 +309,7 @@ impl ScriptRuntime {
         let out = match self.ctx.eval(Source::from_bytes(code)) {
             Ok(v) => Some(v),
             Err(e) => {
-                let m = clip(&e.to_string());
+                let m = clip_error(&e.to_string());
                 STATE.with(|s| {
                     let mut b = s.borrow_mut();
                     let r = &mut b.as_mut().expect("state").report;
@@ -315,7 +321,7 @@ impl ScriptRuntime {
             }
         };
         if let Err(e) = self.ctx.run_jobs() {
-            let m = clip(&e.to_string());
+            let m = clip_error(&e.to_string());
             STATE.with(|s| {
                 let mut b = s.borrow_mut();
                 let r = &mut b.as_mut().expect("state").report;
@@ -414,12 +420,46 @@ impl ScriptRuntime {
             self.eval("__ek.setScript(-1)");
             STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);
         }
+        if !module_queue.is_empty() {
+            self.preload_hinted_modules(net);
+        }
         for id in module_queue {
             self.run_module_script(id, net);
         }
         self.eval("__ek.lifecycle()");
         self.pump(net);
         self.take_report()
+    }
+
+    /// `<link rel="modulepreload" href=...>`: the page names the modules it is about to need, which
+    /// is the one place a router's lazy route chunk (behind a long table of dynamic imports that
+    /// are not fetched ahead) is spelled out. Each one is fetched with the static graph under it.
+    fn preload_hinted_modules(&mut self, net: &mut dyn Net) {
+        let hrefs: Vec<String> = STATE.with(|s| {
+            let b = s.borrow();
+            let st = b.as_ref().expect("state");
+            st.doc
+                .elements_by_tag("link")
+                .into_iter()
+                .filter(|n| {
+                    st.doc.attr(*n, "rel").is_some_and(|r| {
+                        r.split_whitespace()
+                            .any(|t| t.eq_ignore_ascii_case("modulepreload"))
+                    })
+                })
+                .filter_map(|n| {
+                    st.doc
+                        .attr(n, "href")
+                        .and_then(|h| st.url.join(h.trim()).ok())
+                })
+                .map(|u| u.to_string())
+                .collect()
+        });
+        let mut errors = Vec::new();
+        modules::preload_hints(&self.modules, &hrefs, net, &mut errors);
+        for e in errors {
+            self.note_error(&e);
+        }
     }
 
     /// A `<script type=module>`: fetch it and everything it can import, then evaluate it. Modules run
@@ -473,7 +513,7 @@ impl ScriptRuntime {
         let module = match self.modules.module_at(&key, &mut self.ctx) {
             Ok(m) => m,
             Err(e) => {
-                self.note_error(&clip(&e.to_string()));
+                self.note_error(&clip_error(&e.to_string()));
                 return;
             }
         };
@@ -481,12 +521,19 @@ impl ScriptRuntime {
         let promise = module.load_link_evaluate(&mut self.ctx);
         self.pump(net);
         self.eval("__ek.setScript(-1)");
-        if let boa_engine::builtins::promise::PromiseState::Rejected(v) = promise.state() {
-            let text = v
-                .to_string(&mut self.ctx)
-                .map(|s| s.to_std_string_escaped())
-                .unwrap_or_else(|_| "a module failed".to_owned());
-            self.note_error(&clip(&text));
+        match promise.state() {
+            boa_engine::builtins::promise::PromiseState::Rejected(v) => {
+                let text = v
+                    .to_string(&mut self.ctx)
+                    .map(|s| s.to_std_string_escaped())
+                    .unwrap_or_else(|_| "a module failed".to_owned());
+                self.note_error(&clip_error(&text));
+            }
+            // A page whose start-up never settles looks the same as one that did nothing, so say so.
+            boa_engine::builtins::promise::PromiseState::Pending => {
+                self.note_error("a module had not finished running when the page was read (an import or a top-level await that was still waiting)");
+            }
+            boa_engine::builtins::promise::PromiseState::Fulfilled(_) => {}
         }
         STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);
     }
