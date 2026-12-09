@@ -62,6 +62,27 @@ class EventTarget {
     }
   }
 
+  // `el.oninput = fn` style handlers, and the `'oninput' in document` test that React and others use to
+  // decide whether an event exists at all. They run after the listeners of the same node.
+  const handlers = new Map();
+  const HANDLER_EVENTS = ['input', 'beforeinput', 'change', 'click', 'dblclick', 'auxclick', 'contextmenu', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'focusin', 'focusout', 'submit', 'reset', 'select', 'invalid', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel', 'touchstart', 'touchend', 'touchmove', 'touchcancel', 'wheel', 'scroll', 'copy', 'cut', 'paste', 'drag', 'dragstart', 'dragend', 'dragenter', 'dragleave', 'dragover', 'drop', 'animationstart', 'animationend', 'animationiteration', 'transitionend', 'compositionstart', 'compositionupdate', 'compositionend', 'toggle', 'resize', 'selectionchange', 'hashchange', 'popstate', 'beforeunload', 'unload', 'pagehide', 'pageshow', 'visibilitychange', 'online', 'offline', 'storage'];
+  function handlerKey(t) { return t === g ? -2 : t.__id; }
+  for (const t of HANDLER_EVENTS) {
+    const accessor = {
+      configurable: true,
+      enumerable: true,
+      get() { const m = handlers.get(handlerKey(this)); return (m && m[t]) || null; },
+      set(f) {
+        const k = handlerKey(this);
+        let m = handlers.get(k);
+        if (!m) handlers.set(k, (m = {}));
+        m[t] = typeof f === 'function' ? f : null;
+      },
+    };
+    Object.defineProperty(EventTarget.prototype, 'on' + t, accessor);
+    Object.defineProperty(g, 'on' + t, accessor);
+  }
+
   function fire(node, ev, capturePhase) {
     ev.currentTarget = node;
     const key = node === g ? -2 : node.__id;
@@ -78,6 +99,13 @@ class EventTarget {
           N('error', String(e && e.message || e));
         }
         if (ev.__stopNow) { ev.__stop = true; return; }
+      }
+    }
+    if (capturePhase !== true && !ev.__stopNow) {
+      const hm = handlers.get(key);
+      const hf = hm && hm[ev.type];
+      if (typeof hf === 'function') {
+        try { if (hf.call(node, ev) === false) ev.preventDefault(); } catch (e) { N('error', String(e && e.message || e)); }
       }
     }
     if (capturePhase !== true && node !== g && node.nodeType === 1) {
@@ -928,6 +956,39 @@ class EventTarget {
     class RelativeTimeFormat { format(v, u) { const a = Math.abs(v); const unit = String(u).replace(/s$/, '') + (a === 1 ? '' : 's'); return v < 0 ? a + ' ' + unit + ' ago' : 'in ' + a + ' ' + unit; } static supportedLocalesOf() { return ['en']; } }
     class ListFormat { constructor(_l, o) { this.o = o || {}; } format(l) { l = [...l]; const w = this.o.type === 'disjunction' ? 'or' : 'and'; return l.length < 3 ? l.join(' ' + w + ' ') : l.slice(0, -1).join(', ') + ', ' + w + ' ' + l[l.length - 1]; } static supportedLocalesOf() { return ['en']; } }
     class Segmenter { segment(s) { const out = Array.from(String(s)).map((c, i) => ({ segment: c, index: i, input: s })); return out; } static supportedLocalesOf() { return ['en']; } }
+    // Boa has no locale data: Date's locale methods would print the long `toString` form. These give
+    // the English forms a page expects, in UTC (the run has no time zone of its own).
+    const clock12 = (x, o) => {
+      const h = x.getUTCHours();
+      const twentyFour = o.hour12 === false || o.hourCycle === 'h23' || o.hourCycle === 'h24';
+      const hh = twentyFour ? pad(h) : (o.hour === '2-digit' ? pad(h % 12 || 12) : String(h % 12 || 12));
+      return hh + ':' + pad(x.getUTCMinutes()) + (twentyFour ? '' : (h < 12 ? ' AM' : ' PM'));
+    };
+    const dayText = (x, o) => {
+      if (o.month === 'long' || o.month === 'short') {
+        const m = MONTHS[x.getUTCMonth()];
+        return (o.weekday ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][x.getUTCDay()] + ', ' : '') + (o.month === 'short' ? m.slice(0, 3) : m) + (o.day ? ' ' + x.getUTCDate() : '') + (o.year ? ', ' + x.getUTCFullYear() : '');
+      }
+      return (x.getUTCMonth() + 1) + '/' + x.getUTCDate() + '/' + x.getUTCFullYear();
+    };
+    // Browsers also read `2026-12-09 02:10:52` (a space, no zone: SQLite's form) and any number of fraction digits. Boa does not.
+    const NativeDate = g.Date;
+    const fixDate = (v) => {
+      if (typeof v !== 'string') return v;
+      const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$/.exec(v.trim());
+      if (!m) return v;
+      // Three fractional digits is all Boa reads; a space or a missing zone means UTC here.
+      return m[1] + 'T' + m[2] + (m[3] ? '.' + (m[3] + '00').slice(0, 3) : '') + (m[4] || 'Z');
+    };
+    const PatchedDate = new Proxy(NativeDate, {
+      construct(t, a, nt) { return Reflect.construct(t, a.length === 1 ? [fixDate(a[0])] : a, nt === PatchedDate ? t : nt); },
+      get(t, k, r) { return k === 'parse' ? (v) => t.parse(fixDate(String(v))) : Reflect.get(t, k, t); },
+    });
+    g.Date = PatchedDate;
+    const dp = Date.prototype;
+    Object.defineProperty(dp, 'toLocaleTimeString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : clock12(this, o || {}); } });
+    Object.defineProperty(dp, 'toLocaleDateString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}); } });
+    Object.defineProperty(dp, 'toLocaleString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}) + ', ' + clock12(this, o || {}); } });
     g.Intl = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
   }
   g.alert = g.confirm = g.prompt = () => undefined;
