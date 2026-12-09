@@ -217,6 +217,13 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             Ok(o) => ok(id, outcome(&o)),
             Err(e) => act_error(id, &e),
         },
+        Op::Wait { ms } => match s.wait(ms) {
+            Ok(w) => ok(
+                id,
+                json!({ "waited_ms": w.waited_ms, "changed": w.changed }),
+            ),
+            Err(e) => act_error(id, &e),
+        },
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());

@@ -3,11 +3,14 @@
 
 use std::collections::HashSet;
 
-use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
+use ekyuma_connect::{
+    Clock, Connector, CookieStore, FetchError, Method, Request, WebSocket, WsMessage,
+    upgrade_origin_url,
+};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{NodeId, decode};
 use ekyuma_net::{Door, Origin, redact_url};
-use ekyuma_script::{Config, FetchRequest, FetchResponse, Net, Report, ScriptRuntime};
+use ekyuma_script::{Config, FetchRequest, FetchResponse, Net, Report, ScriptRuntime, WsEvent};
 use ekyuma_snapshot::Value;
 use url::Url;
 
@@ -19,6 +22,12 @@ const SETTLE_LOAD_MS: u32 = 2_000;
 const SETTLE_ACT_MS: u32 = 1_000;
 /// Navigations a script may chain before the session stops following them.
 const MAX_CHAIN: u8 = 5;
+/// Real time a click or a typed change waits for a socket to answer, when the page has one open.
+const LISTEN_ACT_MS: u32 = 100;
+/// Real time a page that opened a socket while loading gets to hear from it before the first look.
+const LISTEN_LOAD_MS: u32 = 300;
+/// Longest one `wait` may take.
+pub const MAX_WAIT_MS: u32 = 30_000;
 /// 2026-01-01T00:00:00Z: the page's `Date` starts here, plus the run clock.
 const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
 
@@ -37,6 +46,7 @@ struct SessionNet<'a, R: Resolve> {
     jar: &'a mut CookieJar,
     profiles: &'a HashMap<String, Profile>,
     page_url: Url,
+    sockets: &'a mut HashMap<u32, WebSocket>,
 }
 
 /// A placeholder a page copied into its own text is shown as `[secret]`, not as private-use characters.
@@ -139,6 +149,98 @@ impl<R: Resolve> SessionNet<'_, R> {
 }
 
 impl<R: Resolve> Net for SessionNet<'_, R> {
+    fn ws_open(&mut self, id: u32, url: &str, protocols: &[String]) -> Result<String, String> {
+        if self.sockets.len() >= MAX_SOCKETS {
+            return Err("too many sockets are open".to_owned());
+        }
+        let ws = self.ws_open_impl(url, protocols)?;
+        let protocol = ws.protocol().to_owned();
+        self.sockets.insert(id, ws);
+        Ok(protocol)
+    }
+
+    fn ws_send(&mut self, id: u32, data: &[u8], binary: bool) -> Result<(), String> {
+        let ws = self
+            .sockets
+            .get_mut(&id)
+            .ok_or_else(|| "the WebSocket is closed".to_owned())?;
+        let r = if binary {
+            ws.send_binary(data)
+        } else {
+            ws.send_text(&String::from_utf8_lossy(data))
+        };
+        r.map_err(|e| e.to_string())
+    }
+
+    fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
+        if let Some(ws) = self.sockets.get_mut(&id) {
+            ws.close(if code == 1005 { 1000 } else { code }, reason);
+        }
+    }
+
+    fn ws_any_open(&self) -> bool {
+        !self.sockets.is_empty()
+    }
+
+    fn ws_poll(&mut self, wait_ms: u32) -> Vec<(u32, WsEvent)> {
+        let mut out = Vec::new();
+        let mut ids: Vec<u32> = self.sockets.keys().copied().collect();
+        ids.sort_unstable();
+        // One pass that only takes what is already here, then (if the caller will wait) one that waits.
+        let mut passes = if wait_ms > 0 { 2 } else { 1 };
+        while passes > 0 && out.is_empty() && !ids.is_empty() {
+            let each = if passes == 2 && wait_ms > 0 {
+                std::time::Duration::ZERO
+            } else {
+                std::time::Duration::from_millis(u64::from(wait_ms) / ids.len() as u64)
+            };
+            passes -= 1;
+            for id in &ids {
+                let Some(ws) = self.sockets.get_mut(id) else {
+                    continue;
+                };
+                match ws.poll(self.door, self.clock, each) {
+                    Ok(messages) => {
+                        let mut ended = false;
+                        for m in messages {
+                            out.push((
+                                *id,
+                                match m {
+                                    WsMessage::Text(t) => WsEvent::Text(t),
+                                    WsMessage::Binary(b) => WsEvent::Binary(b),
+                                    WsMessage::Closed { code, reason } => {
+                                        ended = true;
+                                        WsEvent::Closed {
+                                            code,
+                                            reason,
+                                            clean: code != 1006,
+                                        }
+                                    }
+                                },
+                            ));
+                        }
+                        if ended {
+                            self.sockets.remove(id);
+                        }
+                    }
+                    Err(e) => {
+                        self.sockets.remove(id);
+                        out.push((*id, WsEvent::Failed(e.to_string())));
+                        out.push((
+                            *id,
+                            WsEvent::Closed {
+                                code: 1006,
+                                reason: String::new(),
+                                clean: false,
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     fn fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String> {
         let url = Url::parse(&req.url).map_err(|_| "a bad address".to_owned())?;
         if url.as_str().contains("%EE%80%80secret") || req.url.contains('\u{E000}') {
@@ -227,6 +329,52 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
     }
 }
 
+/// Most sockets one page may hold open.
+const MAX_SOCKETS: usize = 8;
+
+impl<R: Resolve> SessionNet<'_, R> {
+    fn ws_open_impl(&mut self, url: &str, protocols: &[String]) -> Result<WebSocket, String> {
+        if url.contains('\u{E000}') || url.contains("%EE%80%80secret") {
+            return Err("a secret cannot be put in an address".to_owned());
+        }
+        let http = Url::parse(&upgrade_origin_url(url).map_err(|e| e.to_string())?)
+            .map_err(|_| "a bad address".to_owned())?;
+        let mut headers = vec![(
+            "Origin".to_owned(),
+            origin_string(&Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?),
+        )];
+        if let Some(c) = self.jar.cookie_header(&http, self.clock.now_ms()) {
+            headers.push(("Cookie".to_owned(), c));
+        }
+        let shown = redact_url(&Url::parse(url).map_err(|_| "a bad address".to_owned())?);
+        self.log.push(Event::Request {
+            method: "GET".to_owned(),
+            url: shown.clone(),
+        });
+        match self
+            .connector
+            .websocket(self.door, url, &headers, protocols, self.clock)
+        {
+            Ok(ws) => {
+                self.log.push(Event::Response {
+                    url: shown,
+                    status: 101,
+                });
+                Ok(ws)
+            }
+            Err(e) => {
+                if let FetchError::Refused(r) = &e {
+                    self.log.push(Event::Refused {
+                        url: shown,
+                        code: r.code().to_owned(),
+                    });
+                }
+                Err(e.to_string())
+            }
+        }
+    }
+}
+
 impl<R: Resolve> Session<R> {
     fn net(&mut self) -> SessionNet<'_, R> {
         SessionNet {
@@ -241,6 +389,7 @@ impl<R: Resolve> Session<R> {
                 .as_ref()
                 .map(|p| p.url.clone())
                 .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address")),
+            sockets: &mut self.sockets,
         }
     }
 
@@ -272,6 +421,7 @@ impl<R: Resolve> Session<R> {
     /// Called after a navigation: a fresh runtime over the new page, its scripts run.
     pub(super) fn start_scripts(&mut self) -> Result<bool, ActError> {
         self.runtime = None; // frees the previous page's runtime before a new one starts
+        self.sockets.clear(); // and its sockets, which close with it
         if !self.scripts_enabled {
             return Ok(false);
         }
@@ -294,6 +444,7 @@ impl<R: Resolve> Session<R> {
             let mut net = self.net();
             let mut r = rt.run_page_scripts(&mut net);
             r.merge(rt.settle(SETTLE_LOAD_MS, &mut net));
+            r.merge(rt.listen(LISTEN_LOAD_MS, &mut net));
             r
         };
         self.runtime = Some(rt);
@@ -415,6 +566,7 @@ impl<R: Resolve> Session<R> {
             .with_runtime(|rt, net| {
                 let (prevented, mut r) = rt.click(id, net);
                 r.merge(rt.settle(SETTLE_ACT_MS, net));
+                r.merge(rt.listen(LISTEN_ACT_MS, net));
                 (prevented, r)
             })
             .expect("checked");
@@ -439,9 +591,79 @@ impl<R: Resolve> Session<R> {
             .with_runtime(|rt, net| {
                 let mut r = rt.changed(id, net);
                 r.merge(rt.settle(SETTLE_ACT_MS, net));
+                r.merge(rt.listen(LISTEN_ACT_MS, net));
                 r
             })
             .expect("checked");
         self.after_scripts(report)
     }
+
+    /// Hear what has already arrived on the page's sockets, without waiting. A snapshot calls this
+    /// first so it shows replies that came in between two calls.
+    pub(super) fn drain_sockets(&mut self) -> Result<(), ActError> {
+        if self.runtime.is_none() || self.sockets.is_empty() {
+            return Ok(());
+        }
+        self.feed_runtime();
+        let report = self
+            .with_runtime(|rt, net| rt.listen(0, net))
+            .expect("checked");
+        self.after_scripts(report).map(|_| ())
+    }
+
+    /// Wait up to `ms` of real time for the page to do something on its own: a message on a socket,
+    /// a timer, a navigation. Returns how long it waited and whether anything happened. A page with
+    /// nothing that could happen (no socket, no timer) returns at once.
+    pub fn wait(&mut self, ms: u32) -> Result<WaitOutcome, ActError> {
+        let ms = ms.min(MAX_WAIT_MS);
+        let started = std::time::Instant::now();
+        let mut changed = false;
+        loop {
+            let left = u128::from(ms).saturating_sub(started.elapsed().as_millis()) as u32;
+            if left == 0 || self.runtime.is_none() {
+                break;
+            }
+            let epoch = self.epoch;
+            let sockets = !self.sockets.is_empty();
+            let timers = self
+                .runtime
+                .as_mut()
+                .is_some_and(ScriptRuntime::timers_pending);
+            if !sockets && !timers {
+                break;
+            }
+            self.feed_runtime();
+            let step = left.min(100);
+            let report = self
+                .with_runtime(|rt, net| {
+                    let mut r = rt.listen(if timers { 10.min(step) } else { step }, net);
+                    if timers {
+                        r.merge(rt.advance(step.min(50), net));
+                    }
+                    r
+                })
+                .expect("checked");
+            let happened = report.messages > 0
+                || report.timers_fired > 0
+                || report.navigation.is_some()
+                || !report.clicks.is_empty()
+                || !report.submits.is_empty();
+            self.after_scripts(report)?;
+            if happened || self.epoch != epoch {
+                changed = true;
+                break;
+            }
+        }
+        Ok(WaitOutcome {
+            waited_ms: started.elapsed().as_millis().min(u128::from(MAX_WAIT_MS)) as u32,
+            changed,
+        })
+    }
+}
+
+/// What a `wait` came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WaitOutcome {
+    pub waited_ms: u32,
+    pub changed: bool,
 }

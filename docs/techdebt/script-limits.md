@@ -6,7 +6,7 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   limit (256), which stop `while (true) {}` and runaway recursion. Nested loops can still burn CPU for
   a long time inside those limits; the worker's `RLIMIT_CPU` is the backstop. A cooperative deadline
   needs a hook Boa does not give us yet. Close this when Boa has one, or when a real page needs it.
-- **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (it fails to open, with `error` then `close`), `EventSource`, workers and service
+- **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (works through the policy door, see `websocket-limits.md`; a host without sockets sees one that fails to open, with `error` then `close`), `EventSource`, workers and service
   workers do not.** Requests go through the policy door with the lane's cookie jar, text bodies only
   (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is not enforced: the engine is the
   test's browser, and the door's origin list is the boundary. Responses arrive with no network delay

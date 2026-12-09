@@ -4,6 +4,17 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.4
+
+HQ's chat sends a message over a WebSocket. This version makes that work.
+
+- `WebSocket` is real: the page opens `ws:` and `wss:` addresses through the policy door (checked as the `http:` or `https:` origin they upgrade from, with the lane's cookies and byte and time budgets), sends text, hears text and binary, and closes. A refused or broken socket gives `error` then `close` 1006; a host with no sockets still sees one that fails.
+- `ekyuma-connect` speaks RFC 6455: handshake with the accept key checked, masked client frames, fragments joined, ping answered, close answered, 1 MiB per message, a server that breaks the rules is cut off. SHA-1 for the accept key is written here (no new dependency).
+- A secret placeholder is refused in a socket's address and payload.
+- New op `wait` (`{"op":"wait","ms":N}`): listens on the page's sockets and runs its timers for up to N ms (at most 30 s) and returns early once something happened. A reply that arrives after a click is read with `wait`, then `snapshot`.
+- The fixture app has `/live` and a `/ws` echo socket; transcript `conformance/protocol/sockets.jsonl`.
+- Known limits: `docs/techdebt/websocket-limits.md`.
+
 ## 0.1.3
 
 Found by running HQ's own built web app (chat, vault, settings) in the engine. All three pages now

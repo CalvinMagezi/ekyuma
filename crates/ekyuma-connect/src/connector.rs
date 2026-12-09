@@ -166,15 +166,15 @@ impl From<Refusal> for FetchError {
     }
 }
 
-trait Conn: Read + Write {}
+pub(crate) trait Conn: Read + Write {}
 impl<T: Read + Write> Conn for T {}
 
 /// Counts every byte the server sends against the door's budget as it arrives.
-struct Metered<'a, R: Resolve> {
-    inner: Box<dyn Conn>,
-    door: &'a mut Door<R>,
-    clock: &'a dyn Clock,
-    refusal: Option<Refusal>,
+pub(crate) struct Metered<'a, R: Resolve> {
+    pub(crate) inner: Box<dyn Conn>,
+    pub(crate) door: &'a mut Door<R>,
+    pub(crate) clock: &'a dyn Clock,
+    pub(crate) refusal: Option<Refusal>,
 }
 
 impl<R: Resolve> Read for Metered<'_, R> {
@@ -294,6 +294,33 @@ impl Connector {
         }
     }
 
+    /// Connect to the one address the door pinned, with TLS when the URL is https. Returns the TCP
+    /// stream too, so a caller that keeps the connection (a WebSocket) can change its read timeout.
+    pub(crate) fn dial(
+        &self,
+        pinned: &Pinned,
+        timeout: Duration,
+    ) -> Result<(TcpStream, Box<dyn Conn>), FetchError> {
+        let tcp = TcpStream::connect_timeout(&pinned.addr(), timeout)
+            .map_err(|e| FetchError::Connect(e.kind()))?;
+        tcp.set_read_timeout(Some(timeout)).ok();
+        tcp.set_write_timeout(Some(timeout)).ok();
+        let _ = tcp.set_nodelay(true);
+        let control = tcp.try_clone().map_err(|e| FetchError::Connect(e.kind()))?;
+        let url = pinned.url();
+        let stream: Box<dyn Conn> = if url.scheme() == "https" {
+            let host = url.host_str().ok_or(FetchError::Protocol("no host"))?;
+            let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
+                .map_err(|_| FetchError::Tls("bad server name".into()))?;
+            let conn = ClientConnection::new(self.tls.clone(), name)
+                .map_err(|e| FetchError::Tls(e.to_string()))?;
+            Box::new(StreamOwned::new(conn, tcp))
+        } else {
+            Box::new(tcp)
+        };
+        Ok((control, stream))
+    }
+
     fn send<R: Resolve>(
         &self,
         door: &mut Door<R>,
@@ -307,23 +334,8 @@ impl Connector {
             return Err(Refusal::TimeBudget.into());
         }
         let timeout = Duration::from_millis(left);
-        let tcp = TcpStream::connect_timeout(&pinned.addr(), timeout)
-            .map_err(|e| FetchError::Connect(e.kind()))?;
-        tcp.set_read_timeout(Some(timeout)).ok();
-        tcp.set_write_timeout(Some(timeout)).ok();
-        let _ = tcp.set_nodelay(true);
-
+        let (_tcp, mut stream) = self.dial(pinned, timeout)?;
         let url = pinned.url();
-        let mut stream: Box<dyn Conn> = if url.scheme() == "https" {
-            let host = url.host_str().ok_or(FetchError::Protocol("no host"))?;
-            let name = ServerName::try_from(host.trim_matches(['[', ']']).to_owned())
-                .map_err(|_| FetchError::Tls("bad server name".into()))?;
-            let conn = ClientConnection::new(self.tls.clone(), name)
-                .map_err(|e| FetchError::Tls(e.to_string()))?;
-            Box::new(StreamOwned::new(conn, tcp))
-        } else {
-            Box::new(tcp)
-        };
 
         stream
             .write_all(&build_request(url, req)?)
@@ -362,7 +374,7 @@ fn read_response<B: BufRead>(r: &mut B, method: Method) -> Result<Response, Http
     })
 }
 
-fn map_io(e: io::Error, _ctx: Option<()>) -> FetchError {
+pub(crate) fn map_io(e: io::Error, _ctx: Option<()>) -> FetchError {
     // A rustls failure arrives wrapped in an io::Error of kind InvalidData.
     if let Some(inner) = e.get_ref()
         && let Some(tls) = inner.downcast_ref::<rustls::Error>()
@@ -411,7 +423,7 @@ fn check_request(req: &Request) -> Result<(), FetchError> {
     Ok(())
 }
 
-fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchError> {
+pub(crate) fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchError> {
     let host = url.host_str().ok_or(FetchError::Protocol("no host"))?;
     let default = if url.scheme() == "https" { 443 } else { 80 };
     let host_header = match url.port() {

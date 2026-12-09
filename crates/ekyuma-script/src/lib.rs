@@ -16,7 +16,7 @@ mod host;
 mod modules;
 mod net;
 
-pub use net::{FetchRequest, FetchResponse, Net};
+pub use net::{FetchRequest, FetchResponse, Net, WsEvent};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +92,8 @@ pub struct Report {
     pub submits: Vec<NodeId>,
     /// Timers that fired.
     pub timers_fired: usize,
+    /// Socket events the page was given.
+    pub messages: usize,
 }
 
 impl Report {
@@ -105,6 +107,7 @@ impl Report {
         self.clicks.extend(other.clicks);
         self.submits.extend(other.submits);
         self.timers_fired += other.timers_fired;
+        self.messages += other.messages;
     }
 }
 
@@ -118,6 +121,8 @@ pub(crate) struct State {
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
     pub next_fetch: u32,
+    pub ws_ops: Vec<net::WsOp>,
+    pub next_ws: u32,
     pub report: Report,
     pub now_ms: i64,
 }
@@ -185,6 +190,8 @@ impl ScriptRuntime {
                 no_run,
                 pending: Vec::new(),
                 next_fetch: 1,
+                ws_ops: Vec::new(),
+                next_ws: 1,
                 report: Report::default(),
                 now_ms: 0,
             });

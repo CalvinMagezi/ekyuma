@@ -24,9 +24,76 @@ pub struct FetchResponse {
     pub url: String,
 }
 
+/// What a socket tells the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WsEvent {
+    /// The handshake finished. The string is the subprotocol the server chose (possibly empty).
+    Opened(String),
+    Text(String),
+    Binary(Vec<u8>),
+    /// The socket is over. `clean` is false when the connection dropped without a closing handshake.
+    Closed {
+        code: u16,
+        reason: String,
+        clean: bool,
+    },
+    /// The socket could not open or broke; a `Closed` follows.
+    Failed(String),
+}
+
 pub trait Net {
     /// Perform one request. `Err` is a short reason the page may see (a refusal, a network failure).
     fn fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String>;
+
+    /// Open socket `id` to `url` (`ws:` or `wss:`), offering `protocols`. Returns the subprotocol the
+    /// server chose. A host that has no sockets leaves this alone and every page sees one that fails.
+    fn ws_open(&mut self, id: u32, url: &str, protocols: &[String]) -> Result<String, String> {
+        let _ = (id, url, protocols);
+        Err("WebSocket is not available here".to_owned())
+    }
+
+    /// Send one message on socket `id`.
+    fn ws_send(&mut self, id: u32, data: &[u8], binary: bool) -> Result<(), String> {
+        let _ = (id, data, binary);
+        Err("WebSocket is not available here".to_owned())
+    }
+
+    /// Start closing socket `id`.
+    fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
+        let _ = (id, code, reason);
+    }
+
+    /// Everything that has arrived on any open socket, waiting up to `wait_ms` of real time for the
+    /// first byte when nothing is buffered.
+    fn ws_poll(&mut self, wait_ms: u32) -> Vec<(u32, WsEvent)> {
+        let _ = wait_ms;
+        Vec::new()
+    }
+
+    /// Whether any socket is open (so a caller knows listening can matter).
+    fn ws_any_open(&self) -> bool {
+        false
+    }
+}
+
+/// A socket call a page made, waiting for the host.
+#[derive(Debug, Clone)]
+pub(crate) enum WsOp {
+    Open {
+        id: u32,
+        url: String,
+        protocols: Vec<String>,
+    },
+    Send {
+        id: u32,
+        data: Vec<u8>,
+        binary: bool,
+    },
+    Close {
+        id: u32,
+        code: u16,
+        reason: String,
+    },
 }
 
 /// Largest request body a page script may send, and response body it may read.
@@ -43,7 +110,13 @@ impl ScriptRuntime {
             }
             let batch = STATE
                 .with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").pending));
-            if batch.is_empty() {
+            let sockets =
+                STATE.with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").ws_ops));
+            let mut heard = false;
+            for op in sockets {
+                heard |= self.run_ws_op(op, net);
+            }
+            if batch.is_empty() && !heard {
                 return;
             }
             for (id, req) in batch {
@@ -56,6 +129,126 @@ impl ScriptRuntime {
             }
         }
         self.note_error("a page kept making requests; the runtime stopped answering");
+    }
+
+    /// Do one socket call the page made and tell the page what came of it. Returns whether the page
+    /// was told anything (so the pump runs what that unblocks).
+    fn run_ws_op(&mut self, op: WsOp, net: &mut dyn Net) -> bool {
+        match op {
+            WsOp::Open { id, url, protocols } => {
+                match net.ws_open(id, &url, &protocols) {
+                    Ok(protocol) => self.ws_event(id, &WsEvent::Opened(protocol)),
+                    Err(e) => {
+                        self.ws_event(id, &WsEvent::Failed(clip(&e)));
+                        self.ws_event(
+                            id,
+                            &WsEvent::Closed {
+                                code: 1006,
+                                reason: String::new(),
+                                clean: false,
+                            },
+                        );
+                    }
+                }
+                true
+            }
+            WsOp::Send { id, data, binary } => {
+                if let Err(e) = net.ws_send(id, &data, binary) {
+                    self.ws_event(id, &WsEvent::Failed(clip(&e)));
+                    return true;
+                }
+                false
+            }
+            WsOp::Close { id, code, reason } => {
+                net.ws_close(id, code, &reason);
+                false
+            }
+        }
+    }
+
+    /// Give the page what has arrived on its sockets, waiting up to `wait_ms` of real time for the
+    /// first byte. The page's handlers run, and what they ask for is answered, before this returns.
+    pub fn listen(&mut self, wait_ms: u32, net: &mut dyn Net) -> crate::Report {
+        let mut rounds = 0;
+        let mut wait = wait_ms;
+        while net.ws_any_open() && rounds < MAX_ROUNDS {
+            let events = net.ws_poll(wait);
+            if events.is_empty() {
+                break;
+            }
+            wait = 0;
+            rounds += 1;
+            for (id, ev) in &events {
+                self.ws_event(*id, ev);
+            }
+            self.pump(net);
+        }
+        self.take_report()
+    }
+
+    fn ws_event(&mut self, id: u32, ev: &WsEvent) {
+        STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.messages += 1);
+        let args: Vec<JsValue> = match ev {
+            WsEvent::Opened(p) => vec![
+                JsValue::from(f64::from(id)),
+                js_str("open"),
+                js_str(p),
+                JsValue::undefined(),
+            ],
+            WsEvent::Text(t) => vec![
+                JsValue::from(f64::from(id)),
+                js_str("text"),
+                js_str(t),
+                JsValue::undefined(),
+            ],
+            WsEvent::Binary(b) => {
+                let arr = boa_engine::object::builtins::JsArray::from_iter(
+                    b.iter().map(|x| JsValue::from(f64::from(*x))),
+                    &mut self.ctx,
+                );
+                vec![
+                    JsValue::from(f64::from(id)),
+                    js_str("binary"),
+                    arr.into(),
+                    JsValue::undefined(),
+                ]
+            }
+            WsEvent::Closed {
+                code,
+                reason,
+                clean,
+            } => vec![
+                JsValue::from(f64::from(id)),
+                js_str("close"),
+                JsValue::from(f64::from(*code)),
+                js_str(&format!("{}{}", if *clean { "1" } else { "0" }, reason)),
+            ],
+            WsEvent::Failed(why) => vec![
+                JsValue::from(f64::from(id)),
+                js_str("error"),
+                js_str(why),
+                JsValue::undefined(),
+            ],
+        };
+        let call = (|| {
+            let api = self
+                .ctx
+                .global_object()
+                .get(js_string!("__ek"), &mut self.ctx)?;
+            let api = api.as_object().ok_or_else(|| {
+                boa_engine::JsError::from(boa_engine::JsNativeError::typ().with_message("no api"))
+            })?;
+            let f = api.get(js_string!("wsEvent"), &mut self.ctx)?;
+            let f = f.as_callable().ok_or_else(|| {
+                boa_engine::JsError::from(
+                    boa_engine::JsNativeError::typ().with_message("no wsEvent"),
+                )
+            })?;
+            f.call(&JsValue::from(api.clone()), &args, &mut self.ctx)
+        })();
+        if let Err(e) = call {
+            self.note_error(&clip_error(&e.to_string()));
+        }
     }
 
     fn deliver(&mut self, id: u32, result: Result<FetchResponse, String>) {

@@ -97,6 +97,7 @@ impl fmt::Display for ActError {
 impl std::error::Error for ActError {}
 
 mod scripts;
+pub use scripts::WaitOutcome;
 
 pub struct Session<R: Resolve> {
     connector: Connector,
@@ -113,6 +114,8 @@ pub struct Session<R: Resolve> {
     previous: Option<Snapshot>,
     scripts_enabled: bool,
     runtime: Option<ScriptRuntime>,
+    /// The page's open WebSockets, by the number the page's runtime gave them.
+    sockets: HashMap<u32, ekyuma_connect::WebSocket>,
     /// How deep script-driven navigation has chained.
     chain: u8,
 }
@@ -134,6 +137,7 @@ impl<R: Resolve> Session<R> {
             previous: None,
             scripts_enabled: false,
             runtime: None,
+            sockets: HashMap::new(),
             chain: 0,
         }
     }
@@ -160,6 +164,7 @@ impl<R: Resolve> Session<R> {
 
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
+        self.drain_sockets()?;
         let snap = self.build()?;
         let text = self.scrub(&render(&snap, max_chars));
         self.previous = Some(snap);
@@ -168,6 +173,7 @@ impl<R: Resolve> Session<R> {
 
     /// What changed since the last snapshot of this page, or the full snapshot after a navigation.
     pub fn snapshot_diff(&mut self, max_chars: usize) -> Result<String, ActError> {
+        self.drain_sockets()?;
         let snap = self.build()?;
         let out = match &self.previous {
             Some(prev) if prev.epoch == snap.epoch => {
