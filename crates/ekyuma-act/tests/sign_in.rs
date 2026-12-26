@@ -517,3 +517,25 @@ fn forms_that_click_each_other_are_cut_off() {
     let heard = format!("{:?}", s.events()).matches("submitted").count();
     assert!(heard <= 40, "{heard}");
 }
+
+#[test]
+fn an_eye_button_beside_the_password_is_not_the_button() {
+    let (port, log) = app(|r: &Req| match r.method.as_str() {
+        "POST" => page("yes"),
+        _ => page(
+            r#"<div id=r><form><input name=email type=email><input id=p type=password><button aria-label="Password visibility"></button><button type=button id=go>Sign in</button></form></div><script>
+document.querySelector('form').addEventListener('submit', (e) => e.preventDefault());
+document.querySelector('#go').addEventListener('click', async () => {
+  await fetch('/session', { method: 'POST', body: document.querySelector('#p').value });
+  document.querySelector('#r').innerHTML = '<h1>Dashboard</h1>';
+});
+</script>"#,
+        ),
+    });
+    let mut s = with_login(port, true);
+    assert_eq!(
+        s.sign_in(None, None).unwrap().outcome,
+        SignInOutcome::SignedIn
+    );
+    assert_eq!(posts(&log), 1);
+}

@@ -372,9 +372,17 @@ impl<R: Resolve> Session<R> {
                     usable.find(|b| want(*b))
                 };
                 let submits = |b: NodeId| form::is_submit_control(doc, b);
-                // A button that submits comes first: a plain one saying "Log in" is often a tab.
+                // A button that submits and says so comes first. Then a plain one that says so
+                // after the box just filled (one before it is often a tab), then any submit button.
+                let filled = form::controls(doc, f).into_iter().position(|c| c == field);
+                let after = |b: NodeId| {
+                    let at = form::controls(doc, f).into_iter().position(|c| c == b);
+                    at > filled
+                };
                 let button = find(&|b| submits(b) && says_sign_in(&words(doc, b)))
                     .or_else(|| find(&|b| submits(b) && goes_on(&words(doc, b))))
+                    .or_else(|| find(&|b| after(b) && says_sign_in(&words(doc, b))))
+                    .or_else(|| find(&|b| after(b) && goes_on(&words(doc, b))))
                     .or_else(|| find(&|b| submits(b) && !toggle(&words(doc, b))))
                     .or_else(|| find(&|b| says_sign_in(&words(doc, b))))
                     .or_else(|| find(&|b| goes_on(&words(doc, b))));
