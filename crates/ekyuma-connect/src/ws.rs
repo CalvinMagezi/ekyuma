@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use ekyuma_net::{Door, Refusal, Resolve};
+use ekyuma_net::{Door, LinkDown, Network, Refusal, Resolve};
 use url::Url;
 
 use crate::clock::Clock;
@@ -113,11 +113,16 @@ impl Connector {
                 return Err(FetchError::BadRequest("a bad header"));
             }
         }
+        // Offline, not even the name is looked up.
+        if door.link().network() == Network::Offline {
+            return Err(FetchError::Link(LinkDown::Offline));
+        }
         let pinned = door.open(&http_url, clock.now_ms())?;
         let left = door.budget().remaining_ms(clock.now_ms());
         if left == 0 {
             return Err(Refusal::TimeBudget.into());
         }
+        door.link_mut().begin()?;
         let (control, mut stream) = self.dial(&pinned, Duration::from_millis(left))?;
         let key = base64(&key_bytes(clock.now_ms()));
         let target = {
@@ -155,6 +160,7 @@ impl Connector {
             .write_all(head.as_bytes())
             .and_then(|()| stream.flush())
             .map_err(|e| map_io(e, None))?;
+        door.link_mut().sent(head.len() as u64);
 
         let mut reader = std::io::BufReader::new(crate::connector::Metered {
             inner: stream,

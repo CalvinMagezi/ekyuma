@@ -45,6 +45,63 @@ pub struct Config {
     /// Seed for `Math.random`.
     pub seed: u32,
     pub user_agent: String,
+    /// What `navigator.onLine` says.
+    pub online: bool,
+    /// What this origin's earlier pages stored.
+    pub storage: Storage,
+}
+
+/// The most one of the two stores carries from a page to the next, in bytes: keys, values and a
+/// little for each pair. The page's own quota is 5 million characters, about 10 million bytes.
+const MAX_STORE: usize = 16 * 1024 * 1024;
+
+/// What one pair counts for against [`MAX_STORE`].
+fn pair_size(k: &[u16], v: &[u16]) -> usize {
+    (k.len() + v.len()) * 2 + 64
+}
+
+fn take_kept() -> (Vec<(Units, Units)>, usize) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let st = st.as_mut().expect("state");
+        (
+            std::mem::take(&mut st.kept),
+            std::mem::take(&mut st.kept_bytes),
+        )
+    })
+}
+
+/// A key or value as the page holds it: UTF-16, so half a pair comes back as it was.
+pub type Units = Vec<u16>;
+
+/// `localStorage` and `sessionStorage` of one origin, as keys and values. A page's values can hold
+/// its session token, so `Debug` shows sizes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Storage {
+    pub local: Vec<(Units, Units)>,
+    pub session: Vec<(Units, Units)>,
+}
+
+impl Storage {
+    /// Bytes it holds.
+    pub fn size(&self) -> usize {
+        self.local
+            .iter()
+            .chain(&self.session)
+            .map(|(k, v)| pair_size(k, v))
+            .sum()
+    }
+}
+
+impl fmt::Debug for Storage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Storage {{ local: {}, session: {} }}",
+            self.local.len(),
+            self.session.len()
+        )
+    }
 }
 
 impl Default for Config {
@@ -53,6 +110,8 @@ impl Default for Config {
             epoch_ms: 1_767_225_600_000, // 2026-01-01T00:00:00Z
             seed: 0x9e37_79b9,
             user_agent: "Ekyuma".to_owned(),
+            online: true,
+            storage: Storage::default(),
         }
     }
 }
@@ -125,6 +184,9 @@ pub(crate) struct State {
     pub next_ws: u32,
     pub report: Report,
     pub now_ms: i64,
+    /// Storage pairs the shim is handing over, and their size, counted past the cap.
+    pub kept: Vec<(Units, Units)>,
+    pub kept_bytes: usize,
 }
 
 thread_local! {
@@ -194,6 +256,8 @@ impl ScriptRuntime {
                 next_ws: 1,
                 report: Report::default(),
                 now_ms: 0,
+                kept: Vec::new(),
+                kept_bytes: 0,
             });
         });
         let modules = std::rc::Rc::new(modules::PageModules::default());
@@ -594,6 +658,39 @@ impl ScriptRuntime {
         self.eval(&format!("__ek.fireInput({})", id.0));
         self.pump(net);
         self.take_report()
+    }
+
+    /// The connection went or came back: `navigator.onLine` changes and the window is told.
+    pub fn set_online(&mut self, online: bool, net: &mut dyn Net) -> Report {
+        self.eval(&format!("__ek.setOnline({online})"));
+        self.pump(net);
+        self.take_report()
+    }
+
+    /// The address the page was loaded from.
+    pub fn url(&self) -> Url {
+        STATE.with(|s| {
+            s.borrow()
+                .as_ref()
+                .expect("a runtime owns the state")
+                .url
+                .clone()
+        })
+    }
+
+    /// What the page leaves stored, for the next page of its origin. A store past the cap comes
+    /// out empty: old values would be worse than none, as a token the page removed would be back.
+    pub fn storage(&mut self) -> Storage {
+        let mut read = |kind: &str| {
+            take_kept();
+            self.eval(&format!("__ek.dumpStorage('{kind}')"));
+            let (kept, size) = take_kept();
+            if size <= MAX_STORE { kept } else { Vec::new() }
+        };
+        Storage {
+            local: read("local"),
+            session: read("session"),
+        }
     }
 
     /// Move the virtual clock forward and run the timers that come due.

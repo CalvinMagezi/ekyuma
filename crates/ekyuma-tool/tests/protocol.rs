@@ -316,3 +316,25 @@ fn a_screenshot_is_a_png_of_the_asked_size_and_a_bad_size_is_refused() {
     assert_eq!(bad["error"]["code"], "bad_size", "{bad}");
     w.finish();
 }
+
+#[test]
+fn a_run_on_a_named_network_says_what_it_used_and_why_it_failed() {
+    let port = ekyuma_fixtures::start();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(&[]);
+    let started = w.call(json!({"id": 0, "op": "init", "policy": {"scope": "listed", "allow_private": [base], "network": "2g"}}));
+    assert_eq!(started["ok"], true, "{started}");
+    let open = w.call(json!({"id": 1, "op": "open", "url": format!("{base}/login")}));
+    assert!(open["result"]["data_kb"].as_u64().unwrap() >= 1, "{open}");
+    assert!(
+        open["result"]["network_ms"].as_u64().unwrap() >= 1_600,
+        "{open}"
+    );
+    let cut = w.call(json!({"id": 2, "op": "network", "network": "offline"}));
+    assert_eq!(cut["result"]["network"], "offline", "{cut}");
+    let none = w.call(json!({"id": 3, "op": "open", "url": format!("{base}/login")}));
+    assert_eq!(none["error"]["code"], "offline", "{none}");
+    let bad = w.call(json!({"id": 4, "op": "network", "network": "5g"}));
+    assert_eq!(bad["error"]["code"], "bad_request", "{bad}");
+    w.finish();
+}

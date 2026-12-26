@@ -3,7 +3,7 @@ use std::io::{BufRead, Write};
 use ekyuma_act::{ActError, Outcome, Profile, Session};
 use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
 use ekyuma_core::Secret;
-use ekyuma_net::{Door, Policy};
+use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
 
 use crate::protocol::{Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
@@ -39,6 +39,22 @@ fn outcome(o: &Outcome) -> Value {
     json!({ "navigated": o.navigated, "status": o.status, "url": o.url })
 }
 
+const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky or offline";
+
+/// A reply's result with what the run has cost its connection so far. Only a run that named its
+/// connection hears it, so one that never did sees the replies it always saw.
+fn with_usage(s: &Live, mut result: Value) -> Value {
+    let used = s.usage();
+    if !used.named {
+        return result;
+    }
+    result["data_kb"] = json!(used.data_kb);
+    if used.network_ms > 0 {
+        result["network_ms"] = json!(used.network_ms);
+    }
+    result
+}
+
 fn act_error(id: &Value, e: &ActError) -> String {
     let code = match e {
         ActError::NoPage => "no_page".to_owned(),
@@ -48,6 +64,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::Load(ekyuma_act::LoadError::Fetch(FetchError::Refused(r))) => {
             format!("refused_{}", r.code())
         }
+        ActError::Load(ekyuma_act::LoadError::Fetch(FetchError::Link(d))) => d.code().to_owned(),
         ActError::Load(ekyuma_act::LoadError::Fetch(_)) => "fetch_failed".to_owned(),
         ActError::Load(ekyuma_act::LoadError::NotHtml { .. }) => "not_html".to_owned(),
         ActError::Load(ekyuma_act::LoadError::Parse(_)) => "page_too_deep".to_owned(),
@@ -186,12 +203,20 @@ fn scrubbed(s: &Live, v: Value) -> Value {
 fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> String {
     if let Op::Init { policy, profiles } = op {
         let scripts = policy.scripts;
+        let network_name = policy.network.clone();
         if session.is_some() {
             return err(id, "already_initialized", "init was already sent");
         }
         let policy = match build_policy(&policy) {
             Ok(p) => p,
             Err(m) => return err(id, "bad_policy", &m),
+        };
+        let network = match &network_name {
+            Some(name) => match Network::from_name(name) {
+                Some(n) => Some(n),
+                None => return err(id, "bad_policy", NOT_A_NETWORK),
+            },
+            None => None,
         };
         let connector = match Connector::new() {
             Ok(c) => c,
@@ -205,6 +230,11 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
         );
         if scripts {
             s.enable_scripts();
+        }
+        if let Some(network) = network
+            && let Err(e) = s.set_network(network)
+        {
+            return act_error(id, &e);
         }
         for spec in &profiles {
             match build_profile(spec) {
@@ -222,12 +252,15 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
         Op::SignIn { profile, url } => match s.sign_in(profile.as_deref(), url.as_deref()) {
             Ok(done) => ok(
                 id,
-                json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url }),
+                with_usage(
+                    s,
+                    json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url }),
+                ),
             ),
             Err(e) => act_error(id, &e),
         },
         Op::Open { url } => match s.open(&url) {
-            Ok(o) => ok(id, outcome(&o)),
+            Ok(o) => ok(id, with_usage(s, outcome(&o))),
             Err(e) => act_error(id, &e),
         },
         Op::Snapshot { max_chars } => {
@@ -243,13 +276,13 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             }
         }
         Op::Act { action } => match s.act(action.into()) {
-            Ok(o) => ok(id, outcome(&o)),
+            Ok(o) => ok(id, with_usage(s, outcome(&o))),
             Err(e) => act_error(id, &e),
         },
         Op::Wait { ms } => match s.wait(ms) {
             Ok(w) => ok(
                 id,
-                json!({ "waited_ms": w.waited_ms, "changed": w.changed }),
+                with_usage(s, json!({ "waited_ms": w.waited_ms, "changed": w.changed })),
             ),
             Err(e) => act_error(id, &e),
         },
@@ -258,6 +291,13 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             height,
             full_page,
         } => screenshot(s, id, width, height, full_page),
+        Op::Network { network } => match Network::from_name(&network) {
+            Some(n) => match s.set_network(n) {
+                Ok(()) => ok(id, with_usage(s, json!({ "network": n.name() }))),
+                Err(e) => act_error(id, &e),
+            },
+            None => err(id, "bad_request", NOT_A_NETWORK),
+        },
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());

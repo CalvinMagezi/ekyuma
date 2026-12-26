@@ -4,8 +4,9 @@
 //!
 //! Visibility is what a snapshot uses, from attributes alone: a form a stylesheet hides still counts.
 
-use ekyuma_dom::{Document, NodeId};
-use ekyuma_net::{Origin, display_url};
+use ekyuma_connect::FetchError;
+use ekyuma_dom::{Document, LoadError, NodeId};
+use ekyuma_net::{LinkDown, Origin, display_url};
 use ekyuma_snapshot::{is_placed, is_shown};
 
 use super::{ActError, Resolve, Session, origin_string};
@@ -240,6 +241,10 @@ fn another_way(said: &str) -> bool {
     .any(|w| said.contains(w))
 }
 
+fn link_error(d: LinkDown) -> ActError {
+    ActError::Load(LoadError::Fetch(FetchError::Link(d)))
+}
+
 impl<R: Resolve> Session<R> {
     /// Sign in with a profile's `user` and `pass`. `profile` may be left out when there is only
     /// one; `url` is the sign-in page, when the lane is not already on it.
@@ -273,9 +278,6 @@ impl<R: Resolve> Session<R> {
         }
 
         let outcome = self.fill_and_send(&name)?;
-        if outcome == SignInOutcome::SignedIn {
-            self.tried.remove(&name);
-        }
         self.log_action("sign_in", &format!("{name} {}", outcome.word()));
         let url = self
             .page()
@@ -456,9 +458,38 @@ impl<R: Resolve> Session<R> {
         let before = self.tried.get(name).copied().unwrap_or(0);
         self.tried.insert(name.to_owned(), before + 1);
         let mark = self.passwords_sent.len();
+        self.lost = None;
         let outcome = self.type_and_send(name, password, mark);
-        if self.passwords_sent.len() == mark {
+        let sent = &self.passwords_sent[mark..];
+        let nothing_sent = sent.is_empty();
+        let said_no = sent.iter().any(|s| s.is_some_and(|s| s >= 400));
+        let unanswered = sent.iter().any(Option::is_none);
+        // A connection that failed says nothing about the login, unless the site answered the
+        // password with an error anyway. "Signed in" is read off the page, so with no answer to
+        // the password it is not taken either.
+        let unknown = !said_no
+            && match outcome {
+                Ok(SignInOutcome::Refused) => true,
+                Ok(SignInOutcome::SignedIn) => nothing_sent || unanswered,
+                _ => false,
+            };
+        let lost = self.lost.filter(|_| unknown);
+        let asks_more = matches!(
+            outcome,
+            Ok(SignInOutcome::NeedsCode | SignInOutcome::RobotCheck)
+        );
+        if lost.is_some() || (nothing_sent && !asks_more) {
+            self.revoke_passwords();
+        }
+        // Only an answered password clears the count.
+        if lost.is_none() && !unanswered && matches!(outcome, Ok(SignInOutcome::SignedIn)) {
+            self.tried.remove(name);
+        }
+        if nothing_sent {
             self.tried.insert(name.to_owned(), before);
+            if let Some(d) = lost {
+                return Err(link_error(d));
+            }
             // A code or a robot check can be asked for before anything is sent.
             if matches!(
                 outcome,
@@ -467,7 +498,10 @@ impl<R: Resolve> Session<R> {
                 return Err(ActError::NotSent);
             }
         }
-        outcome
+        match lost {
+            Some(d) => Err(link_error(d)),
+            None => outcome,
+        }
     }
 
     fn type_and_send(

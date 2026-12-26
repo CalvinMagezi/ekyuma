@@ -71,6 +71,10 @@ pub enum Op {
         #[serde(default)]
         url: Option<String>,
     },
+    /// Change the connection the run is tested over: `online`, `3g`, `2g`, `flaky` or `offline`.
+    Network {
+        network: String,
+    },
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]
@@ -91,6 +95,8 @@ pub struct PolicySpec {
     pub max_bytes: Option<u64>,
     pub max_millis: Option<u64>,
     pub max_redirects: Option<u8>,
+    /// The connection the run starts on (see the `network` op). Online when left out.
+    pub network: Option<String>,
     /// Run page scripts. Off by default: a host that never sends this sees what it saw before scripts existed.
     #[serde(default)]
     pub scripts: bool,

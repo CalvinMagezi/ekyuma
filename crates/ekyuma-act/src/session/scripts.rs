@@ -8,8 +8,8 @@ use ekyuma_connect::{
     upgrade_origin_url,
 };
 use ekyuma_core::{Event, EventLog};
-use ekyuma_dom::{NodeId, decode};
-use ekyuma_net::{Door, Origin, redact_url};
+use ekyuma_dom::{LoadError, NodeId, decode};
+use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{Config, FetchRequest, FetchResponse, Net, Report, ScriptRuntime, WsEvent};
 use ekyuma_snapshot::Value;
 use url::Url;
@@ -38,8 +38,8 @@ const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
 
 /// The placeholder a page script reads from a field that holds a secret. The host swaps it for the
 /// real value only inside a request it has checked against the profile's origins.
-fn placeholder(profile: &str, label: &str) -> String {
-    format!("\u{E000}secret:{profile}/{label}\u{E001}")
+fn placeholder(profile: &str, label: &str, generation: u32) -> String {
+    format!("\u{E000}secret:{profile}/{label}/{generation}\u{E001}")
 }
 
 /// What a page's network calls go through: the policy door, the lane's cookie jar and the secret rules.
@@ -51,6 +51,8 @@ struct SessionNet<'a, R: Resolve> {
     jar: &'a mut CookieJar,
     profiles: &'a HashMap<String, Profile>,
     passwords_sent: &'a mut Vec<Option<u16>>,
+    lost: &'a mut Option<LinkDown>,
+    secret_gen: u32,
     page_url: Url,
     sockets: &'a mut HashMap<u32, WebSocket>,
 }
@@ -137,7 +139,11 @@ impl<R: Resolve> SessionNet<'_, R> {
                 let end = after.find(CLOSE).ok_or("a broken secret placeholder")?;
                 (after[..end].to_owned(), &after[end + CLOSE.len_utf8()..])
             };
+            let (name, generation) = name.rsplit_once('/').ok_or("a broken secret placeholder")?;
             let (profile, label) = name.split_once('/').ok_or("a broken secret placeholder")?;
+            if label == "pass" && generation.parse() != Ok(self.secret_gen) {
+                return Err("that password is no longer held for the page".to_owned());
+            }
             let p = self.profiles.get(profile).ok_or("no such profile")?;
             if !p.allows(target) || !p.allows(&page_origin) {
                 return Err("the profile does not allow its secrets on this origin".to_owned());
@@ -173,6 +179,9 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
     }
 
     fn ws_send(&mut self, id: u32, data: &[u8], binary: bool) -> Result<(), String> {
+        if self.door.link().network() == Network::Offline {
+            return Err("the run is offline".to_owned());
+        }
         let ws = self
             .sockets
             .get_mut(&id)
@@ -182,7 +191,10 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         } else {
             ws.send_text(&String::from_utf8_lossy(data))
         };
-        r.map_err(|e| e.to_string())
+        r.map_err(|e| e.to_string())?;
+        // The frame and its header.
+        self.door.link_mut().sent(data.len() as u64 + 6);
+        Ok(())
     }
 
     fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
@@ -199,6 +211,21 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         let mut out = Vec::new();
         let mut ids: Vec<u32> = self.sockets.keys().copied().collect();
         ids.sort_unstable();
+        // A connection that goes takes its sockets with it.
+        if self.door.link().network() == Network::Offline {
+            for id in ids {
+                self.sockets.remove(&id);
+                out.push((
+                    id,
+                    WsEvent::Closed {
+                        code: 1006,
+                        reason: String::new(),
+                        clean: false,
+                    },
+                ));
+            }
+            return out;
+        }
         // One pass that only takes what is already here, then (if the caller will wait) one that waits.
         let mut passes = if wait_ms > 0 { 2 } else { 1 };
         while passes > 0 && out.is_empty() && !ids.is_empty() {
@@ -305,6 +332,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         };
         let shown = redact_url(&url);
         let mut steps = Vec::new();
+        let before = self.door.link().sent_bytes();
         let result = self.connector.request_with(
             self.door,
             url.as_str(),
@@ -313,7 +341,14 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             &mut steps,
             Some(&mut *self.jar),
         );
-        if carried.password {
+        let left = self.door.link().sent_bytes() > before;
+        let lost = match &result {
+            Err(FetchError::Link(d)) => Some(*d),
+            _ => None,
+        };
+        *self.lost = lost.or(*self.lost);
+        // A request the connection lost on its way out was not sent. One lost at a redirect was.
+        if carried.password && (left || lost.is_none()) {
             let status = result.as_ref().ok().map(|(resp, _)| resp.status);
             self.passwords_sent.push(status);
         }
@@ -338,10 +373,10 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
                 })
             }
             Err(e) => {
-                if let FetchError::Refused(r) = &e {
+                if let Some(code) = refusal_code(&e) {
                     self.log.push(Event::Refused {
                         url: shown,
-                        code: r.code().to_owned(),
+                        code: code.to_owned(),
                     });
                 }
                 Err(e.to_string())
@@ -349,6 +384,18 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         }
     }
 }
+
+/// What the log calls a request that never got an answer from the server.
+fn refusal_code(e: &FetchError) -> Option<&'static str> {
+    match e {
+        FetchError::Refused(r) => Some(r.code()),
+        FetchError::Link(d) => Some(d.code()),
+        _ => None,
+    }
+}
+
+/// The most storage one run holds for all the origins it visits, in bytes.
+const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
 
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
@@ -384,10 +431,10 @@ impl<R: Resolve> SessionNet<'_, R> {
                 Ok(ws)
             }
             Err(e) => {
-                if let FetchError::Refused(r) = &e {
+                if let Some(code) = refusal_code(&e) {
                     self.log.push(Event::Refused {
                         url: shown,
-                        code: r.code().to_owned(),
+                        code: code.to_owned(),
                     });
                 }
                 Err(e.to_string())
@@ -406,6 +453,8 @@ impl<R: Resolve> Session<R> {
             jar: &mut self.jar,
             profiles: &self.profiles,
             passwords_sent: &mut self.passwords_sent,
+            lost: &mut self.lost,
+            secret_gen: self.secret_gen,
             page_url: self
                 .page
                 .as_ref()
@@ -440,9 +489,68 @@ impl<R: Resolve> Session<R> {
         self.scripts_enabled
     }
 
+    /// Change the connection the run is tested over. A page that is open is told when it goes or
+    /// comes back, and its sockets close when it goes.
+    pub fn set_network(&mut self, network: Network) -> Result<(), ActError> {
+        self.door.link_mut().set(network);
+        if self.runtime.is_none() {
+            self.sockets.clear();
+            return Ok(());
+        }
+        self.feed_runtime();
+        let online = network != Network::Offline;
+        let report = self
+            .with_runtime(|rt, net| {
+                let mut r = rt.listen(0, net);
+                r.merge(rt.set_online(online, net));
+                r.merge(rt.settle(SETTLE_ACT_MS, net));
+                r
+            })
+            .expect("checked");
+        match self.after_scripts(report) {
+            // A page that moves on hearing it is offline gets nowhere. The network is still set.
+            Err(ActError::Load(LoadError::Fetch(FetchError::Link(_)))) => Ok(()),
+            other => other.map(|_| ()),
+        }
+    }
+
+    /// Let go of every password on the page. One typed for a try that was given back must not be
+    /// sent later, by a handler that waits for the connection or a timer.
+    pub(super) fn revoke_passwords(&mut self) {
+        self.secret_gen = self.secret_gen.wrapping_add(1);
+        let typed = &mut self.typed;
+        self.secret_fields.retain(|id, (_, label)| {
+            let keep = label != "pass";
+            if !keep {
+                typed.remove(id);
+            }
+            keep
+        });
+        self.feed_runtime();
+    }
+
+    /// Put away what the page stored, under its origin. Past the cap for the whole run, the origin
+    /// left longest ago loses its storage.
+    fn keep_storage(&mut self, rt: &mut ScriptRuntime) {
+        let Ok(origin) = Origin::of(&rt.url()) else {
+            return;
+        };
+        let origin = origin_string(&origin);
+        let storage = rt.storage();
+        self.storage.retain(|(o, _)| *o != origin);
+        self.storage.push((origin, storage));
+        let mut total: usize = self.storage.iter().map(|(_, s)| s.size()).sum();
+        while total > MAX_ALL_STORAGE && self.storage.len() > 1 {
+            total -= self.storage.remove(0).1.size();
+        }
+    }
+
     /// Called after a navigation: a fresh runtime over the new page, its scripts run.
     pub(super) fn start_scripts(&mut self) -> Result<bool, ActError> {
-        self.runtime = None; // frees the previous page's runtime before a new one starts
+        // The previous page's runtime goes before a new one starts.
+        if let Some(mut old) = self.runtime.take() {
+            self.keep_storage(&mut old);
+        }
         self.sockets.clear(); // and its sockets, which close with it
         if !self.scripts_enabled {
             return Ok(false);
@@ -453,6 +561,13 @@ impl<R: Resolve> Session<R> {
         let cfg = Config {
             epoch_ms: EPOCH_BASE_MS + self.clock.now_ms() as i64,
             user_agent: "Ekyuma".to_owned(),
+            online: self.door.link().network() != Network::Offline,
+            storage: Origin::of(&page.url)
+                .ok()
+                .map(|o| origin_string(&o))
+                .and_then(|origin| self.storage.iter().find(|(o, _)| *o == origin))
+                .map(|(_, s)| s.clone())
+                .unwrap_or_default(),
             ..Config::default()
         };
         let mut rt = match ScriptRuntime::new(page.document.clone(), page.url.clone(), cfg) {
@@ -495,7 +610,7 @@ impl<R: Resolve> Session<R> {
                 Value::Checked(c) => checked.push((*id, *c)),
                 Value::Secret(_) => {
                     if let Some((profile, label)) = self.secret_fields.get(id) {
-                        secret.push((*id, placeholder(profile, label)));
+                        secret.push((*id, placeholder(profile, label, self.secret_gen)));
                     }
                 }
             }

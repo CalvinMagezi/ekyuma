@@ -7,7 +7,7 @@ use ekyuma_dom::{EditError, NodeId, NodeKind};
 
 use url::Url;
 
-use crate::{FetchRequest, MAX_CONSOLE, MAX_ERRORS, STATE, State, clip, clip_error};
+use crate::{FetchRequest, MAX_CONSOLE, MAX_ERRORS, STATE, State, Units, clip, clip_error};
 
 fn throw(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
@@ -66,16 +66,15 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     let s1 = if args.len() > 2
         && !matches!(
             op.as_str(),
-            "insert" | "append" | "clone" | "qs" | "setchecked"
+            "insert" | "append" | "clone" | "qs" | "setchecked" | "keep"
         ) {
         Some(text(args, 2, ctx)?)
     } else {
         None
     };
     let s0 = match op.as_str() {
-        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart" => {
-            text(args, 1, ctx).ok()
-        }
+        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
+        | "storedkey" | "storedvalue" => text(args, 1, ctx).ok(),
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -103,6 +102,12 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         "setattr" => Some(text(args, 3, ctx)?),
         _ => None,
     };
+    // `keep` takes a key and a value as they are.
+    let pair = if op == "keep" {
+        Some((units(args, 1, ctx)?, units(args, 2, ctx)?))
+    } else {
+        None
+    };
     STATE.with(|cell| {
         let mut guard = cell.borrow_mut();
         let st = guard.as_mut().ok_or_else(|| throw("no page"))?;
@@ -117,6 +122,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                 log_text,
                 headers,
                 body,
+                pair,
             },
             ctx,
         )
@@ -131,6 +137,12 @@ struct Pre {
     log_text: Option<String>,
     headers: Vec<(String, String)>,
     body: Option<String>,
+    pair: Option<(Units, Units)>,
+}
+
+fn units(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Units> {
+    let v = args.get(i).cloned().unwrap_or(JsValue::undefined());
+    Ok(v.to_string(ctx)?.to_vec())
 }
 
 fn flat_pairs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
@@ -164,6 +176,7 @@ fn dispatch(
         log_text,
         headers,
         body,
+        pair: kept,
     } = pre;
     let one = || s0.clone().unwrap_or_default();
     let two = || s1.clone().unwrap_or_default();
@@ -171,6 +184,29 @@ fn dispatch(
         "seed" => Ok(JsValue::from(f64::from(st.cfg.seed))),
         "epoch" => Ok(JsValue::from(st.cfg.epoch_ms as f64)),
         "useragent" => Ok(string(&st.cfg.user_agent)),
+        "online" => Ok(JsValue::from(st.cfg.online)),
+        "storedkey" | "storedvalue" => {
+            let store = match one().as_str() {
+                "local" => &st.cfg.storage.local,
+                _ => &st.cfg.storage.session,
+            };
+            let pair = two().parse::<usize>().ok().and_then(|i| store.get(i));
+            Ok(match pair {
+                Some((k, _)) if op == "storedkey" => JsValue::from(JsString::from(&k[..])),
+                Some((_, v)) => JsValue::from(JsString::from(&v[..])),
+                None => JsValue::null(),
+            })
+        }
+        // A page can call this itself, so nothing is held past the cap.
+        "keep" => {
+            if let Some((k, v)) = kept {
+                st.kept_bytes = st.kept_bytes.saturating_add(crate::pair_size(&k, &v));
+                if st.kept_bytes <= crate::MAX_STORE {
+                    st.kept.push((k, v));
+                }
+            }
+            Ok(JsValue::undefined())
+        }
         "urlpart" => {
             let u = &st.url;
             let v = match one().as_str() {

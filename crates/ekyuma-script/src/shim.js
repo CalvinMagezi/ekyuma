@@ -473,7 +473,11 @@ class EventTarget {
     Object.defineProperty(g, k, { value: v, writable: true, configurable: true });
   }
   // Window is an event target: borrow the methods.
-  for (const m of ['addEventListener', 'removeEventListener', 'dispatchEvent']) g[m] = EventTarget.prototype[m];
+  // A page calls them bare (`addEventListener('online', ...)`), with no `this`: that means the window.
+  for (const m of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
+    const own = EventTarget.prototype[m];
+    g[m] = { [m](...a) { return own.apply(this ?? g, a); } }[m];
+  }
   Object.defineProperty(document, '__setState', { value: (s) => { state = s; } });
   Object.defineProperty(g, '__ekSetScript', { value: (id) => { currentScript = wrap(id); } });
 
@@ -487,7 +491,7 @@ class EventTarget {
     assign(v) { N('nav', String(v)); }, replace(v) { N('nav', String(v)); }, reload() {}, toString() { return part('href'); },
   };
   g.history = { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} };
-  g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: true, cookieEnabled: false, webdriver: false };
+  g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: N('online'), cookieEnabled: false, webdriver: false };
   g.screen = { width: 1280, height: 800, availWidth: 1280, availHeight: 800, colorDepth: 24 };
   g.innerWidth = 1280; g.innerHeight = 800; g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
   g.scrollTo = g.scroll = g.scrollBy = g.focus = g.blur = () => {};
@@ -649,19 +653,42 @@ class EventTarget {
   console.dir = console.table = console.group = console.groupEnd = console.time = console.timeEnd = () => {};
   g.console = console;
 
-  const store = () => {
-    const m = new Map();
+  // The host carries each origin's storage from one page to the next. It is handed over pair by
+  // pair, so nothing a page does to JSON or to Array changes what is carried.
+  const MapOf = Map;
+  const eachOf = Function.prototype.call.bind(Map.prototype.forEach);
+  const STORE_LIMIT = 5 * 1024 * 1024; // characters of keys and values, as browsers allow
+  const stores = {};
+  const store = (kind) => {
+    const m = new MapOf();
+    let size = 0;
+    const cost = (k) => (m.has(k) ? k.length + m.get(k).length : 0);
+    for (let i = 0; ; i++) {
+      const k = N('storedkey', kind, i);
+      if (k === null) break;
+      const v = N('storedvalue', kind, i);
+      m.set(k, v);
+      size += k.length + v.length;
+    }
+    stores[kind] = m;
     return {
       get length() { return m.size; },
       getItem: (k) => (m.has(String(k)) ? m.get(String(k)) : null),
-      setItem: (k, v) => { m.set(String(k), String(v)); },
-      removeItem: (k) => { m.delete(String(k)); },
-      clear: () => m.clear(),
+      setItem: (k, v) => {
+        const key = String(k);
+        const value = String(v);
+        const next = size - cost(key) + key.length + value.length;
+        if (next > STORE_LIMIT) throw new DOMException('The storage quota has been reached', 'QuotaExceededError');
+        m.set(key, value);
+        size = next;
+      },
+      removeItem: (k) => { const key = String(k); size -= cost(key); m.delete(key); },
+      clear: () => { m.clear(); size = 0; },
       key: (i) => [...m.keys()][i] ?? null,
     };
   };
-  g.localStorage = store();
-  g.sessionStorage = store();
+  g.localStorage = store('local');
+  g.sessionStorage = store('session');
 
   // Timers run on a virtual clock the host advances; nothing waits for real time.
   g.setTimeout = (fn, ms, ...a) => { const id = nextTimer++; timers.push({ id, at: now + Math.max(0, +ms || 0), fn, a, every: -1 }); return id; };
@@ -1083,6 +1110,13 @@ class EventTarget {
         g.dispatchEvent(new Event('load'));
       },
       setScript(id) { currentScript = id < 0 ? null : wrap(id); },
+      setOnline(v) {
+        if (g.navigator.onLine === v) return;
+        g.navigator.onLine = v;
+        g.dispatchEvent(new Event(v ? 'online' : 'offline'));
+      },
+      // `ek` itself: spreading arguments would go through the page's array iterator.
+      dumpStorage(kind) { eachOf(stores[kind], (v, k) => { ek('keep', k, v); }); },
   };
   Object.defineProperty(g, '__ek', { value: api });
 })(globalThis);

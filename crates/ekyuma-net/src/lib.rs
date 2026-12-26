@@ -10,6 +10,7 @@
 pub mod addr;
 mod budget;
 mod door;
+mod link;
 mod policy;
 mod redact;
 mod refusal;
@@ -17,6 +18,7 @@ mod resolve;
 
 pub use budget::Budget;
 pub use door::{Door, Pinned};
+pub use link::{Link, LinkDown, Network};
 pub use policy::{Origin, Policy, Scheme, Scope, Target};
 pub use redact::{display_url, redact_url};
 pub use refusal::Refusal;
