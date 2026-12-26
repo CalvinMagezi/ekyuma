@@ -13,60 +13,86 @@
   const stringify = JSON.stringify;
   const parse = JSON.parse;
 
-  const QUOTA = 8 * 1024 * 1024; // characters of stored keys and values
-  const MAX_DEPTH = 80; // below the engine's recursion limit
+  const QUOTA = 8 * 1024 * 1024; // characters of stored keys, values and names
+  const MAX_LENGTH = 1000000; // elements of one array that is copied or used as a key
   const fail = (name, message) => new DOMException(message || name, name);
 
-  // ---- the structured clone, as text ----
+  // A proxy cannot be copied, and saving one (a Vue or MobX object) is a bug a test should meet.
+  const proxies = new WeakSet();
+  const NativeProxy = g.Proxy;
+  const marked = (p) => { proxies.add(p); return p; };
+  const revocable = (target, handler) => { const r = NativeProxy.revocable(target, handler); proxies.add(r.proxy); return r; };
+  g.Proxy = new NativeProxy(NativeProxy, {
+    construct: (_, [target, handler]) => marked(new NativeProxy(target, handler)),
+    get: (target, key) => (key === 'revocable' ? revocable : Reflect.get(target, key)),
+  });
 
+  // ---- the structured clone, as text ----
+  // A flat table of the objects met, each naming the others by number, so that neither the copy nor
+  // the parser that reads it back goes any deeper for a deeply nested value.
+
+  const toBase64 = g.btoa;
+  const fromBase64 = g.atob;
   const bytesToText = (bytes) => {
-    let s = '';
-    for (let i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]);
-    return g.btoa(s);
+    const parts = [];
+    // Three bytes make four characters, so whole threes join up.
+    for (let i = 0; i < bytes.length; i += 6000) parts.push(toBase64(String.fromCharCode.apply(null, bytes.subarray(i, i + 6000))));
+    return parts.join('');
   };
   const textToBytes = (text) => {
-    const s = g.atob(text);
-    const out = new Uint8Array(s.length);
-    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    const out = new Uint8Array(Math.floor((text.replace(/=+$/, '').length * 3) / 4));
+    let at = 0;
+    for (let i = 0; i < text.length; i += 8000) {
+      const s = fromBase64(text.slice(i, i + 8000));
+      for (let j = 0; j < s.length; j++) out[at++] = s.charCodeAt(j);
+    }
     return out;
   };
   const VIEWS = { Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array, DataView };
-
   const LONE = /\p{Surrogate}/u;
 
   function encode(value) {
     const seen = new Map();
-    let count = 0;
-    const enc = (v, depth) => {
+    const nodes = [];
+    const jobs = []; // objects met and not yet written out
+    const enc = (v) => {
       if (v === null || typeof v === 'boolean') return v;
       // Half a surrogate pair does not survive the engine's JSON parser, so such a string goes as numbers.
       if (typeof v === 'string') return LONE.test(v) ? ['q', Array.from({ length: v.length }, (_, i) => v.charCodeAt(i))] : v;
       if (typeof v === 'number') return Number.isFinite(v) && !Object.is(v, -0) ? v : ['#', Object.is(v, -0) ? '-0' : String(v)];
       if (v === undefined) return ['u'];
       if (typeof v === 'bigint') return ['n', String(v)];
-      if (typeof v !== 'object') throw fail('DataCloneError', 'A ' + typeof v + ' cannot be copied');
-      if (seen.has(v)) return ['r', seen.get(v)];
-      if (depth > MAX_DEPTH) throw fail('DataCloneError', 'The value is nested too deeply');
-      if (v === g || v instanceof EventTarget || (Node && v instanceof Node) || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet) {
-        throw fail('DataCloneError', 'This object cannot be copied');
+      if (typeof v !== 'object' || proxies.has(v)) throw fail('DataCloneError', 'This value cannot be copied');
+      let id = seen.get(v);
+      if (id === undefined) {
+        if (v === g || v instanceof EventTarget || (Node && v instanceof Node) || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet) {
+          throw fail('DataCloneError', 'This object cannot be copied');
+        }
+        id = nodes.length;
+        nodes.push(null);
+        seen.set(v, id);
+        jobs.push(v);
       }
-      seen.set(v, count++);
-      const d = depth + 1;
+      return ['r', id];
+    };
+    const node = (v) => {
       if (Array.isArray(v)) {
-        const out = [];
-        for (let i = 0; i < v.length; i++) out.push(i in v ? enc(v[i], d) : ['h']);
-        return ['a', out];
+        if (v.length > MAX_LENGTH) throw fail('DataCloneError', 'The array is too long to copy');
+        const keys = Object.keys(v);
+        // Without holes or extra properties the keys are the places.
+        if (keys.length === v.length && (!v.length || keys[v.length - 1] === String(v.length - 1))) return ['a', keys.map((k) => enc(v[k]))];
+        return ['A', v.length, keys.map((k) => [k, enc(v[k])])];
       }
       if (v instanceof Date) return ['d', Number.isNaN(v.getTime()) ? null : v.getTime()];
       if (v instanceof RegExp) return ['x', v.source, v.flags];
       if (v instanceof Map) {
         const out = [];
-        for (const [k, x] of v) out.push([enc(k, d), enc(x, d)]);
+        for (const [k, x] of v) out.push([enc(k), enc(x)]);
         return ['m', out];
       }
       if (v instanceof Set) {
         const out = [];
-        for (const x of v) out.push(enc(x, d));
+        for (const x of v) out.push(enc(x));
         return ['s', out];
       }
       if (v instanceof ArrayBuffer) return ['b', bytesToText(new Uint8Array(v))];
@@ -77,15 +103,18 @@
       if (File && v instanceof File) return ['F', v.name, v.type, v.lastModified, v.__t];
       if (Blob && v instanceof Blob) return ['B', v.type, v.__t];
       if (v instanceof Error) return ['e', v.name, v.message];
-      if (v instanceof Number || v instanceof String || v instanceof Boolean) return ['w', enc(v.valueOf(), d)];
-      return ['o', Object.keys(v).map((k) => [k, enc(v[k], d)])];
+      if (v instanceof Number || v instanceof String || v instanceof Boolean) return ['w', enc(v.valueOf())];
+      return ['o', Object.keys(v).map((k) => [k, enc(v[k])])];
     };
-    return enc(value, 0);
+    const root = enc(value);
+    // The list grows as it is walked.
+    for (let i = 0; i < jobs.length; i++) nodes[i] = node(jobs[i]);
+    return [root, nodes];
   }
 
-  function decode(data) {
-    const refs = [];
-    const keep = (x) => { refs.push(x); return x; };
+  const put = (o, k, x) => Object.defineProperty(o, k, { value: x, enumerable: true, writable: true, configurable: true });
+  function decode([root, nodes]) {
+    const made = new Array(nodes.length);
     const dec = (d) => {
       if (d === null || typeof d !== 'object') return d;
       switch (d[0]) {
@@ -93,44 +122,40 @@
         case '#': return Number(d[1]);
         case 'q': return d[1].map((c) => String.fromCharCode(c)).join('');
         case 'n': return BigInt(d[1]);
-        case 'r': return refs[d[1]];
-        case 'a': {
-          const a = keep(new Array(d[1].length));
-          d[1].forEach((e, i) => { if (!(Array.isArray(e) && e[0] === 'h')) a[i] = dec(e); });
-          return a;
-        }
-        case 'o': {
-          const o = keep({});
-          // Defined, not assigned: a stored "__proto__" is a property, never the prototype.
-          for (const [k, x] of d[1]) Object.defineProperty(o, k, { value: dec(x), enumerable: true, writable: true, configurable: true });
-          return o;
-        }
-        case 'd': return keep(new Date(d[1] === null ? NaN : d[1]));
-        case 'x': return keep(new RegExp(d[1], d[2]));
-        case 'm': {
-          const m = keep(new Map());
-          for (const [k, x] of d[1]) { const key = dec(k); m.set(key, dec(x)); }
-          return m;
-        }
-        case 's': {
-          const s = keep(new Set());
-          for (const x of d[1]) s.add(dec(x));
-          return s;
-        }
-        case 'b': return keep(textToBytes(d[1]).buffer);
-        case 't': {
-          const buffer = textToBytes(d[2]).buffer;
-          const View = VIEWS[d[1]] || Uint8Array;
-          return keep(new View(buffer));
-        }
-        case 'F': return keep(new File([d[4]], d[1], { type: d[2], lastModified: d[3] }));
-        case 'B': return keep(new Blob([d[2]], { type: d[1] }));
-        case 'e': { const e = keep(new Error(d[2])); e.name = d[1]; return e; }
-        case 'w': return keep(Object(dec(d[1])));
-        default: return undefined;
+        default: return made[d[1]];
       }
     };
-    return dec(data);
+    // First every object, empty, then what each holds.
+    for (let i = 0; i < nodes.length; i++) {
+      const d = nodes[i];
+      switch (d[0]) {
+        case 'a': made[i] = new Array(d[1].length); break;
+        case 'A': made[i] = new Array(d[1]); break;
+        case 'o': made[i] = {}; break;
+        case 'd': made[i] = new Date(d[1] === null ? NaN : d[1]); break;
+        case 'x': made[i] = new RegExp(d[1], d[2]); break;
+        case 'm': made[i] = new Map(); break;
+        case 's': made[i] = new Set(); break;
+        case 'b': made[i] = textToBytes(d[1]).buffer; break;
+        case 't': { const View = VIEWS[d[1]] || Uint8Array; made[i] = new View(textToBytes(d[2]).buffer); break; }
+        case 'F': made[i] = new File([d[4]], d[1], { type: d[2], lastModified: d[3] }); break;
+        case 'B': made[i] = new Blob([d[2]], { type: d[1] }); break;
+        case 'e': made[i] = new Error(d[2]); made[i].name = d[1]; break;
+        case 'w': made[i] = Object(dec(d[1])); break;
+        default: made[i] = undefined;
+      }
+    }
+    for (let i = 0; i < nodes.length; i++) {
+      const d = nodes[i];
+      const o = made[i];
+      if (d[0] === 'a') for (let j = 0; j < d[1].length; j++) o[j] = dec(d[1][j]);
+      // Defined, not assigned: a stored "__proto__" is a property, never the prototype.
+      else if (d[0] === 'A') for (const [k, x] of d[2]) put(o, k, dec(x));
+      else if (d[0] === 'o') for (const [k, x] of d[1]) put(o, k, dec(x));
+      else if (d[0] === 'm') for (const [k, x] of d[1]) o.set(dec(k), dec(x));
+      else if (d[0] === 's') for (const x of d[1]) o.add(dec(x));
+    }
+    return dec(root);
   }
 
   const toText = (value) => stringify(encode(value));
@@ -139,7 +164,8 @@
   // ---- keys ----
   // A key is held as a number, a string, a Date, a Uint8Array (binary) or an array of keys.
 
-  function asKey(v, stack) {
+  // `seen` bounds the work: arrays that share arrays can name far more elements than they hold.
+  function asKey(v, stack, seen) {
     if (typeof v === 'number') return Number.isNaN(v) ? undefined : v === 0 ? 0 : v;
     if (typeof v === 'string') return v;
     if (v instanceof Date) return Number.isNaN(v.getTime()) ? undefined : new Date(v.getTime());
@@ -147,11 +173,13 @@
     if (ArrayBuffer.isView(v)) return new Uint8Array(v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength));
     if (Array.isArray(v)) {
       const open = stack || new Set();
-      if (open.has(v) || open.size > 16) return undefined;
+      const count = seen || { n: 0 };
+      count.n += v.length;
+      if (open.has(v) || open.size > 16 || count.n > 10000) return undefined;
       open.add(v);
       const out = [];
       for (let i = 0; i < v.length; i++) {
-        const k = i in v ? asKey(v[i], open) : undefined;
+        const k = i in v ? asKey(v[i], open, count) : undefined;
         if (k === undefined) return undefined;
         out.push(k);
       }
@@ -238,7 +266,73 @@
     }
     return a;
   }
-  const inRange = (list, r) => list.slice(place(list, (e) => below(e.k, r)), place(list, (e) => !above(e.k, r)));
+  // A sorted list kept in short runs, so that putting one item in the middle moves only its
+  // neighbours. `before` says which items come ahead of the place looked for.
+  class Sorted {
+    constructor() { this.runs = []; this.size = 0; }
+    seek(before) {
+      const runs = this.runs;
+      const r = place(runs, (run) => before(run[run.length - 1]));
+      return r === runs.length ? [r, 0] : [r, place(runs[r], before)];
+    }
+    // The first item not `before`.
+    first(before) {
+      const [r, i] = this.seek(before);
+      return r < this.runs.length ? this.runs[r][i] : undefined;
+    }
+    // The last item `before`.
+    last(before) {
+      const [r, i] = this.seek(before);
+      if (i > 0) return this.runs[r][i - 1];
+      return r > 0 ? this.runs[r - 1][this.runs[r - 1].length - 1] : undefined;
+    }
+    insert(before, item) {
+      const runs = this.runs;
+      let [r, i] = this.seek(before);
+      this.size++;
+      if (r === runs.length) {
+        if (!r) { runs.push([item]); return; }
+        r -= 1;
+        i = runs[r].length;
+      }
+      runs[r].splice(i, 0, item);
+      if (runs[r].length > 256) runs.splice(r + 1, 0, runs[r].splice(128));
+    }
+    // Take out the first item not `before`, if `is` says it is the one meant.
+    remove(before, is) {
+      const [r, i] = this.seek(before);
+      const run = this.runs[r];
+      if (!run || !is(run[i])) return;
+      run.splice(i, 1);
+      this.size--;
+      if (!run.length) this.runs.splice(r, 1);
+    }
+    // Up to `limit` items from the first not `before`, while `within` holds.
+    slice(before, within, limit) {
+      const out = [];
+      let [r, i] = this.seek(before);
+      for (; r < this.runs.length; r++, i = 0) {
+        const run = this.runs[r];
+        for (; i < run.length; i++) {
+          if (out.length >= limit || !within(run[i])) return out;
+          out.push(run[i]);
+        }
+      }
+      return out;
+    }
+    all() {
+      const out = [];
+      for (const run of this.runs) for (const item of run) out.push(item);
+      return out;
+    }
+    // Start again from items already in order.
+    fill(items) {
+      this.runs = [];
+      for (let i = 0; i < items.length; i += 128) this.runs.push(items.slice(i, i + 128));
+      this.size = items.length;
+    }
+  }
+  const inRange = (list, r, limit) => list.slice((e) => below(e.k, r), (e) => !above(e.k, r), limit || Infinity);
 
   // ---- key paths ----
 
@@ -290,87 +384,126 @@
   const dbs = new Map();
   let loaded = false;
   let used = 0;
-  const cost = (r) => (r ? r.ks.length + r.s.length + 64 : 0);
+  // What a record counts for. Its key is written out twice when the page is left.
+  const cost = (r) => (r ? 2 * r.ks.length + r.s.length + 96 : 0);
+  // What a name in the schema counts for, with its key path.
+  const named = (name, path) => 2 * (name.length + stringify(path === undefined ? null : path).length) + 96;
+  function charge(n) {
+    if (used + n > QUOTA) throw fail('QuotaExceededError', 'The storage quota has been reached');
+    used += n;
+  }
 
   function indexKeys(idx, value) {
     const v = extract(value, idx.keyPath);
     if (v === undefined) return [];
     if (idx.multiEntry && Array.isArray(v)) {
-      const out = [];
-      for (const x of v) {
-        const k = asKey(x);
-        if (k !== undefined && !out.some((o) => cmp(o, k) === 0)) out.push(k);
-      }
-      return out;
+      const all = v.map((x) => asKey(x)).filter((k) => k !== undefined).sort(cmp);
+      return all.filter((k, i) => i === 0 || cmp(all[i - 1], k) !== 0);
     }
     const k = asKey(v);
     return k === undefined ? [] : [k];
   }
-  const entryPlace = (idx, k, p) => place(idx.entries, (e) => (cmp(e.k, k) || cmp(e.p, p)) < 0);
+  const byEntry = (a, b) => cmp(a.k, b.k) || cmp(a.p, b.p);
+  const entryBefore = (k, p) => (e) => (cmp(e.k, k) || cmp(e.p, p)) < 0;
+  const MANY = 64; // past this many entries at once, sorting again is cheaper than inserting
   function addEntries(idx, rec) {
-    for (const k of rec.ix.get(idx) || []) idx.entries.splice(entryPlace(idx, k, rec.k), 0, { k, p: rec.k });
+    const keys = rec.ix.get(idx) || [];
+    if (keys.length > MANY) {
+      idx.entries.fill(idx.entries.all().concat(keys.map((k) => ({ k, p: rec.k }))).sort(byEntry));
+      return;
+    }
+    for (const k of keys) idx.entries.insert(entryBefore(k, rec.k), { k, p: rec.k });
   }
   function dropEntries(idx, rec) {
-    for (const k of rec.ix.get(idx) || []) {
-      const i = entryPlace(idx, k, rec.k);
-      if (idx.entries[i] && cmp(idx.entries[i].p, rec.k) === 0) idx.entries.splice(i, 1);
+    const keys = rec.ix.get(idx) || [];
+    if (keys.length > MANY) {
+      idx.entries.fill(idx.entries.all().filter((e) => cmp(e.p, rec.k) !== 0));
+      return;
     }
+    for (const k of keys) idx.entries.remove(entryBefore(k, rec.k), (e) => cmp(e.k, k) === 0 && cmp(e.p, rec.k) === 0);
   }
-  const recordPlace = (store, key) => place(store.records, (r) => cmp(r.k, key) < 0);
+  // Every entry of an index, from the records, sorted once.
+  function build(store, idx) {
+    const items = [];
+    for (const r of store.records.all()) {
+      const keys = indexKeys(idx, fromText(r.s));
+      r.ix.set(idx, keys);
+      for (const k of keys) items.push({ k, p: r.k });
+    }
+    idx.entries.fill(items.sort(byEntry));
+    idx.ready = true;
+  }
+  const recordBefore = (key) => (r) => cmp(r.k, key) < 0;
   function find(store, key) {
-    const r = store.records[recordPlace(store, key)];
+    const r = store.records.first(recordBefore(key));
     return r && cmp(r.k, key) === 0 ? r : undefined;
   }
   // The one way a record changes: put `rec` (or nothing) where `key` is, and give back what was there.
   function write(store, key, rec) {
-    const i = recordPlace(store, key);
-    const old = store.records[i] && cmp(store.records[i].k, key) === 0 ? store.records[i] : undefined;
-    if (old) for (const idx of store.indexes.values()) dropEntries(idx, old);
-    if (rec) {
-      store.records.splice(i, old ? 1 : 0, rec);
-      for (const idx of store.indexes.values()) addEntries(idx, rec);
-    } else if (old) {
-      store.records.splice(i, 1);
+    const old = find(store, key);
+    if (old) {
+      for (const idx of store.indexes.values()) if (idx.ready) dropEntries(idx, old);
+      store.records.remove(recordBefore(key), () => true);
     }
-    used += cost(rec) - cost(old);
+    if (rec) {
+      store.records.insert(recordBefore(key), rec);
+      for (const idx of store.indexes.values()) if (idx.ready) addEntries(idx, rec);
+    }
+    // A request queued before its store was deleted still runs, on what nobody will see.
+    if (!store.deleted) used += cost(rec) - cost(old);
     return old;
   }
-  const newStore = (name, keyPath, autoIncrement) => ({ name, keyPath, autoIncrement, gen: 1, records: [], indexes: new Map(), deleted: false });
-  const newIndex = (name, keyPath, unique, multiEntry) => ({ name, keyPath, unique, multiEntry, entries: [], deleted: false });
+  const newStore = (name, keyPath, autoIncrement) => ({ name, keyPath, autoIncrement, gen: 1, records: new Sorted(), indexes: new Map(), deleted: false });
+  const newIndex = (name, keyPath, unique, multiEntry) => ({ name, keyPath, unique, multiEntry, entries: new Sorted(), ready: false, deleted: false });
   const newDb = (name) => ({ name, version: 0, stores: new Map(), connections: new Set() });
-  const sizeOf = (store) => store.records.reduce((n, r) => n + cost(r), 0);
+  const sizeOf = (store) => {
+    let n = named(store.name, store.keyPath);
+    for (const idx of store.indexes.values()) n += named(idx.name, idx.keyPath);
+    for (const r of store.records.all()) n += cost(r);
+    return n;
+  };
 
   // What was carried from the last page is read the first time this page asks for a database.
   function load() {
     if (loaded) return;
     loaded = true;
+    const stores = new Map(); // by the number the records name them with
+    const records = new Map();
     for (let i = 0; ; i++) {
       const pair = bridge.read(i);
       if (!pair) break;
       try {
-        const key = parse(pair[0]);
+        const key = fromText(pair[0]);
         if (key[0] === 'db') {
-          const meta = parse(pair[1]);
+          const meta = fromText(pair[1]);
           const db = newDb(key[1]);
           db.version = meta.v;
-          for (const [name, keyPath, auto, gen, indexes] of meta.s) {
+          used += named(db.name);
+          for (const [n, name, keyPath, auto, gen, indexes] of meta.s) {
             const store = newStore(name, keyPath, auto);
             store.gen = gen;
-            for (const [n, path, unique, multi] of indexes) store.indexes.set(n, newIndex(n, path, unique, multi));
+            used += named(name, keyPath);
+            for (const [iname, path, unique, multi] of indexes) {
+              store.indexes.set(iname, newIndex(iname, path, unique, multi));
+              used += named(iname, path);
+            }
             db.stores.set(name, store);
+            stores.set(n, store);
+            records.set(store, []);
           }
           dbs.set(db.name, db);
         } else {
-          const store = dbs.get(key[1]).stores.get(key[2]);
-          const k = needKey(fromText(key[3]));
-          const value = fromText(pair[1]);
-          const ix = new Map();
-          for (const idx of store.indexes.values()) ix.set(idx, indexKeys(idx, value));
-          write(store, k, { k, ks: key[3], s: pair[1], ix });
+          const rec = { k: needKey(fromText(key[2])), ks: key[2], s: pair[1], ix: new Map() };
+          records.get(stores.get(key[1])).push(rec);
+          used += cost(rec);
         }
       } catch (e) {
         bridge.error('IndexedDB: a stored record could not be read: ' + String(e && e.message || e));
       }
+    }
+    for (const [store, list] of records) {
+      store.records.fill(list.sort((a, b) => cmp(a.k, b.k)));
+      for (const idx of store.indexes.values()) build(store, idx);
     }
   }
 
@@ -385,15 +518,15 @@
     // The page is being left: what a transaction had not committed is not carried.
     for (let i = queue.length - 1; i >= 0; i--) queue[i].rollBack();
     queue.length = 0;
+    let n = 0;
     for (const db of dbs.values()) {
       if (!db.version) continue;
-      const stores = [];
-      for (const s of db.stores.values()) {
-        stores.push([s.name, s.keyPath, s.autoIncrement, s.gen, [...s.indexes.values()].map((x) => [x.name, x.keyPath, x.unique, x.multiEntry])]);
-      }
-      bridge.keep(stringify(['db', db.name]), stringify({ v: db.version, s: stores }));
-      for (const s of db.stores.values()) {
-        for (const r of s.records) bridge.keep(stringify(['r', db.name, s.name, r.ks]), r.s);
+      const stores = [...db.stores.values()].map((s) => [n++, s]);
+      const meta = stores.map(([id, s]) => [id, s.name, s.keyPath, s.autoIncrement, s.gen, [...s.indexes.values()].map((x) => [x.name, x.keyPath, x.unique, x.multiEntry])]);
+      bridge.keep(toText(['db', db.name]), toText({ v: db.version, s: meta }));
+      for (const [id, s] of stores) {
+        // A record names its store by number: a long name is not repeated for each.
+        for (const r of s.records.all()) bridge.keep(toText(['r', id, r.ks]), r.s);
       }
     }
   }
@@ -411,6 +544,25 @@
       const i = this.#listeners.findIndex((l) => l.type === type && l.fn === fn);
       if (i >= 0) this.#listeners.splice(i, 1);
     }
+    // An `on…` handler runs in the place it was first set, among the listeners.
+    #handlers = {};
+    static handler(type) {
+      Object.defineProperty(this.prototype, 'on' + type, {
+        configurable: true,
+        enumerable: true,
+        get() { return this.#handlers[type] || null; },
+        set(fn) {
+          const i = this.#listeners.findIndex((l) => l.type === type && l.handler);
+          if (typeof fn !== 'function') {
+            if (i >= 0) this.#listeners.splice(i, 1);
+            delete this.#handlers[type];
+            return;
+          }
+          this.#handlers[type] = fn;
+          if (i < 0) this.#listeners.push({ type, handler: true });
+        },
+      });
+    }
     dispatchEvent(ev) { emit(this, ev); return !ev.defaultPrevented; }
     // Run this target's handlers; true if one of them threw.
     __run(ev) {
@@ -421,14 +573,15 @@
       for (const l of this.#listeners.slice()) {
         if (l.type !== ev.type) continue;
         if (l.once) this.removeEventListener(l.type, l.fn);
-        if (typeof l.fn === 'function') call(l.fn, this); else call(l.fn.handleEvent, l.fn);
+        if (l.handler) { const fn = this.#handlers[l.type]; if (fn) call(fn, this); }
+        else if (typeof l.fn === 'function') call(l.fn, this);
+        else call(l.fn.handleEvent, l.fn);
         if (ev.__stopNow) return threw;
       }
-      const handler = this['on' + ev.type];
-      if (typeof handler === 'function') call(handler, this);
       return threw;
     }
   }
+  for (const type of ['success', 'error', 'complete', 'abort', 'upgradeneeded', 'blocked', 'versionchange', 'close']) IDBTarget.handler(type);
   function emit(target, ev, above_) {
     ev.target = target;
     let threw = false;
@@ -490,16 +643,12 @@
       this.readyState = 'pending';
       this.__result = undefined;
       this.__error = null;
-      this.onsuccess = null;
-      this.onerror = null;
     }
     get result() { if (this.readyState === 'pending') throw fail('InvalidStateError', 'The request has not finished'); return this.__result; }
     get error() { if (this.readyState === 'pending') throw fail('InvalidStateError', 'The request has not finished'); return this.__error; }
     __settle(result, error) { this.readyState = 'done'; this.__result = result; this.__error = error || null; }
   }
-  class IDBOpenDBRequest extends IDBRequest {
-    constructor() { super(); this.onupgradeneeded = null; this.onblocked = null; }
-  }
+  class IDBOpenDBRequest extends IDBRequest {}
 
   const names = (list) => {
     const a = [...list].sort();
@@ -525,9 +674,6 @@
       this.asked = 0; // how many of them have run
       this.undo = [];
       this.handles = new Map();
-      this.oncomplete = null;
-      this.onerror = null;
-      this.onabort = null;
       activate(this);
     }
     next() {
@@ -555,7 +701,8 @@
       wake();
       return req;
     }
-    perform({ req, op }) {
+    perform({ req, op, run }) {
+      if (run) { run(); return; } // the transaction's own work, in its turn
       let result;
       let error = null;
       try { result = op(); } catch (e) { error = e instanceof DOMException ? e : fail('UnknownError', String(e && e.message || e)); }
@@ -600,6 +747,7 @@
       // The events come as a later task, so a page that calls `abort()` can still set handlers.
       later.push(() => {
         for (const { req } of pending) {
+          if (!req) continue;
           req.__settle(undefined, fail('AbortError', 'The transaction was aborted'));
           emit(req, new Event('error', { bubbles: true, cancelable: true }), [this, this.db]);
         }
@@ -660,14 +808,14 @@
         for (const idx of store.indexes.values()) {
           const keys = indexKeys(idx, copy);
           ix.set(idx, keys);
-          if (!idx.unique) continue;
+          if (!idx.unique || !idx.ready) continue;
           for (const ik of keys) {
-            const e = idx.entries[place(idx.entries, (x) => cmp(x.k, ik) < 0)];
+            const e = idx.entries.first((x) => cmp(x.k, ik) < 0);
             if (e && cmp(e.k, ik) === 0 && cmp(e.p, key_) !== 0) throw fail('ConstraintError', 'A unique index already holds this value');
           }
         }
         const rec = { k: key_, ks: toText(outKey(key_)), s: toText(copy), ix };
-        if (used - cost(old) + cost(rec) > QUOTA) throw fail('QuotaExceededError', 'The storage quota has been reached');
+        if (!store.deleted && used - cost(old) + cost(rec) > QUOTA) throw fail('QuotaExceededError', 'The storage quota has been reached');
         store.gen = next;
         write(store, key_, rec);
         tx.undo.push(() => { write(store, key_, old); store.gen = gen; });
@@ -689,13 +837,13 @@
     }
     delete(query) { this.__check(true); return this.__remove(toRange(query)); }
     clear() { this.__check(true); return this.__remove(ALL); }
-    __read(range, pick) {
-      return this.transaction.add(this, () => pick(inRange(this.__store.records, range)));
+    __read(range, pick, limit) {
+      return this.transaction.add(this, () => pick(inRange(this.__store.records, range, limit)));
     }
-    get(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? fromText(r[0].s) : undefined)); }
-    getKey(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? outKey(r[0].k) : undefined)); }
-    getAll(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.slice(0, count || r.length).map((x) => fromText(x.s))); }
-    getAllKeys(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.slice(0, count || r.length).map((x) => outKey(x.k))); }
+    get(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? fromText(r[0].s) : undefined), 1); }
+    getKey(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? outKey(r[0].k) : undefined), 1); }
+    getAll(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.map((x) => fromText(x.s)), count); }
+    getAllKeys(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.map((x) => outKey(x.k)), count); }
     count(query) { this.__check(); return this.__read(toRange(query, true), (r) => r.length); }
     openCursor(query, direction) { return openCursor(this, this, null, query, direction, true); }
     openKeyCursor(query, direction) { return openCursor(this, this, null, query, direction, false); }
@@ -722,14 +870,19 @@
       const multi = !!(options && options.multiEntry);
       if (multi && Array.isArray(path)) throw fail('InvalidAccessError', 'A multiEntry index takes one key path');
       const idx = newIndex(n, path, !!(options && options.unique), multi);
+      const size = named(n, path);
+      charge(size);
       store.indexes.set(n, idx);
-      for (const r of store.records) {
-        r.ix.set(idx, indexKeys(idx, fromText(r.s)));
-        addEntries(idx, r);
-      }
-      tx.undo.push(() => { store.indexes.delete(n); idx.deleted = true; });
-      const twice = idx.unique && idx.entries.some((e, i) => i > 0 && cmp(e.k, idx.entries[i - 1].k) === 0);
-      if (twice) later.push(() => { if (!tx.done) tx.abortWith(fail('ConstraintError', 'A unique index would hold a value twice')); });
+      tx.undo.push(() => { store.indexes.delete(n); idx.deleted = true; used -= size; });
+      // Filled after the requests already made, so a `clear` or `delete` asked before counts.
+      tx.requests.push({
+        run: () => {
+          if (idx.deleted) return;
+          build(store, idx);
+          const all = idx.entries.all();
+          if (idx.unique && all.some((e, i) => i > 0 && cmp(e.k, all[i - 1].k) === 0)) tx.abortWith(fail('ConstraintError', 'A unique index would hold a value twice'));
+        },
+      });
       wake();
       return this.index(n);
     }
@@ -739,14 +892,16 @@
       const n = String(name);
       const idx = store.indexes.get(n);
       if (!idx) throw fail('NotFoundError', 'No such index');
+      const size = named(n, idx.keyPath);
+      used -= size;
       store.indexes.delete(n);
       idx.deleted = true;
       tx.undo.push(() => {
         // Its entries are rebuilt: the records may have changed since.
         idx.deleted = false;
-        idx.entries = [];
-        for (const r of store.records) { r.ix.set(idx, indexKeys(idx, fromText(r.s))); addEntries(idx, r); }
+        build(store, idx);
         store.indexes.set(n, idx);
+        used += size;
       });
     }
   }
@@ -764,14 +919,19 @@
       if (this.__idx.deleted || this.objectStore.__store.deleted) throw fail('InvalidStateError', 'The index was deleted');
       this.objectStore.transaction.check();
     }
-    __read(range, pick) {
-      return this.objectStore.transaction.add(this, () => pick(inRange(this.__idx.entries, range)));
+    __read(range, pick, limit) {
+      return this.objectStore.transaction.add(this, () => pick(inRange(this.__idx.entries, range, limit)));
     }
     __value(e) { return fromText(find(this.objectStore.__store, e.p).s); }
-    get(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? this.__value(r[0]) : undefined)); }
-    getKey(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? outKey(r[0].p) : undefined)); }
-    getAll(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.slice(0, count || r.length).map((e) => this.__value(e))); }
-    getAllKeys(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.slice(0, count || r.length).map((e) => outKey(e.p))); }
+    get(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? this.__value(r[0]) : undefined), 1); }
+    getKey(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? outKey(r[0].p) : undefined), 1); }
+    // Not `this` inside an arrow inside an arrow: the engine loses it there.
+    getAll(query, count) {
+      this.__check();
+      const value = (e) => this.__value(e);
+      return this.__read(toRange(query, true), (r) => r.map(value), count);
+    }
+    getAllKeys(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.map((e) => outKey(e.p)), count); }
     count(query) { this.__check(); return this.__read(toRange(query, true), (r) => r.length); }
     openCursor(query, direction) { return openCursor(this, this.objectStore, this.__idx, query, direction, true); }
     openKeyCursor(query, direction) { return openCursor(this, this.objectStore, this.__idx, query, direction, false); }
@@ -813,13 +973,13 @@
       const toTarget = (e) => cmp(e.k, key) || (pk === undefined ? 0 : cmp(pOf(e), pk));
       let e;
       if (forward) {
-        e = list[place(list, (x) => below(x.k, r) || (at !== null && toAt(x) <= 0) || (key !== undefined && toTarget(x) < 0))];
+        e = list.first((x) => below(x.k, r) || (at !== null && toAt(x) <= 0) || (key !== undefined && toTarget(x) < 0));
         if (!e || above(e.k, r)) return null;
       } else {
-        e = list[place(list, (x) => !(above(x.k, r) || (at !== null && toAt(x) >= 0) || (key !== undefined && toTarget(x) > 0))) - 1];
+        e = list.last((x) => !(above(x.k, r) || (at !== null && toAt(x) >= 0) || (key !== undefined && toTarget(x) > 0)));
         if (!e || below(e.k, r)) return null;
         // Going backwards without repeats gives the first record of each key.
-        if (unique) e = list[place(list, (x) => cmp(x.k, e.k) < 0)];
+        if (unique) { const k = e.k; e = list.first((x) => cmp(x.k, k) < 0); }
       }
       return { k: e.k, p: pOf(e) };
     }
@@ -908,10 +1068,6 @@
       this.__closed = false;
       this.__upgrade = null;
       this.version = data.version;
-      this.onversionchange = null;
-      this.onclose = null;
-      this.onerror = null;
-      this.onabort = null;
     }
     get name() { return this.__data.name; }
     get objectStoreNames() { return names(this.__data.stores.keys()); }
@@ -929,6 +1085,7 @@
       const keyPath = options && options.keyPath !== undefined && options.keyPath !== null ? checkPath(options.keyPath) : null;
       const auto = !!(options && options.autoIncrement);
       if (auto && (keyPath === '' || Array.isArray(keyPath))) throw fail('InvalidAccessError', 'A generated key needs a plain key path');
+      charge(named(n, keyPath));
       const store = newStore(n, keyPath, auto);
       data.stores.set(n, store);
       tx.undo.push(() => { used -= sizeOf(store); data.stores.delete(n); store.deleted = true; });
@@ -1016,7 +1173,12 @@
     }
     const wait = waitFor(o, data, target);
     if (wait !== 'free') return wait === 'asked';
-    if (!data) dbs.set(o.name, (data = newDb(o.name)));
+    // Transactions made before the upgrade finish first, closed connections' included.
+    if (queue.some((t) => t.data === data)) return false;
+    if (!data) {
+      try { charge(named(o.name)); } catch (e) { done(o); refuse(req, e); return true; }
+      dbs.set(o.name, (data = newDb(o.name)));
+    }
     const before = data.version;
     data.version = target;
     const db = new IDBDatabase(data);
@@ -1027,7 +1189,7 @@
       data.version = before;
       db.version = before;
       db.close();
-      if (!before) dbs.delete(o.name);
+      if (!before) { dbs.delete(o.name); used -= named(o.name); }
     });
     queue.push(tx);
     req.__settle(db);
@@ -1042,9 +1204,11 @@
     const data = dbs.get(o.name);
     const wait = data ? waitFor(o, data, null) : 'free';
     if (wait !== 'free') return wait === 'asked';
+    if (queue.some((t) => t.data === data)) return false;
     done(o);
     if (data) {
       for (const s of data.stores.values()) used -= sizeOf(s);
+      used -= named(o.name);
       dbs.delete(o.name);
     }
     o.req.__settle(undefined);

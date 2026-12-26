@@ -300,3 +300,120 @@ fn a_page_that_never_stops_asking_is_stopped() {
     rt.settle(5_000, &mut no_net());
     assert!(!rt.timers_pending());
 }
+
+#[test]
+fn large_and_deep_values_are_copied_in_reasonable_time() {
+    let lines = said(
+        "const db = await open('a', 1, (db) => db.createObjectStore('s').createIndex('t', '', { multiEntry: true }));
+         const write = (v, k) => { const tx = db.transaction('s', 'readwrite'); tx.objectStore('s').put(v, k); return done(tx); };
+         const read = (k) => ask(db.transaction('s').objectStore('s').get(k));
+         await write(new Uint8Array(300000).fill(7), 'bytes');
+         log((await read('bytes'))[299999]);
+         await write(Array.from({ length: 5000 }, (_, i) => i % 4000), 'many');
+         log(await ask(db.transaction('s').objectStore('s').index('t').count()));
+         let o = { v: 1 };
+         for (let i = 0; i < 500; i++) o = { n: o };
+         await write(o, 'deep');
+         let back = await read('deep');
+         let depth = 0;
+         while (back.n) { back = back.n; depth++; }
+         log(depth, back.v);
+         const holes = [];
+         holes[3] = 'x';
+         holes.tag = 'y';
+         await write(holes, 'holes');
+         const h = await read('holes');
+         log(h.length, 0 in h, h[3], h.tag);
+         try { structuredClone(new Proxy({ a: 1 }, {})); } catch (e) { log(e.name); }
+         try { await write({ state: Proxy.revocable({}, {}).proxy }, 'p'); } catch (e) { log(e.name); }
+         try { structuredClone(new Array(4294967295)); } catch (e) { log(e.name); }
+         let a = [1];
+         for (let i = 0; i < 12; i++) a = [a, a, a, a, a, a];
+         try { indexedDB.cmp(a, a); } catch (e) { log(e.name); }",
+    );
+    assert_eq!(
+        lines,
+        [
+            "7",
+            "4001", // and the bytes, themselves a key
+            "500 1",
+            "4 false x y",
+            "DataCloneError",
+            "DataCloneError",
+            "DataCloneError",
+            "DataError",
+            "end",
+        ]
+    );
+}
+
+#[test]
+fn an_upgrade_waits_its_turn_and_counts_what_came_before() {
+    let lines = said(
+        "const old = await open('a', 1, (db) => db.createObjectStore('s', { autoIncrement: true }));
+         const tx = old.transaction('s', 'readwrite');
+         tx.objectStore('s').put({ k: 1 });
+         tx.objectStore('s').put({ k: 1 });
+         tx.oncomplete = () => log('old write complete');
+         old.close();
+         const r = indexedDB.open('a', 2);
+         r.onupgradeneeded = () => {
+             log('upgradeneeded');
+             const s = r.transaction.objectStore('s');
+             s.clear();
+             s.createIndex('u', 'k', { unique: true });
+             s.add({ k: 1 });
+         };
+         r.addEventListener('success', () => log('listener added first runs first'));
+         r.onsuccess = () => log('handler');
+         await new Promise((yes) => r.addEventListener('success', yes));
+         log(await ask(r.result.transaction('s').objectStore('s').index('u').count()));
+         const same = indexedDB.open('a');
+         same.onsuccess = () => log('on');
+         same.addEventListener('success', () => log('then the listener'));
+         await new Promise((yes) => same.addEventListener('success', yes));",
+    );
+    assert_eq!(
+        lines,
+        [
+            "old write complete",
+            "upgradeneeded",
+            "listener added first runs first",
+            "handler",
+            "1",
+            "on",
+            "then the listener",
+            "end",
+        ]
+    );
+}
+
+#[test]
+fn a_long_name_does_not_lose_the_database_on_the_next_page() {
+    let (mut rt, lines) = page(
+        Storage::default(),
+        "const name = 'n'.repeat(1000000);
+         const keep = await open('keep', 1, (db) => db.createObjectStore('s'));
+         const tx = keep.transaction('s', 'readwrite');
+         tx.objectStore('s').put('precious', 'k');
+         await done(tx);
+         const big = await open('big', 1, (db) => db.createObjectStore(name));
+         const w = big.transaction(name, 'readwrite');
+         for (let i = 0; i < 40; i++) w.objectStore(name).put(i, i);
+         await done(w);
+         try { await open('full', 1, (db) => { for (let i = 0; i < 9; i++) db.createObjectStore(i + name); }); } catch (e) { log(e.name); }
+         log('stored');",
+    );
+    assert!(lines.contains(&"stored".to_owned()), "{lines:?}");
+    let carried = rt.storage();
+    drop(rt);
+    let (_, lines) = page(
+        carried,
+        "const keep = await open('keep');
+         log(await ask(keep.transaction('s').objectStore('s').get('k')));
+         const big = await open('big');
+         const name = big.objectStoreNames[0];
+         log(name.length, await ask(big.transaction(name).objectStore(name).count()));",
+    );
+    assert_eq!(lines, ["precious", "1000000 40", "end"]);
+}

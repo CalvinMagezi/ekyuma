@@ -1312,24 +1312,24 @@ class EventTarget {
   };
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   g.btoa = (s) => {
-    s = String(s); let out = '';
+    s = String(s); const out = [];
     for (let i = 0; i < s.length; i += 3) {
       const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
       if (a > 255 || b > 255 || c > 255) throw new Error('InvalidCharacterError');
-      out += B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)] + (i + 1 < s.length ? B64[((b & 15) << 2) | ((c || 0) >> 6)] : '=') + (i + 2 < s.length ? B64[c & 63] : '=');
+      out.push(B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)] + (i + 1 < s.length ? B64[((b & 15) << 2) | ((c || 0) >> 6)] : '=') + (i + 2 < s.length ? B64[c & 63] : '='));
     }
-    return out;
+    return out.join('');
   };
   g.atob = (s) => {
-    s = String(s).replace(/[\s=]+/g, ''); let out = '';
+    s = String(s).replace(/[\s=]+/g, ''); const out = [];
     for (let i = 0; i < s.length; i += 4) {
       const n = [0, 1, 2, 3].map((k) => (i + k < s.length ? B64.indexOf(s[i + k]) : -1));
       if (n[0] < 0 || n[1] < 0) throw new Error('InvalidCharacterError');
-      out += String.fromCharCode((n[0] << 2) | (n[1] >> 4));
-      if (n[2] >= 0) out += String.fromCharCode(((n[1] & 15) << 4) | (n[2] >> 2));
-      if (n[3] >= 0) out += String.fromCharCode(((n[2] & 3) << 6) | n[3]);
+      out.push(String.fromCharCode((n[0] << 2) | (n[1] >> 4)));
+      if (n[2] >= 0) out.push(String.fromCharCode(((n[1] & 15) << 4) | (n[2] >> 2)));
+      if (n[3] >= 0) out.push(String.fromCharCode(((n[2] & 3) << 6) | n[3]));
     }
-    return out;
+    return out.join('');
   };
   g.crypto = {
     getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256 ** (a.BYTES_PER_ELEMENT || 1)); return a; },

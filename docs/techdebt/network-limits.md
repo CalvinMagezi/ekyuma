@@ -15,5 +15,6 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
   less than a browser. What a transaction had not committed when the page is left is dropped. There
   is one page at a time, so two tabs contending for a version cannot be tested. `getAll` takes a
   range and a count, not an options object, and handlers on a transaction or a database do not see
-  the capture phase. A `Blob` holds text, as elsewhere here.
+  the capture phase. A `Blob` holds text, as elsewhere here. Binary values are slow, about five
+  seconds a megabyte, and past about five megabytes the engine's loop limit stops the script.
 - The speeds are chosen to be plainly bad. They are not measurements of any carrier.
