@@ -15,4 +15,4 @@ pub use cookies::CookieJar;
 pub use ekyuma_dom::LoadError;
 pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
-pub use session::{ActError, Action, Outcome, Session, WaitOutcome};
+pub use session::{ActError, Action, Outcome, Picture, Session, WaitOutcome};

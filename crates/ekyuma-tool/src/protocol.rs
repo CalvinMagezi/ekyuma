@@ -53,6 +53,16 @@ pub enum Op {
     Wait {
         ms: u32,
     },
+    /// The page as a PNG, in base64. Width and height are the window (default 1280 by 800);
+    /// `full_page` draws to the end of the page.
+    Screenshot {
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        height: Option<u32>,
+        #[serde(default)]
+        full_page: bool,
+    },
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]

@@ -59,6 +59,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::UnknownOption => "unknown_option".to_owned(),
         ActError::SecretOrigin => "secret_origin".to_owned(),
         ActError::NoHistory => "no_history".to_owned(),
+        ActError::SecretVisible => "secret_visible".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -224,6 +225,11 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             ),
             Err(e) => act_error(id, &e),
         },
+        Op::Screenshot {
+            width,
+            height,
+            full_page,
+        } => screenshot(s, id, width, height, full_page),
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());
@@ -235,4 +241,50 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
         }
         Op::Init { .. } | Op::Close => unreachable!("handled above"),
     }
+}
+
+#[cfg(feature = "screenshot")]
+fn screenshot(
+    s: &mut Live,
+    id: &Value,
+    width: Option<u32>,
+    height: Option<u32>,
+    full_page: bool,
+) -> String {
+    use base64::Engine as _;
+    use ekyuma_render::{Options, RenderError};
+
+    let defaults = Options::default();
+    let options = Options {
+        width: width.unwrap_or(defaults.width),
+        height: height.unwrap_or(defaults.height),
+        full_page,
+    };
+    let picture = match s.picture() {
+        Ok(p) => p,
+        Err(e) => return act_error(id, &e),
+    };
+    let drawn =
+        ekyuma_render::screenshot(&picture.document, &picture.base_url, options, &mut |url| {
+            s.resource(url)
+        });
+    match drawn {
+        Ok(shot) => ok(
+            id,
+            json!({
+                "png": base64::engine::general_purpose::STANDARD.encode(&shot.png),
+                "width": shot.width,
+                "height": shot.height,
+                "missing": shot.missing,
+                "cut": shot.cut,
+            }),
+        ),
+        Err(e @ RenderError::Size) => err(id, "bad_size", &e.to_string()),
+        Err(e @ RenderError::Failed) => err(id, "render_failed", &e.to_string()),
+    }
+}
+
+#[cfg(not(feature = "screenshot"))]
+fn screenshot(_: &mut Live, id: &Value, _: Option<u32>, _: Option<u32>, _: bool) -> String {
+    err(id, "unsupported", "this build cannot draw pictures")
 }

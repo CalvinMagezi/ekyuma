@@ -158,17 +158,16 @@ impl fmt::Display for TextError {
 
 impl std::error::Error for TextError {}
 
-/// Fetch a text subresource (a script) through the door. Logged like a page, with the same
-/// redaction; a refusal is logged too. A reply that is not a success is an error, and the text is
-/// decoded as the response says.
-pub fn fetch_text<R: Resolve>(
+/// Fetch a subresource through the door. Logged like a page, with the same redaction; a refusal is
+/// logged too. A reply that is not a success is an error. Returns the body and its content type.
+pub fn fetch_bytes<R: Resolve>(
     connector: &Connector,
     door: &mut Door<R>,
     url: &str,
     clock: &dyn Clock,
     log: &mut EventLog,
     jar: Option<&mut dyn CookieStore>,
-) -> Result<String, TextError> {
+) -> Result<(Vec<u8>, Option<String>), TextError> {
     let shown = Url::parse(url)
         .map(|u| redact_url(&u))
         .unwrap_or_else(|_| "[invalid url]".to_owned());
@@ -200,5 +199,18 @@ pub fn fetch_text<R: Resolve>(
         return Err(TextError::Status(resp.status));
     }
     let ct = resp.header("content-type").map(str::to_owned);
-    Ok(decode(&resp.body, ct.as_deref()))
+    Ok((resp.body, ct))
+}
+
+/// Fetch a text subresource (a script) through the door, decoded as the response says.
+pub fn fetch_text<R: Resolve>(
+    connector: &Connector,
+    door: &mut Door<R>,
+    url: &str,
+    clock: &dyn Clock,
+    log: &mut EventLog,
+    jar: Option<&mut dyn CookieStore>,
+) -> Result<String, TextError> {
+    let (body, ct) = fetch_bytes(connector, door, url, clock, log, jar)?;
+    Ok(decode(&body, ct.as_deref()))
 }

@@ -72,6 +72,8 @@ pub enum ActError {
     /// The profile does not list the origin the secret was about to be typed or sent on.
     SecretOrigin,
     NoHistory,
+    /// A secret is spread across the page's text where it cannot be blanked, so no picture is made.
+    SecretVisible,
 }
 
 impl fmt::Display for ActError {
@@ -90,13 +92,18 @@ impl fmt::Display for ActError {
                 f.write_str("the profile does not allow its secrets on this origin")
             }
             ActError::NoHistory => f.write_str("nothing to go back to"),
+            ActError::SecretVisible => {
+                f.write_str("the page shows a secret that cannot be blanked, so no picture is made")
+            }
         }
     }
 }
 
 impl std::error::Error for ActError {}
 
+mod picture;
 mod scripts;
+pub use picture::Picture;
 pub use scripts::WaitOutcome;
 
 pub struct Session<R: Resolve> {
