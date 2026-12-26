@@ -19,7 +19,9 @@
   const byTarget = () => {
     const numbered = new Map();
     const held = new WeakMap();
-    const of = (k) => (typeof k === 'number' ? numbered : held);
+    // Only an object can be held weakly. A node with no number, or no target at all, goes with the
+    // numbers.
+    const of = (k) => (k !== null && (typeof k === 'object' || typeof k === 'function') ? held : numbered);
     return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); } };
   };
   const listeners = byTarget();
@@ -453,11 +455,14 @@ class EventTarget {
 
   const thenOf = Function.prototype.call.bind(Promise.prototype.then);
   const settled = Promise.resolve();
-  // How many times watchers have been told since the host last asked for anything. A watcher that
-  // changes what it watches would otherwise never let go.
+  // A watcher that changes what it watches would otherwise never let go. `rounds` counts tellings
+  // that led straight to another, `total` all of them since the host last asked for anything: one
+  // that writes after an `await` has nothing queued when its telling ends.
   let rounds = 0;
+  let total = 0;
   let delivering = false;
   const MAX_ROUNDS = 1000;
+  const MAX_TOTAL = 10000;
   const MAX_RECORDS = 100000;
   const nodeList = (ids) => { const list = ids.map(wrap); list.item = (i) => list[i] || null; return list; };
 
@@ -486,9 +491,11 @@ class EventTarget {
 
   function deliver() {
     delivering = false;
-    if (++rounds > MAX_ROUNDS) {
+    rounds += 1;
+    total += 1;
+    if (rounds > MAX_ROUNDS || total > MAX_TOTAL) {
       for (const mo of observers) mo.__records.length = 0;
-      if (rounds === MAX_ROUNDS + 1) ek('error', 'a change watcher kept changing what it watches; it was not told again');
+      if (rounds === MAX_ROUNDS + 1 || total === MAX_TOTAL + 1) ek('error', 'a change watcher kept changing what it watches; it was not told again');
       return;
     }
     for (const mo of observers.slice()) {
@@ -1363,7 +1370,7 @@ class EventTarget {
   // stopped script took down with it. Not spread: that would go through the page's array iterator.
   for (const key of Object.keys(api)) {
     const call = api[key];
-    api[key] = function () { rounds = 0; delivering = false; return applyOf(call, api, arguments); };
+    api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
   }
   Object.defineProperty(g, '__ek', { value: api });
 })(globalThis);

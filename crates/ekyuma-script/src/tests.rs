@@ -1081,3 +1081,27 @@ fn templates_count_towards_how_deep_a_tree_goes() {
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert_eq!(text_of(&_rt, "o"), "stopped");
 }
+
+/// A watcher that writes after an `await` has nothing queued when its telling ends.
+#[test]
+fn a_watcher_that_feeds_itself_later_is_cut_off_too() {
+    let (_rt, r) = run(
+        "<body><div id=d></div><script>const d = document.getElementById('d'); let n = 0;\
+         new MutationObserver(async () => { await null; if (n < 30000) d.setAttribute('a', ++n); }).observe(d, { attributes: true }); d.setAttribute('a', '0');</script></body>",
+    );
+    assert!(
+        r.errors.iter().any(|e| e.contains("kept changing")),
+        "{:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn a_listener_can_be_put_where_it_never_could_be_heard() {
+    let out = wrote(
+        "const f = () => {}; Element.prototype.onwheel = null; HTMLElement.prototype.addEventListener('x', f);\
+         const add = document.addEventListener; add('x', f); EventTarget.prototype.addEventListener.call(undefined, 'y', f);\
+         new Text('a').onclick = f; out.push('fine'); say();",
+    );
+    assert_eq!(out, "fine");
+}
