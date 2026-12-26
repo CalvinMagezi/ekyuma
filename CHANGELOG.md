@@ -6,6 +6,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 ## Unreleased
 
+- The worker runs on Android with a memory cap (`--max-memory-mb`), so a host on a phone can hold a lane to a limit. CI now builds and links for 64-bit Android, not only type-checks.
 - An arrow function inside another arrow function keeps the `this` of the method around it. Before, code like `rows.map((r) => r.map((c) => this.draw(c)))` failed, or read `undefined` without an error.
 - A computed class method name, `class K { [key]() {} }`, reads `key` correctly.
 - Pages have IndexedDB, and it is kept from one page of a site to the next. An app that caches its data there, as many offline-first apps do, can now be tested. idb-keyval, idb and Dexie behave as they do in Chromium.

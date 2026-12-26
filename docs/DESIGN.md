@@ -46,8 +46,8 @@ crypto library, and the operating system's windowing.
 
 ## What it will not do
 
-Tabs, sync, extensions, a password manager, PDF, media, WebRTC, WebGL, printing, Windows or Android
-builds, stealth, and "browse the open web like Chrome". A page it cannot handle is reported as
+Tabs, sync, extensions, a password manager, PDF, media, WebRTC, WebGL, printing, Windows builds,
+stealth, and "browse the open web like Chrome". A page it cannot handle is reported as
 unsupported so the host can use another browser.
 
 ## Known weak spots (measured, 2026-12-08, Linux)

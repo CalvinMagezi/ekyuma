@@ -34,18 +34,27 @@ fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
         rlimit::setrlimit(rlimit::Resource::CPU, secs, secs)
             .map_err(|e| format!("cpu limit: {e}"))?;
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     if let Some(mb) = mem_mb {
         let bytes = mb.saturating_mul(1024 * 1024);
-        rlimit::setrlimit(rlimit::Resource::AS, bytes, bytes)
-            .map_err(|e| format!("memory limit: {e}"))?;
+        rlimit::setrlimit(MEMORY, bytes, bytes).map_err(|e| format!("memory limit: {e}"))?;
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
     if mem_mb.is_some() {
-        return Err("--max-memory-mb is enforced on Linux only; wrap the worker in the host's sandbox instead".into());
+        return Err("--max-memory-mb is enforced on Linux and Android only; wrap the worker in the host's sandbox instead".into());
     }
     Ok(())
 }
+
+/// What `--max-memory-mb` caps: all the address space.
+#[cfg(target_os = "linux")]
+const MEMORY: rlimit::Resource = rlimit::Resource::AS;
+
+/// What `--max-memory-mb` caps on Android: memory that can be written. Android's allocator reserves
+/// gigabytes of address space it never touches, so a cap on all of it would refuse every allocation.
+/// A kernel older than 4.7 takes this limit without counting large allocations against it.
+#[cfg(target_os = "android")]
+const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
 /// `[--max-cpu-secs N] [--max-memory-mb N]` or `--version`. Exit code 2 means bad arguments or a

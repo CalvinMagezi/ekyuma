@@ -81,7 +81,7 @@ jobs:
         run: ZIG_PYTHON="$RUNNER_TEMP/zig-venv/bin/python" bash scripts/ci/macos-cross-check.sh
 
   android-check:
-    name: Rust (Android check)
+    name: Rust (Android build)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -96,12 +96,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Compile-check for 64-bit Android with the runner's NDK
+      - name: Build and link for 64-bit Android with the runner's NDK
         run: |
           tools="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
           export CC_aarch64_linux_android="$tools/aarch64-linux-android24-clang"
           export AR_aarch64_linux_android="$tools/llvm-ar"
-          cargo check --workspace --all-targets --locked --target aarch64-linux-android
+          export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$CC_aarch64_linux_android"
+          cargo test --no-run --workspace --all-targets --locked --target aarch64-linux-android
 
   ratchet:
     name: Conformance ratchet (the passing list only grows)
