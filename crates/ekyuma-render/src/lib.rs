@@ -9,7 +9,7 @@ mod fonts;
 mod prepare;
 mod styles;
 
-pub use styles::{Unseen, unseen_by_style};
+pub use styles::{Unseen, element_boxes, unseen_by_style};
 
 use std::fmt;
 use std::sync::{Arc, Mutex, mpsc};
@@ -36,7 +36,8 @@ const STACK_BYTES: usize = 64 << 20;
 /// Applied under the page's own styles. A closed `select` shows its chosen option and nothing else;
 /// `prepare` makes sure one is marked.
 const UA_EXTRA: &str = "select { display: inline-block; min-height: 1.2em; } \
-     select option, select optgroup { display: none; } select option[selected] { display: block; }";
+     select option, select optgroup { display: none; } select option[selected] { display: block; } \
+     button, select, input[type=button], input[type=submit], input[type=reset] { box-sizing: border-box; }";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {

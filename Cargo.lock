@@ -898,6 +898,7 @@ dependencies = [
  "parley",
  "png",
  "stylo",
+ "stylo_traits",
  "url",
 ]
 

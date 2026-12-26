@@ -362,3 +362,68 @@ fn an_app_that_lays_itself_out_by_its_container_keeps_its_sidebar() {
     assert!(!hidden(&unseen, &doc, "rail"));
     assert!(hidden(&unseen, &doc, "bar"));
 }
+
+#[test]
+fn elements_are_where_a_browser_would_put_them() {
+    let html = r#"<!doctype html><style>
+        body { margin: 0 } #row { display: flex } #side { width: 240px; height: 100px }
+        #main { flex: 1 } #pad { width: 100px; height: 20px; padding: 10px; border: 5px solid }
+        #gone { display: none } #faint { visibility: hidden; width: 10px; height: 10px }
+        #tall { overflow: auto; height: 50px; width: 200px } #tall > div { height: 500px }
+        </style><div id=row><div id=side></div><div id=main><div id=pad></div></div></div>
+        <div id=gone><p id=inside>x</p></div><div id=faint></div><p><span id=word>hello</span></p>
+        <div id=tall><div></div></div>"#;
+    let doc = ekyuma_dom::parse_html(html).unwrap();
+    let boxes = crate::element_boxes(&doc, "http://example.com/", &mut |_| None).unwrap();
+    let of = |id: &str| {
+        let node = doc
+            .descendants(doc.root())
+            .into_iter()
+            .find(|n| doc.attr(*n, "id") == Some(id))
+            .unwrap();
+        boxes[&node].clone()
+    };
+    assert_eq!(of("side").rect, [0.0, 0.0, 240.0, 100.0]);
+    assert_eq!(of("main").rect[0], 240.0);
+    assert_eq!(of("main").rect[2], 1040.0);
+    assert_eq!(of("pad").offset[2..], [130.0, 50.0]);
+    assert_eq!(of("pad").client, [120.0, 40.0]);
+    assert_eq!(of("tall").client[1], 50.0);
+    assert_eq!(of("tall").scroll[1], 500.0);
+    let gone = of("inside");
+    assert!(!gone.shown);
+    // The engine styles nothing under a hidden element, where a browser would say `block`.
+    assert_eq!(gone.display, "none");
+    assert_eq!(gone.rect, [0.0; 4]);
+    assert_eq!(of("gone").display, "none");
+    assert!(of("faint").shown && !of("faint").visible);
+    let word = of("word");
+    assert!(word.rect[2] > 20.0 && word.rect[2] < 80.0, "{word:?}");
+    assert!(word.rect[3] > 10.0 && word.rect[3] < 30.0, "{word:?}");
+    let html = doc
+        .descendants(doc.root())
+        .into_iter()
+        .find(|n| doc.tag(*n) == Some("html"))
+        .unwrap();
+    assert_eq!(boxes[&html].client, [1280.0, 800.0]);
+}
+
+#[test]
+fn fields_and_boxless_elements_measure_as_in_a_browser() {
+    let doc = page(
+        "<select id=s><option>Alpha<option>Beta</select><div id=c style='display:contents'><p id=in>x</p></div>\
+         <button id=b style='width:100px;height:40px'>Go</button>",
+    );
+    let boxes = crate::element_boxes(&doc, BASE, &mut |_| None).unwrap();
+    let of = |id: &str| {
+        let node = doc
+            .descendants(doc.root())
+            .into_iter()
+            .find(|n| doc.attr(*n, "id") == Some(id))
+            .unwrap();
+        boxes[&node].clone()
+    };
+    assert!(of("s").rect[2] > 20.0, "{:?}", of("s"));
+    assert!(!of("c").shown && of("in").shown);
+    assert_eq!(of("b").rect[2..], [100.0, 40.0]);
+}

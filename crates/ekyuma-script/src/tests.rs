@@ -1,7 +1,7 @@
-use ekyuma_dom::{NodeId, parse_html};
+use ekyuma_dom::{ElementBox, NodeId, parse_html};
 use url::Url;
 
-use crate::{Config, FetchRequest, FetchResponse, Net, Report, ScriptError, ScriptRuntime};
+use crate::{Config, FetchRequest, FetchResponse, Layout, Net, Report, ScriptError, ScriptRuntime};
 
 fn start(html: &str) -> ScriptRuntime {
     ScriptRuntime::new(
@@ -1181,4 +1181,46 @@ fn a_listener_can_be_put_where_it_never_could_be_heard() {
          new Text('a').onclick = f; out.push('fine'); say();",
     );
     assert_eq!(out, "fine");
+}
+
+#[test]
+fn a_page_that_measures_for_ever_stops_being_laid_out() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    let layouts = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&layouts);
+    let cfg = Config {
+        layout: Some(Layout {
+            lay_out: Rc::new(move |doc| {
+                counted.set(counted.get() + 1);
+                let found = ElementBox {
+                    shown: true,
+                    rect: [0.0, 0.0, f64::from(counted.get()), 1.0],
+                    offset: [0.0, 0.0, f64::from(counted.get()), 1.0],
+                    ..ElementBox::default()
+                };
+                Some(
+                    doc.descendants(doc.root())
+                        .into_iter()
+                        .map(|n| (n, found.clone()))
+                        .collect(),
+                )
+            }),
+            sheets: Rc::new(|| 0),
+        }),
+        ..Config::default()
+    };
+    let html = "<p id=o></p><script>
+        const o = document.getElementById('o');
+        for (let i = 0; i < 600; i++) { o.setAttribute('n', i); o.offsetWidth; o.offsetWidth; }
+        o.textContent = o.offsetWidth + ',' + document.createElement('b').offsetWidth;
+        </script>";
+    let doc = parse_html(html).unwrap();
+    let url = Url::parse("http://example.com/").unwrap();
+    let mut rt = ScriptRuntime::new(doc, url, cfg).unwrap();
+    let report = rt.run_page_scripts(&mut no_net());
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(layouts.get(), 500);
+    assert_eq!(text_of(&rt, "o"), "500,0");
+    assert!(report.unsupported.iter().any(|w| w.contains("layout")));
 }

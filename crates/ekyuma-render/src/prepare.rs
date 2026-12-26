@@ -60,36 +60,9 @@ fn starts_query(query: &str) -> bool {
     query.starts_with('(') || negated
 }
 
-pub(crate) fn html(document: &Document) -> String {
-    let mut doc = document.clone();
-
-    for id in doc.elements_by_tag("style") {
-        let css = doc.text_content(id);
-        let said = readable(&css);
-        // Only fails on a page already at the node limit, which then keeps its styles as written.
-        if said != css {
-            let _ = doc.set_text_content(id, &said);
-        }
-    }
-
-    for id in doc.descendants(doc.root()) {
-        // The drawing engine reads `noscript` as markup, where nothing else here has looked.
-        if doc.tag(id) == Some("noscript") {
-            doc.detach(id);
-        }
-        // A tiny dash on a long path costs more memory than the process has.
-        if doc.attr(id, "stroke-dasharray").is_some() {
-            doc.remove_attr(id, "stroke-dasharray");
-        }
-        if doc
-            .attr(id, "style")
-            .is_some_and(|s| s.to_ascii_lowercase().contains("stroke-dasharray"))
-        {
-            doc.remove_attr(id, "style");
-        }
-    }
-
-    // A closed `select` shows one option: the last one marked, or the first.
+/// A closed `select` shows one option: the last one marked, or the first. The rest are taken out,
+/// and the one left is marked, which the engine's own styles go by.
+pub(crate) fn close_selects(doc: &mut Document) {
     for select in doc.elements_by_tag("select") {
         if doc.attr(select, "multiple").is_some() {
             continue;
@@ -119,6 +92,38 @@ pub(crate) fn html(document: &Document) -> String {
             let _ = doc.append_child(select, chosen);
         }
     }
+}
+
+pub(crate) fn html(document: &Document) -> String {
+    let mut doc = document.clone();
+
+    for id in doc.elements_by_tag("style") {
+        let css = doc.text_content(id);
+        let said = readable(&css);
+        // Only fails on a page already at the node limit, which then keeps its styles as written.
+        if said != css {
+            let _ = doc.set_text_content(id, &said);
+        }
+    }
+
+    for id in doc.descendants(doc.root()) {
+        // The drawing engine reads `noscript` as markup, where nothing else here has looked.
+        if doc.tag(id) == Some("noscript") {
+            doc.detach(id);
+        }
+        // A tiny dash on a long path costs more memory than the process has.
+        if doc.attr(id, "stroke-dasharray").is_some() {
+            doc.remove_attr(id, "stroke-dasharray");
+        }
+        if doc
+            .attr(id, "style")
+            .is_some_and(|s| s.to_ascii_lowercase().contains("stroke-dasharray"))
+        {
+            doc.remove_attr(id, "style");
+        }
+    }
+
+    close_selects(&mut doc);
 
     // An empty field shows its hint.
     for input in doc.elements_by_tag("input") {

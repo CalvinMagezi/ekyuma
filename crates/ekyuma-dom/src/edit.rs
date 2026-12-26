@@ -235,6 +235,7 @@ impl Document {
         }
         self.check_insert(parent, child)?;
         append(&mut self.nodes, parent, child);
+        self.revision += 1;
         Ok(())
     }
 
@@ -259,6 +260,7 @@ impl Document {
         }
         self.check_insert(parent, child)?;
         insert_before(&mut self.nodes, reference, child);
+        self.revision += 1;
         Ok(())
     }
 
@@ -280,6 +282,7 @@ impl Document {
                 None => append(&mut self.nodes, parent, k),
             }
         }
+        self.revision += 1;
         Ok(())
     }
 
@@ -287,11 +290,13 @@ impl Document {
     pub fn detach(&mut self, id: NodeId) {
         if id != self.root() {
             detach(&mut self.nodes, id);
+            self.revision += 1;
         }
     }
 
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
         let name = name.to_ascii_lowercase();
+        self.revision += 1;
         if let NodeKind::Element(e) = &mut self.nodes[id.0 as usize].kind {
             match e.attrs.iter_mut().find(|(k, _)| *k == name) {
                 Some((_, v)) => *v = value.to_string(),
@@ -302,6 +307,7 @@ impl Document {
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
         let name = name.to_ascii_lowercase();
+        self.revision += 1;
         if let NodeKind::Element(e) = &mut self.nodes[id.0 as usize].kind {
             e.attrs.retain(|(k, _)| *k != name);
         }
@@ -309,6 +315,7 @@ impl Document {
 
     /// Set the data of a text or comment node.
     pub fn set_data(&mut self, id: NodeId, data: &str) {
+        self.revision += 1;
         match &mut self.nodes[id.0 as usize].kind {
             NodeKind::Text(t) | NodeKind::Comment(t) => *t = data.to_string(),
             _ => {}
@@ -341,6 +348,7 @@ impl Document {
         if !self.can_hold_children(id) {
             return Err(EditError::BadParent);
         }
+        self.revision += 1;
         self.clear_children(id);
         if !text.is_empty() {
             let t = self.create_text(text)?;
@@ -403,6 +411,7 @@ impl Document {
             .find(|c| parsed.element(*c).is_some())
         else {
             self.clear_children(into);
+            self.revision += 1;
             return Ok(());
         };
         if self.nodes.len() + parsed.nodes.len() > MAX_NODES {
@@ -414,6 +423,7 @@ impl Document {
         {
             return Err(EditError::TooDeep);
         }
+        self.revision += 1;
         self.clear_children(into);
         for k in kids {
             let copy = self.graft(&parsed, k)?;

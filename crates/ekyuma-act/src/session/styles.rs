@@ -1,7 +1,10 @@
 //! Which elements the page's stylesheets keep from view, so that a snapshot can tell the agent a
-//! closed menu or a pop-up that is not open from what is on the screen.
+//! closed menu or a pop-up that is not open from what is on the screen, and where each element is,
+//! so that a page's scripts can measure it.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use ekyuma_dom::Page;
 use ekyuma_net::Resolve;
@@ -15,19 +18,20 @@ pub(super) struct Sheets {
     /// Where the document was loaded from, which its sheets are named against, wherever a script
     /// has since moved the address.
     base: String,
-    got: HashMap<String, Option<Vec<u8>>>,
+    /// Shared with the running page, which is laid out from what has been had and asks for nothing.
+    got: Rc<RefCell<HashMap<String, Option<Vec<u8>>>>>,
 }
 
 impl Sheets {
     pub(super) fn of(page: &Page) -> Self {
         Self {
             base: page.document.base_url(&page.url).to_string(),
-            got: HashMap::new(),
+            got: Rc::default(),
         }
     }
 
     pub(super) fn forget_missing(&mut self) {
-        self.got.retain(|_, sheet| sheet.is_some());
+        self.got.borrow_mut().retain(|_, sheet| sheet.is_some());
     }
 }
 
@@ -57,19 +61,22 @@ impl<R: Resolve> Session<R> {
                 copy.remove_attr(id, "value");
             }
         }
-        let mut sheets = std::mem::take(&mut self.sheets);
+        let sheets = std::mem::take(&mut self.sheets);
         let styled = ekyuma_render::unseen_by_style(&copy, &sheets.base, &mut |url| {
-            sheets
-                .got
-                .entry(url.to_owned())
-                .or_insert_with(|| {
-                    // An address that carries a secret is not one to send anywhere.
-                    if self.carries_secret(url) {
-                        return None;
-                    }
+            let had = sheets.got.borrow().get(url).cloned();
+            had.unwrap_or_else(|| {
+                // An address that carries a secret is not one to send anywhere.
+                let sheet = if self.carries_secret(url) {
+                    None
+                } else {
                     self.resource(url)
-                })
-                .clone()
+                };
+                sheets
+                    .got
+                    .borrow_mut()
+                    .insert(url.to_owned(), sheet.clone());
+                sheet
+            })
         });
         self.sheets = sheets;
         let styled = styled.ok()??;
@@ -77,6 +84,23 @@ impl<R: Resolve> Session<R> {
             hidden: styled.hidden,
             missing: styled.missing,
         })
+    }
+
+    /// How a running page's elements are measured: laid out with the sheets this session has
+    /// fetched so far, so that measuring never sends a request.
+    pub(super) fn layout(&self) -> ekyuma_script::Layout {
+        let base = self.sheets.base.clone();
+        let got = Rc::clone(&self.sheets.got);
+        let had = Rc::clone(&self.sheets.got);
+        ekyuma_script::Layout {
+            lay_out: Rc::new(move |document| {
+                ekyuma_render::element_boxes(document, &base, &mut |url| {
+                    got.borrow().get(url).cloned().flatten()
+                })
+                .ok()
+            }),
+            sheets: Rc::new(move || had.borrow().values().flatten().count() as u64),
+        }
     }
 
     /// Whether an address shows a secret, as written or once its escapes are read.

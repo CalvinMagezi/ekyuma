@@ -122,3 +122,63 @@ fn a_lost_sheet_is_said_and_a_secret_in_an_address_is_not_sent() {
     let asked: Vec<String> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
     assert_eq!(asked, ["/", "/app.css"]);
 }
+
+#[test]
+fn a_page_measures_itself_with_its_own_sheets() {
+    let (port, log) = app(|req| match req.path.as_str() {
+        "/app.css" => css(
+            "body { margin: 0 } #row { display: flex } #side { width: 240px; height: 50px } \
+             #main { flex: 1 } .closed { display: none }",
+        ),
+        _ => page(
+            "<link rel=stylesheet href=app.css><div id=row><div id=side></div><div id=main></div></div>\
+             <div id=menu class=closed>Menu</div><input type=checkbox id=t><p id=o></p><script>\
+             const $ = (id) => document.getElementById(id);\
+             const said = [$('side').offsetWidth, $('main').getBoundingClientRect().left, $('main').clientWidth,\
+               $('menu').offsetParent === null, getComputedStyle($('menu')).display, $('side').offsetParent === document.body,\
+               document.documentElement.clientWidth, $('menu').getClientRects().length];\
+             $('side').style.width = '300px'; said.push($('main').clientWidth);\
+             $('menu').className = ''; said.push($('menu').offsetParent !== null, $('menu').offsetWidth);\
+             new ResizeObserver((es) => { $('o').textContent += ' watched ' + es[0].contentRect.width; }).observe($('main'));\
+             $('o').textContent = said.join(',');\
+             </script>",
+        ),
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let seen = s.snapshot(10_000).unwrap();
+    assert!(
+        seen.contains("240,240,1040,true,none,true,1280,0,980,true,1280 watched 980"),
+        "{seen}"
+    );
+    // Measuring asks for nothing: the one sheet was had before the script ran.
+    let asked: Vec<String> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(asked, ["/", "/app.css"]);
+}
+
+#[test]
+fn what_the_agent_ticks_is_measured() {
+    let (port, _log) = app(|_| {
+        page(
+            "<style>#m { display: none } #c:checked ~ #m { display: block; width: 50px }</style>\
+             <input type=checkbox id=c><div id=m>Menu</div><p id=o></p><script>\
+             const $ = (id) => document.getElementById(id);\
+             const tell = () => { $('o').textContent = 'menu ' + $('m').offsetWidth; };\
+             tell(); $('c').addEventListener('change', tell);\
+             </script>",
+        )
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let before = s.snapshot(10_000).unwrap();
+    assert!(before.contains("menu 0"), "{before}");
+    s.act(Action::Check {
+        reference: reference(&before, "checkbox"),
+        checked: true,
+    })
+    .unwrap();
+    let after = s.snapshot(10_000).unwrap();
+    assert!(after.contains("menu 50"), "{after}");
+}
