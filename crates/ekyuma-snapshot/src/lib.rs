@@ -10,7 +10,7 @@ mod build;
 mod diff;
 mod render;
 
-pub use build::{Overrides, Value, snapshot};
+pub use build::{Overrides, Value, is_shown, snapshot};
 pub use diff::{Diff, diff};
 pub use render::render;
 

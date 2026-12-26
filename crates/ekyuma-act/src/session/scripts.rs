@@ -15,6 +15,7 @@ use ekyuma_snapshot::Value;
 use url::Url;
 
 use super::{ActError, CookieJar, Outcome, Profile, Resolve, Session, origin_string, referer};
+use crate::form;
 use std::collections::HashMap;
 
 /// How much virtual time a page gets to settle after it loads, and after each action.
@@ -548,7 +549,7 @@ impl<R: Resolve> Session<R> {
         }
         for id in report.clicks {
             let before = self.epoch;
-            self.click_default(id)?;
+            self.activate(id)?;
             if self.epoch != before {
                 return Ok(true);
             }
@@ -578,7 +579,50 @@ impl<R: Resolve> Session<R> {
         if prevented {
             return Ok(self.outcome(false));
         }
+        self.activate(id)
+    }
+
+    /// What a click does when nothing cancelled it. A submit button sends its form the way a
+    /// browser does, telling the page first.
+    fn activate(&mut self, id: NodeId) -> Result<Outcome, ActError> {
+        let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
+        if form::is_submit_control(doc, id)
+            && doc.attr(id, "disabled").is_none()
+            && let Some(f) = form::owner(doc, id)
+        {
+            return self.request_submit(f, Some(id));
+        }
         self.click_default(id)
+    }
+
+    /// Send a form as a person would: the page's `submit` listeners first, then the form itself
+    /// unless one of them cancelled it or moved the page.
+    pub(super) fn request_submit(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<Outcome, ActError> {
+        if self.runtime.is_none() {
+            return self.submit(form, submitter);
+        }
+        self.feed_runtime();
+        let (prevented, report) = self
+            .with_runtime(|rt, net| {
+                let (prevented, mut r) = rt.submit(form, submitter, net);
+                r.merge(rt.settle(SETTLE_ACT_MS, net));
+                r.merge(rt.listen(LISTEN_ACT_MS, net));
+                (prevented, r)
+            })
+            .expect("checked");
+        let epoch = self.epoch;
+        let navigated = self.after_scripts(report)?;
+        if navigated || self.epoch != epoch {
+            return Ok(self.outcome(true));
+        }
+        if prevented {
+            return Ok(self.outcome(false));
+        }
+        self.submit(form, submitter)
     }
 
     /// The agent changed a field: tell the page (`input`, `change`) and let it react.

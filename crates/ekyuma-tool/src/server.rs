@@ -62,6 +62,11 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::SecretVisible => "secret_visible".to_owned(),
         ActError::BadSize => "bad_size".to_owned(),
         ActError::RenderFailed => "render_failed".to_owned(),
+        ActError::SecretInAddress => "secret_in_address".to_owned(),
+        ActError::NotASignIn => "not_a_sign_in".to_owned(),
+        ActError::NoForm => "no_form".to_owned(),
+        ActError::NoPasswordBox => "no_password_box".to_owned(),
+        ActError::TooManyTries => "too_many_tries".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -200,6 +205,13 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
         return err(id, "not_initialized", "send init first");
     };
     match op {
+        Op::SignIn { profile, url } => match s.sign_in(profile.as_deref(), url.as_deref()) {
+            Ok(done) => ok(
+                id,
+                json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url }),
+            ),
+            Err(e) => act_error(id, &e),
+        },
         Op::Open { url } => match s.open(&url) {
             Ok(o) => ok(id, outcome(&o)),
             Err(e) => act_error(id, &e),

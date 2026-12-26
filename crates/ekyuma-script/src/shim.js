@@ -1044,6 +1044,15 @@ class EventTarget {
         el.dispatchEvent(ev);
         return ev.defaultPrevented;
       },
+      // A form sent by its button or by Enter tells the page first, which may cancel it.
+      submitForm(form, submitter) {
+        const el = wrap(form);
+        const ev = new Event('submit', { bubbles: true, cancelable: true });
+        ev.isTrusted = true;
+        if (submitter >= 0) ev.submitter = wrap(submitter);
+        el.dispatchEvent(ev);
+        return ev.defaultPrevented;
+      },
       fireInput(id) {
         const el = wrap(id);
         const ev = new InputEvent('input', { bubbles: true });

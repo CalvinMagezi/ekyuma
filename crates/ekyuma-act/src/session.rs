@@ -78,6 +78,16 @@ pub enum ActError {
     BadSize,
     /// The drawing engine could not draw this page.
     RenderFailed,
+    /// A password would have been put in an address, where servers and histories keep it.
+    SecretInAddress,
+    /// The page asks for more than one password, so it is not a plain sign-in form.
+    NotASignIn,
+    /// There is no sign-in form to fill.
+    NoForm,
+    /// The account name was taken and no password was asked for.
+    NoPasswordBox,
+    /// The site refused this login too often to try again.
+    TooManyTries,
 }
 
 impl fmt::Display for ActError {
@@ -101,6 +111,21 @@ impl fmt::Display for ActError {
             }
             ActError::BadSize => f.write_str("the width or height is outside the limits"),
             ActError::RenderFailed => f.write_str("this page could not be drawn"),
+            ActError::SecretInAddress => {
+                f.write_str("the form would put a password in the address, so it is not sent")
+            }
+            ActError::NotASignIn => f.write_str(
+                "this page asks for more than one password: open the sign-in page itself",
+            ),
+            ActError::NoForm => f.write_str(
+                "there is no sign-in form here. It may be signed in already: look at the page, or give the sign-in page as url",
+            ),
+            ActError::NoPasswordBox => f.write_str(
+                "the page took the account name and did not ask for a password: look at the page",
+            ),
+            ActError::TooManyTries => f.write_str(
+                "the site has refused this login three times, so it is not tried again",
+            ),
         }
     }
 }
@@ -109,8 +134,10 @@ impl std::error::Error for ActError {}
 
 mod picture;
 mod scripts;
+mod sign_in;
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
+pub use sign_in::{SignIn, SignInOutcome};
 
 pub struct Session<R: Resolve> {
     connector: Connector,
@@ -131,6 +158,8 @@ pub struct Session<R: Resolve> {
     sockets: HashMap<u32, ekyuma_connect::WebSocket>,
     /// How deep script-driven navigation has chained.
     chain: u8,
+    /// How often the site has refused each profile's login.
+    refused: HashMap<String, u8>,
 }
 
 impl<R: Resolve> Session<R> {
@@ -152,6 +181,7 @@ impl<R: Resolve> Session<R> {
             runtime: None,
             sockets: HashMap::new(),
             chain: 0,
+            refused: HashMap::new(),
         }
     }
 
@@ -311,20 +341,7 @@ impl<R: Resolve> Session<R> {
                 secret,
             } => {
                 let id = self.resolve(reference)?;
-                self.require_text_field(id)?;
-                let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::SecretOrigin)?;
-                let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
-                if p.secret(secret).is_none() {
-                    return Err(ActError::UnknownSecret);
-                }
-                if !p.allows(&origin) {
-                    return Err(ActError::SecretOrigin);
-                }
-                self.log_action("fill_secret", &format!("{reference} {profile}/{secret}"));
-                self.secret_fields
-                    .insert(id, (profile.clone(), secret.clone()));
-                self.typed.insert(id, Value::Secret(secret.clone()));
-                let navigated = self.script_changed(id)?;
+                let navigated = self.type_secret(id, profile, secret, reference)?;
                 Ok(self.outcome(navigated))
             }
             Action::Select { reference, option } => {
@@ -374,7 +391,7 @@ impl<R: Resolve> Session<R> {
                 let form = form::owner(&page.document, id)
                     .ok_or(ActError::NotApplicable("the field is not in a form"))?;
                 let button = form::default_button(&page.document, form);
-                self.submit(form, button)
+                self.request_submit(form, button)
             }
             Action::Submit { reference } => {
                 let id = self.resolve(reference)?;
@@ -386,9 +403,34 @@ impl<R: Resolve> Session<R> {
                     form::owner(&page.document, id)
                         .ok_or(ActError::NotApplicable("not in a form"))?
                 };
-                self.submit(form, None)
+                self.request_submit(form, None)
             }
         }
+    }
+
+    /// Type a profile's secret into a field, on a page the profile allows. `shown` names the
+    /// field in the log.
+    fn type_secret(
+        &mut self,
+        id: NodeId,
+        profile: &str,
+        secret: &str,
+        shown: &str,
+    ) -> Result<bool, ActError> {
+        self.require_text_field(id)?;
+        let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::SecretOrigin)?;
+        let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
+        if p.secret(secret).is_none() {
+            return Err(ActError::UnknownSecret);
+        }
+        if !p.allows(&origin) {
+            return Err(ActError::SecretOrigin);
+        }
+        self.log_action("fill_secret", &format!("{shown} {profile}/{secret}"));
+        self.secret_fields
+            .insert(id, (profile.to_owned(), secret.to_owned()));
+        self.typed.insert(id, Value::Secret(secret.to_owned()));
+        self.script_changed(id)
     }
 
     fn resolve(&self, reference: &str) -> Result<NodeId, ActError> {
@@ -578,6 +620,15 @@ impl<R: Resolve> Session<R> {
         target.set_fragment(None);
         let post = attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
 
+        let password_typed = form::controls(doc, form).into_iter().any(|c| {
+            self.secret_fields.contains_key(&c)
+                && doc
+                    .attr(c, "type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("password"))
+        });
+        if !post && password_typed {
+            return Err(ActError::SecretInAddress);
+        }
         let fields = form::collect(doc, form, submitter, &self.typed, &self.secret_fields);
         let page_origin = Origin::of(&page.url).map_err(|_| ActError::SecretOrigin)?;
         let target_origin = Origin::of(&target).map_err(|_| ActError::SecretOrigin)?;

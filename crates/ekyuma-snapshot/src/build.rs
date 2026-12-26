@@ -98,6 +98,20 @@ fn hidden(e: &Element) -> bool {
     false
 }
 
+/// Whether a snapshot would show this element: nothing above it, itself included, is hidden.
+pub fn is_shown(doc: &Document, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at {
+        if let Some(e) = doc.element(node)
+            && (hidden(e) || skipped_tag(e.tag()))
+        {
+            return false;
+        }
+        at = doc.parent(node);
+    }
+    true
+}
+
 fn skipped_tag(tag: &str) -> bool {
     matches!(
         tag,
