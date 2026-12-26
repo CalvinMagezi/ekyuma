@@ -140,12 +140,22 @@ impl fmt::Display for ActError {
 
 impl std::error::Error for ActError {}
 
+mod history;
 mod picture;
 mod scripts;
 mod sign_in;
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
+
+/// Where a load goes in the history.
+enum Arrival {
+    New,
+    /// In place of the entry here.
+    Replace,
+    /// An entry being loaded again.
+    Entry(usize),
+}
 
 pub struct Session<R: Resolve> {
     connector: Connector,
@@ -158,7 +168,7 @@ pub struct Session<R: Resolve> {
     epoch: u32,
     typed: HashMap<NodeId, Value>,
     secret_fields: HashMap<NodeId, (String, String)>,
-    history: Vec<Url>,
+    history: history::History,
     previous: Option<Snapshot>,
     scripts_enabled: bool,
     runtime: Option<ScriptRuntime>,
@@ -205,7 +215,7 @@ impl<R: Resolve> Session<R> {
             epoch: 0,
             typed: HashMap::new(),
             secret_fields: HashMap::new(),
-            history: Vec::new(),
+            history: history::History::default(),
             previous: None,
             scripts_enabled: false,
             runtime: None,
@@ -248,7 +258,7 @@ impl<R: Resolve> Session<R> {
     }
 
     pub fn open(&mut self, url: &str) -> Result<Outcome, ActError> {
-        self.navigate(url, Request::get(), true)
+        self.navigate(url, Request::get(), Arrival::New)
     }
 
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
@@ -331,8 +341,7 @@ impl<R: Resolve> Session<R> {
         });
     }
 
-    fn navigate(&mut self, url: &str, req: Request, record: bool) -> Result<Outcome, ActError> {
-        let get = req.method == Method::Get;
+    fn navigate(&mut self, url: &str, req: Request, arrival: Arrival) -> Result<Outcome, ActError> {
         let page = load_request(
             &self.connector,
             &mut self.door,
@@ -343,11 +352,18 @@ impl<R: Resolve> Session<R> {
             Some(&mut self.jar),
         )
         .map_err(ActError::Load)?;
-        if record && get {
-            self.history.push(page.url.clone());
+        self.epoch += 1;
+        let entry = history::Entry {
+            url: page.url.clone(),
+            document: self.epoch,
+            state: None,
+        };
+        match arrival {
+            Arrival::New => self.history.push(entry),
+            Arrival::Replace => self.history.replace(entry),
+            Arrival::Entry(to) => self.history.arrive(to, self.epoch, entry.url),
         }
         self.page = Some(page);
-        self.epoch += 1;
         self.typed.clear();
         self.secret_fields.clear();
         self.previous = None;
@@ -363,22 +379,8 @@ impl<R: Resolve> Session<R> {
         match action {
             Action::Back => {
                 self.log_action("back", "");
-                if self.history.len() < 2 {
-                    return Err(ActError::NoHistory);
-                }
-                let here = self.history.pop().expect("checked above");
-                let prev = self.history.pop().expect("checked above");
-                let epoch = self.epoch;
-                let went = self.navigate(prev.as_str(), Request::get(), true);
-                // A page that never arrived leaves the history as it was. One that arrived and then
-                // moved on to something that failed did arrive.
-                if let Err(ActError::Load(_)) = &went
-                    && self.epoch == epoch
-                {
-                    self.history.push(prev);
-                    self.history.push(here);
-                }
-                went
+                let to = self.history.step(-1).ok_or(ActError::NoHistory)?;
+                self.traverse(to)
             }
             Action::Click { reference } => {
                 let id = self.resolve(reference)?;
@@ -592,7 +594,8 @@ impl<R: Resolve> Session<R> {
                     .attr("href")
                     .ok_or(ActError::NotApplicable("a link without a target"))?;
                 let target = page
-                    .url
+                    .document
+                    .base_url(&page.url)
                     .join(href.trim())
                     .map_err(|_| ActError::NotApplicable("a link with an unusable target"))?;
                 let mut here = page.url.clone();
@@ -600,10 +603,13 @@ impl<R: Resolve> Session<R> {
                 here.set_fragment(None);
                 there.set_fragment(None);
                 if here == there {
+                    if target.fragment().is_some() && target != page.url {
+                        return self.follow_fragment(target);
+                    }
                     return Ok(self.outcome(false));
                 }
                 let req = self.with_referer(Request::get(), &target);
-                self.navigate(target.as_str(), req, true)
+                self.navigate(target.as_str(), req, Arrival::New)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
                 let Some(form) = form::owner(doc, id) else {
@@ -671,7 +677,8 @@ impl<R: Resolve> Session<R> {
         let action = attr("formaction", "action").filter(|a| !a.trim().is_empty());
         let mut target = match action {
             Some(a) => page
-                .url
+                .document
+                .base_url(&page.url)
                 .join(a.trim())
                 .map_err(|_| ActError::NotApplicable("the form's target is unusable"))?,
             None => page.url.clone(),
@@ -733,7 +740,7 @@ impl<R: Resolve> Session<R> {
         }
         let url = target.to_string();
         let before = self.door.link().sent_bytes();
-        let answer = self.navigate(&url, req, !post);
+        let answer = self.navigate(&url, req, Arrival::New);
         let left = self.door.link().sent_bytes() > before;
         let lost = match &answer {
             Err(ActError::Load(LoadError::Fetch(FetchError::Link(d)))) => Some(*d),

@@ -14,4 +14,4 @@ What `ekyuma-act` does not do yet, each one a known gap rather than a surprise:
   by the browser before sending and a server must check anyway.
 - **Forms:** `multipart/form-data` (file upload) and `text/plain` are refused as unsupported; image
   submit buttons send no coordinates; `dirname` fields are not added.
-- **History** is a list of GET addresses that `back` fetches again, not a page cache.
+- **History** is in `history-limits.md`.

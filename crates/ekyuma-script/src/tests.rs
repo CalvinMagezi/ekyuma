@@ -344,7 +344,10 @@ fn location_reads_from_the_page_address() {
 #[test]
 fn setting_location_asks_for_a_navigation_and_does_nothing_else() {
     let (_rt, r) = run("<body><script>location.href = '/next';</script></body>");
-    assert_eq!(r.navigation.as_deref(), Some("/next"));
+    assert_eq!(
+        r.navigation.as_deref(),
+        Some("https://app.example.com/next")
+    );
 }
 
 #[test]

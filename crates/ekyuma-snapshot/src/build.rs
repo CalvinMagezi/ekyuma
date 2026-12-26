@@ -26,7 +26,9 @@ const MAX_DEPTH: usize = 400;
 
 struct Ctx<'a> {
     doc: &'a Document,
-    base: &'a Url,
+    base: Url,
+    /// The document's own address: where a form with no action goes, whatever the base says.
+    url: &'a Url,
     epoch: u32,
     overrides: &'a Overrides,
     refs: HashMap<String, NodeId>,
@@ -35,7 +37,8 @@ struct Ctx<'a> {
 pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) -> Snapshot {
     let mut cx = Ctx {
         doc,
-        base: url,
+        base: doc.base_url(url),
+        url,
         epoch,
         overrides,
         refs: HashMap::new(),
@@ -399,7 +402,10 @@ fn visit(
             n.reference = Some(r);
             n.href = e
                 .attr("action")
-                .and_then(|a| cx.base.join(a.trim()).ok())
+                .and_then(|a| match a.trim() {
+                    "" => Some(cx.url.clone()),
+                    a => cx.base.join(a).ok(),
+                })
                 .map(|u| display_url(&u));
             walk_children(cx, id, &here, depth + 1, &mut n.children);
             merge_text(&mut n.children);
