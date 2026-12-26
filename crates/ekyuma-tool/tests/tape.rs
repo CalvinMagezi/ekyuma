@@ -12,6 +12,9 @@ use std::thread;
 use serde_json::{Value, json};
 
 /// With the marks that each way of writing it back changes.
+/// A login name that a page writes into its own form, so a played page holds its label.
+const USER: &str = "sam-CANARY";
+/// With the marks that each way of writing it back changes.
 const PASS: &str = "pa&ss \"w~d<CANARY>";
 
 /// An app that echoes the password it was sent, sets a session cookie, and counts its visitors.
@@ -54,7 +57,9 @@ fn app() -> (u16, Arc<AtomicUsize>) {
             } else {
                 format!(
                     "<p>visit {n}</p><form method=post action=/session>\
-                     <input name=pass type=password aria-label=pass><button>Sign in</button></form>"
+                     <input name=pass type=password aria-label=pass><button>Sign in</button></form>\
+                     <form action=/find><input type=hidden name=u value=\"{USER}\">\
+                     <button>Find me</button></form>"
                 )
             };
             let _ = write!(
@@ -125,16 +130,22 @@ fn journey(args: &[&str], port: u16) -> (String, String) {
     let mut w = Worker::start(args);
     let init = w.ask(json!({"id":1,"op":"init",
         "policy":{"scope":"listed","allow_private":[origin]},
-        "profiles":[{"name":"app","origins":[origin],"secrets":{"pass":PASS}}]}));
+        "profiles":[{"name":"app","origins":[origin],"secrets":{"user":USER,"pass":PASS}}]}));
     assert!(init.get("error").is_none(), "{init}");
     let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+    assert!(open.get("error").is_none(), "{open}");
+    let before = w.snapshot();
+    let find = reference(&before, "Find me");
+    let found = w.ask(json!({"id":6,"op":"act","action":{"type":"click","reference":find}}));
+    assert!(found.get("error").is_none(), "{found}");
+    let open = w.ask(json!({"id":7,"op":"open","url":format!("{origin}/")}));
     assert!(open.get("error").is_none(), "{open}");
     let before = w.snapshot();
     let field = reference(&before, "textbox");
     let filled = w.ask(json!({"id":3,"op":"act","action":
         {"type":"fill_secret","reference":field,"profile":"app","secret":"pass"}}));
     assert!(filled.get("error").is_none(), "{filled}");
-    let button = reference(&w.snapshot(), "button");
+    let button = reference(&w.snapshot(), "Sign in");
     let clicked = w.ask(json!({"id":4,"op":"act","action":{"type":"click","reference":button}}));
     assert!(clicked.get("error").is_none(), "{clicked}");
     (before, w.snapshot())
@@ -152,7 +163,7 @@ fn a_recorded_run_plays_again_without_the_app_and_holds_no_login() {
     let file = temp("journey");
     let path = file.to_str().unwrap();
     let first = journey(&["--record", path], port);
-    assert!(first.0.contains("visit 1"), "{}", first.0);
+    assert!(first.0.contains("visit 3"), "{}", first.0);
     assert!(first.1.contains("you sent"), "{}", first.1);
     let requests = asked.load(Ordering::SeqCst);
 

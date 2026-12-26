@@ -2,28 +2,51 @@
 //! inside another, or two that overlap, leave nothing of either behind.
 
 use crate::Secret;
+use std::borrow::Cow;
 
-/// `data` with every spelling of every secret replaced by its label. Where spellings touch the same
-/// bytes, the whole stretch is replaced, by the label of the longest.
+/// `data` with every secret replaced by its label, however it is written: as it is, in base64, or
+/// under the escapes of HTML, JSON, an address or a form, one inside another. A label written under
+/// those escapes becomes the plain label. Where finds touch the same bytes, the whole stretch is
+/// replaced, by the label of the longest.
 pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
-    let mut found: Vec<(usize, usize, &Secret)> = Vec::new();
-    for secret in secrets {
-        for spelling in spellings(secret.expose()) {
-            let needle = spelling.as_bytes();
-            let first = needle[0];
-            let mut at = 0;
-            while let Some(step) = data[at..].iter().position(|b| *b == first) {
-                at += step;
-                if data[at..].starts_with(needle) {
-                    found.push((at, at + needle.len(), secret));
-                }
-                at += 1;
+    let needles: Vec<(Vec<u8>, &Secret)> = secrets
+        .iter()
+        .filter(|secret| !secret.expose().is_empty())
+        .flat_map(|secret| {
+            [
+                secret.expose().as_bytes().to_vec(),
+                base64(secret.expose().as_bytes()).into_bytes(),
+                secret.redacted().into_bytes(),
+            ]
+            .map(|needle| (needle, *secret))
+        })
+        .collect();
+    if needles.is_empty() {
+        return data.to_vec();
+    }
+    let mut found = Vec::new();
+    let raw = View::of(data);
+    raw.find(&needles, &mut found);
+    // A form's `+` is a space before its `%2B` is a plus, so that order is tried too.
+    for order in [
+        &[entity, json, percent][..],
+        &[entity, json, plus, percent],
+        &[json, entity],
+    ] {
+        let mut view = None;
+        for escape in order {
+            if let Some(read) = view.as_ref().unwrap_or(&raw).read(*escape) {
+                read.find(&needles, &mut found);
+                view = Some(read);
             }
         }
     }
-    if found.is_empty() {
-        return data.to_vec();
-    }
+    replace(data, found)
+}
+
+type Find<'a> = (usize, usize, &'a Secret);
+
+fn replace(data: &[u8], mut found: Vec<Find<'_>>) -> Vec<u8> {
     found.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     let mut out = Vec::with_capacity(data.len());
     let mut done = 0;
@@ -48,72 +71,161 @@ pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The ways a page or a server writes a value back: as it is, in an address, in a form's body, in
-/// HTML, in JSON and in base64. None is empty.
-fn spellings(value: &str) -> Vec<String> {
-    if value.is_empty() {
-        return Vec::new();
+/// What an escape at the start of some bytes stands for, and how many bytes it takes.
+type Escape = fn(&[u8]) -> Option<(usize, Chars)>;
+
+/// Up to one character's worth of bytes.
+struct Chars([u8; 4], usize);
+
+impl Chars {
+    fn byte(b: u8) -> Self {
+        Self([b, 0, 0, 0], 1)
     }
-    let mut all = vec![value.to_owned(), base64(value.as_bytes())];
-    // What is left alone by us, by a form, and by `encodeURIComponent`.
-    for (plain, space_as_plus) in [("-._~", false), ("*-._", true), ("-_.!~*'()", false)] {
-        for lower in [false, true] {
-            all.push(percent_encode(value, plain, space_as_plus, lower));
-        }
+
+    fn of(c: char) -> Self {
+        let mut bytes = [0; 4];
+        let len = c.encode_utf8(&mut bytes).len();
+        Self(bytes, len)
     }
-    let amp = value.replace('&', "&amp;");
-    let tags = amp.replace('<', "&lt;").replace('>', "&gt;");
-    let quoted = tags.replace('"', "&quot;");
-    all.push(quoted.replace('\'', "&#39;"));
-    all.push(quoted.replace('\'', "&#x27;"));
-    all.push(amp.replace('"', "&quot;"));
-    all.push(quoted);
-    all.push(tags);
-    all.push(amp);
-    let json = json_escape(value);
-    all.push(json.replace('/', "\\/"));
-    all.push(
-        json.replace('<', "\\u003c")
-            .replace('>', "\\u003e")
-            .replace('&', "\\u0026"),
-    );
-    all.push(json);
-    all.sort_unstable();
-    all.dedup();
-    all
 }
 
-fn percent_encode(s: &str, plain: &str, space_as_plus: bool, lower: bool) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || plain.as_bytes().contains(&b) {
-            out.push(b as char);
-        } else if space_as_plus && b == b' ' {
-            out.push('+');
-        } else if lower {
-            out.push_str(&format!("%{b:02x}"));
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
+/// The data as it reads once some escapes are undone, and which of its bytes each came from.
+struct View<'d> {
+    bytes: Cow<'d, [u8]>,
+    /// Empty for the data itself, where each byte came from its own place.
+    from: Vec<(u32, u32)>,
 }
 
-/// The inside of a JSON string.
-fn json_escape(s: &str) -> String {
-    let mut out = String::new();
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c < ' ' => out.push_str(&format!("\\u{:04x}", u32::from(c))),
-            c => out.push(c),
+impl<'d> View<'d> {
+    fn of(data: &'d [u8]) -> Self {
+        Self {
+            bytes: Cow::Borrowed(data),
+            from: Vec::new(),
         }
     }
-    out
+
+    /// Where byte `at` of the view starts and ends in the data.
+    fn span(&self, at: usize) -> (usize, usize) {
+        match self.from.get(at) {
+            Some(&(start, end)) => (start as usize, end as usize),
+            None => (at, at + 1),
+        }
+    }
+
+    /// This view with `escape` undone, or nothing when it has none.
+    fn read(&self, escape: Escape) -> Option<View<'static>> {
+        let mut at = 0;
+        // Most data has no escape of a kind at all, and then nothing is built.
+        while at < self.bytes.len() && escape(&self.bytes[at..]).is_none() {
+            at += 1;
+        }
+        if at == self.bytes.len() {
+            return None;
+        }
+        let mut bytes = self.bytes[..at].to_vec();
+        let mut from: Vec<(u32, u32)> = (0..at).map(|i| pair(self.span(i))).collect();
+        while at < self.bytes.len() {
+            if let Some((taken, chars)) = escape(&self.bytes[at..]) {
+                let span = pair((self.span(at).0, self.span(at + taken - 1).1));
+                for b in &chars.0[..chars.1] {
+                    bytes.push(*b);
+                    from.push(span);
+                }
+                at += taken;
+            } else {
+                bytes.push(self.bytes[at]);
+                from.push(pair(self.span(at)));
+                at += 1;
+            }
+        }
+        Some(View {
+            bytes: Cow::Owned(bytes),
+            from,
+        })
+    }
+
+    fn find<'a>(&self, needles: &[(Vec<u8>, &'a Secret)], found: &mut Vec<Find<'a>>) {
+        for (needle, secret) in needles {
+            let first = needle[0];
+            let mut at = 0;
+            while let Some(step) = self.bytes[at..].iter().position(|b| *b == first) {
+                at += step;
+                if self.bytes[at..].starts_with(needle) {
+                    let (start, end) = (self.span(at).0, self.span(at + needle.len() - 1).1);
+                    found.push((start, end, secret));
+                }
+                at += 1;
+            }
+        }
+    }
+}
+
+/// A span as it is kept. What is scrubbed is bounded by a run's byte budget, far below 4 GB.
+fn pair((start, end): (usize, usize)) -> (u32, u32) {
+    let small = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+    (small(start), small(end))
+}
+
+fn number(digits: &[u8], radix: u32) -> Option<u32> {
+    u32::from_str_radix(std::str::from_utf8(digits).ok()?, radix).ok()
+}
+
+/// `&amp;`, `&#34;`, `&#x27;` and their like.
+fn entity(s: &[u8]) -> Option<(usize, Chars)> {
+    let body = s.strip_prefix(b"&")?;
+    let end = body.iter().take(10).position(|b| *b == b';')?;
+    let c = match &body[..end] {
+        b"amp" => '&',
+        b"lt" => '<',
+        b"gt" => '>',
+        b"quot" => '"',
+        b"apos" => '\'',
+        [b'#', b'x' | b'X', hex @ ..] => char::from_u32(number(hex, 16)?)?,
+        [b'#', digits @ ..] => char::from_u32(number(digits, 10)?)?,
+        _ => return None,
+    };
+    Some((end + 2, Chars::of(c)))
+}
+
+/// The escapes of a JSON or script string.
+fn json(s: &[u8]) -> Option<(usize, Chars)> {
+    let c = match s.strip_prefix(b"\\")?.first()? {
+        b'"' => '"',
+        b'\'' => '\'',
+        b'\\' => '\\',
+        b'/' => '/',
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        b'u' => {
+            let unit = |at: usize| number(s.get(at..at + 4)?, 16);
+            let first = unit(2)?;
+            if let Some(c) = char::from_u32(first) {
+                return Some((6, Chars::of(c)));
+            }
+            // Half of a pair, for a character past the first 65,536.
+            let second = s.get(6..8).filter(|p| p == b"\\u").and_then(|_| unit(8))?;
+            let both = 0x10000 + (first.checked_sub(0xd800)? << 10) + second.checked_sub(0xdc00)?;
+            return Some((12, Chars::of(char::from_u32(both)?)));
+        }
+        _ => return None,
+    };
+    Some((2, Chars::of(c)))
+}
+
+fn percent(s: &[u8]) -> Option<(usize, Chars)> {
+    let hex = s.strip_prefix(b"%")?.get(..2)?;
+    if !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    Some((3, Chars::byte(u8::try_from(number(hex, 16)?).ok()?)))
+}
+
+/// A space in a form's body.
+fn plus(s: &[u8]) -> Option<(usize, Chars)> {
+    s.starts_with(b"+").then(|| (1, Chars::byte(b' ')))
 }
 
 fn base64(bytes: &[u8]) -> String {
@@ -153,6 +265,60 @@ mod tests {
             "my pa\\u0026ss~\\\"w/d",
         ] {
             assert_eq!(clean(&[&s], spelling), "[secret:p]", "{spelling}");
+        }
+    }
+
+    #[test]
+    fn escapes_of_every_kind_are_seen_through() {
+        let s = Secret::new("p", "pa\"ss'w+d \u{e9}/<K>");
+        for written in [
+            "pa&#34;ss&#39;w+d \u{e9}/&lt;K&gt;",
+            "pa&#x22;ss&apos;w&#43;d \u{e9}&#47;&#60;K&#62;",
+            r#"pa\"ss'w+d \u00e9\/<K>"#,
+            "&quot;pa\\&quot;ss&#x27;w+d \\u00e9/&lt;K&gt;&quot;",
+            "pa%22ss%27w%2Bd%20%C3%A9/%3cK%3e",
+            r#"\u0070a\u0022ss\u0027w+d \u00E9/\u003cK\u003e"#,
+        ] {
+            let out = clean(&[&s], written);
+            assert!(
+                !out.contains("ss") && out.contains("[secret:p]"),
+                "{written} {out}"
+            );
+        }
+        let face = Secret::new("f", "a\u{1f600}b");
+        assert_eq!(clean(&[&face], r"a\ud83d\ude00b"), "[secret:f]");
+        for broken in [
+            "\\u",
+            "\\ud800x",
+            "\\ud800\\u0000",
+            "&#99999999;",
+            "%",
+            "%+1",
+            "&",
+            "\\",
+        ] {
+            assert_eq!(clean(&[&face], broken), broken);
+        }
+    }
+
+    #[test]
+    fn a_form_body_with_both_a_plus_and_a_space() {
+        let s = Secret::new("p", "w+d x/y z");
+        for written in ["w%2Bd+x%2Fy+z", "w%2bd%20x/y%20z", "w+d%20x/y%20z"] {
+            assert_eq!(clean(&[&s], written), "[secret:p]", "{written}");
+        }
+    }
+
+    #[test]
+    fn a_label_under_escapes_becomes_the_plain_label() {
+        let user = Secret::new("my user", "sam");
+        for written in [
+            "?u=%5Bsecret%3Amy+user%5D",
+            "?u=%5Bsecret%3Amy%20user%5D",
+            "?u=[secret:my%20user]",
+            "?u=sam",
+        ] {
+            assert_eq!(clean(&[&user], written), "?u=[secret:my user]", "{written}");
         }
     }
 
