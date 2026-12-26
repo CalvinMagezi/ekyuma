@@ -55,7 +55,8 @@ impl From<FetchError> for LoadError {
     }
 }
 
-fn is_html(content_type: Option<&str>) -> bool {
+/// Whether an answer of this type is loaded as a page.
+pub fn is_html(content_type: Option<&str>) -> bool {
     match content_type {
         // No type: a browser looks at the bytes, and so do we, by parsing them.
         None => true,
@@ -142,6 +143,32 @@ pub fn load_request<R: Resolve>(
         content_type,
         headers: resp.headers,
         document: parse_html(&text).map_err(LoadError::Parse)?,
+    })
+}
+
+/// A page from a response that did not come over the network: a service worker's.
+pub fn page_from(
+    url: Url,
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: &str,
+) -> Result<Page, LoadError> {
+    let content_type = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+        .map(|(_, v)| v.clone());
+    if !is_html(content_type.as_deref()) {
+        return Err(LoadError::NotHtml {
+            status,
+            content_type: content_type.unwrap_or_default(),
+        });
+    }
+    Ok(Page {
+        url,
+        status,
+        content_type,
+        headers,
+        document: parse_html(body).map_err(LoadError::Parse)?,
     })
 }
 

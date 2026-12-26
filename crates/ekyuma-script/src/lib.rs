@@ -11,12 +11,16 @@
 //! are plain function pointers (this crate forbids `unsafe`, so no closures with captures). One
 //! runtime per thread; a second one is refused.
 
+mod cache;
 mod hooks;
 mod host;
 mod modules;
 mod net;
+mod worker;
 
+pub use cache::{CacheHandle, CacheStore};
 pub use net::{FetchRequest, FetchResponse, Net, WsEvent};
+pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, WorkerRequest};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -29,6 +33,9 @@ use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
 const IDB: &str = include_str!("idb.js");
+const CACHE: &str = include_str!("cache.js");
+const PAGE_WORKERS: &str = include_str!("page_workers.js");
+const WORKER: &str = include_str!("sw.js");
 
 /// Limits on what one run may record, so a page cannot grow the log without bound.
 const MAX_CONSOLE: usize = 200;
@@ -59,6 +66,8 @@ pub struct Config {
     pub history_from: String,
     /// Where the page's elements are. Without it everything measures zero.
     pub layout: Option<Layout>,
+    /// Service workers and caches.
+    pub service: Service,
 }
 
 /// Every element's box.
@@ -163,6 +172,7 @@ impl Default for Config {
             history_state: None,
             history_from: String::new(),
             layout: None,
+            service: Service::default(),
         }
     }
 }
@@ -292,6 +302,10 @@ pub(crate) struct State {
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
     pub next_fetch: u32,
+    pub host_calls: Vec<(u32, PageCall)>,
+    pub next_host_call: u32,
+    /// Set when this runtime is a service worker.
+    pub worker: Option<worker::WorkerState>,
     pub ws_ops: Vec<net::WsOp>,
     pub next_ws: u32,
     pub report: Report,
@@ -435,6 +449,16 @@ impl ScriptRuntime {
             return Err(ScriptError::Busy);
         }
         let no_run = HashSet::new();
+        let worker = cfg.service.worker.as_ref().map(|w| worker::WorkerState {
+            script: w.script.clone(),
+            scope: w.scope.clone(),
+            ..Default::default()
+        });
+        let last = if worker.is_some() {
+            WORKER
+        } else {
+            PAGE_WORKERS
+        };
         STATE.with(|s| {
             *s.borrow_mut() = Some(State {
                 doc,
@@ -446,6 +470,9 @@ impl ScriptRuntime {
                 no_run,
                 pending: Vec::new(),
                 next_fetch: 1,
+                host_calls: Vec::new(),
+                next_host_call: 0,
+                worker,
                 ws_ops: Vec::new(),
                 next_ws: 1,
                 report: Report::default(),
@@ -497,6 +524,8 @@ impl ScriptRuntime {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(IDB)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             });
@@ -681,6 +710,7 @@ impl ScriptRuntime {
             }
             let code = match src {
                 Some(Ok(u)) => match net.fetch(FetchRequest {
+                    destination: "script",
                     method: "GET".to_owned(),
                     url: u.to_string(),
                     headers: Vec::new(),
@@ -772,6 +802,7 @@ impl ScriptRuntime {
         });
         let (key, source) = match src {
             Some(Ok(u)) => match net.fetch(FetchRequest {
+                destination: "script",
                 method: "GET".to_owned(),
                 url: u.to_string(),
                 headers: Vec::new(),
@@ -953,6 +984,16 @@ impl ScriptRuntime {
         let mut r = self.take_report();
         r.timers_fired += fired as usize;
         r
+    }
+
+    /// How long until the next timer is due, if any is waiting.
+    pub(crate) fn next_due(&mut self) -> Option<u32> {
+        let due = self.eval("__ek.nextDue()").and_then(|v| v.as_number())?;
+        (due >= 0.0).then_some(due as u32)
+    }
+
+    pub(crate) fn array(&mut self, items: Vec<JsValue>) -> JsValue {
+        boa_engine::object::builtins::JsArray::from_iter(items, &mut self.ctx).into()
     }
 
     /// Whether timers are waiting.

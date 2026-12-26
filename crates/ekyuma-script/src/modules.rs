@@ -206,6 +206,7 @@ pub(crate) fn preload_hints(
             return;
         }
         if let Ok(r) = net.fetch(FetchRequest {
+            destination: "script",
             method: "GET".to_owned(),
             url: url.clone(),
             headers: Vec::new(),
@@ -271,6 +272,7 @@ pub(crate) fn prefetch(
                     continue;
                 }
                 match net.fetch(FetchRequest {
+                    destination: "script",
                     method: "GET".to_owned(),
                     url: next.clone(),
                     headers: Vec::new(),

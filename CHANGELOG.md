@@ -8,6 +8,8 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 - An arrow function inside another arrow function keeps the `this` of the method around it. Before, code like `rows.map((r) => r.map((c) => this.draw(c)))` failed, or read `undefined` without an error.
 - A computed class method name, `class K { [key]() {} }`, reads `key` correctly.
+- Apps with a service worker can be opened again with no connection. Service workers and the Cache API work as they do in a browser for the parts an offline app uses: install and update, `skipWaiting`, `clients.claim`, answering requests and page loads, and messages between the page and the worker.
+- Pages have `isSecureContext`, a `Request` can be read with `text()` and `json()`, and a `Response` has a `body`.
 - Pages have IndexedDB, and it is kept from one page of a site to the next. An app that caches its data there, as many offline-first apps do, can now be tested. idb-keyval, idb and Dexie behave as they do in Chromium.
 - `crypto.subtle` is now absent instead of empty, so a library that looks for it takes its fallback instead of failing.
 - `queueMicrotask` keeps working when a library replaces `Promise`.

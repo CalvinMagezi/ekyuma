@@ -40,6 +40,7 @@ impl Net for Canned {
                 headers: vec![("Content-Type".into(), "application/json".into())],
                 body: body.clone(),
                 url: req.url,
+                redirected: false,
             }),
             None => Err("refused by the policy door".into()),
         }
@@ -1226,6 +1227,7 @@ fn a_page_that_measures_for_ever_stops_being_laid_out() {
 }
 
 mod idb;
+mod workers;
 
 #[test]
 fn an_arrow_in_an_arrow_keeps_the_methods_this() {

@@ -5,10 +5,29 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
 - Nothing waits. `network_ms` is worked out from the bytes, one request after another, so it is high
   for a page a browser would load in parallel. A page's own timers never see the delay.
 - A slow link does not make a request time out, and a dropped one is lost before it is sent, never
-  after the server has it.
+  after the server has it. So a service worker that falls back to its cache after a few seconds
+  never does here: the network answers first, however slow the link is called.
 - `data_kb` counts HTTP bytes without TLS or TCP. Ekyuma asks for gzip and not Brotli, so a site
   that sends a phone browser Brotli costs a little more here.
-- There is no HTTP cache and no service worker, so a page cannot yet be loaded again offline.
+- There is no HTTP cache. A page loads again offline only through its service worker, as in a
+  browser with an empty cache.
+- Service workers and the Cache API keep text: a cached image or font comes back damaged, so a
+  worker's copy of one is left unused. A worker may read up to 8 MB in one answer, and an origin's
+  caches hold 48 MB. They last as long as the run.
+- A worker runs only while it is asked something. It has no `importScripts` (which rules out apps
+  built to load Workbox that way), no module workers, no IndexedDB, no WebSocket, no push,
+  notifications or background sync. `register` answers once the worker has installed, where a
+  browser answers sooner. A page's request does not say what it is for beyond `script`, so a worker
+  that routes by `destination` sees a module script as `no-cors`. A form sent with POST goes straight to
+  the server, so a worker never sees what was typed into a form.
+- When a redirect leads where a worker fetched, the page is sent there and asked for it again, so
+  a server sees that request twice. An address that works only once shows the second answer.
+- A worker is not given another origin's page that a redirect led to, only the redirect. A browser
+  would give it one whose server allows that, and the worker could serve it under its own address.
+  Cache Storage, which the page shares with its worker, keeps only the redirect too.
+- A server that sends a password back in its answer shows the page the real value, and a page or a
+  worker can keep it. The snapshot and the log still blank it. A worker's Cache Storage now carries
+  it to the origin's next page.
 - `localStorage`, `sessionStorage` and IndexedDB are carried between pages of an origin, in memory.
   They end with the run, so a phone that loses power cannot be tested.
 - IndexedDB runs in the page. It holds 8 million characters and runs 100,000 requests a page, far
