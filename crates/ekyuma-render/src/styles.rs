@@ -1,15 +1,16 @@
 //! What a page's stylesheets keep from view. The same engine as the picture styles the page, and the
 //! answer is which elements a person would not see. Nothing is painted.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use blitz_html::HtmlDocument;
-use ekyuma_dom::{Document, NodeId};
+use ekyuma_dom::{Document, ElementBox, NodeId};
 use style::computed_values::visibility::T as Visibility;
+use style_traits::ToCss as _;
 use url::Url;
 
-use crate::prepare::readable;
-use crate::{Options, RenderError, load, on_big_stack};
+use crate::prepare::{close_selects, readable};
+use crate::{Options, RenderError, UA_EXTRA, load, on_big_stack};
 
 /// Ties an element of the engine's copy back to the element it was made from.
 const TAG: &str = "data-ek-n";
@@ -17,6 +18,9 @@ const TAG: &str = "data-ek-n";
 /// Past these a page is not styled: the pass runs for every snapshot, and its cost grows with both.
 const MAX_ELEMENTS: usize = 20_000;
 const MAX_CSS: usize = 2 << 20;
+/// Inline elements given a rectangle. The engine finds each by going through its whole paragraph,
+/// so a paragraph of thousands would take seconds. The ones past this have none.
+const MAX_INLINE: u32 = 2_000;
 
 /// The elements a page's styles keep from view.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -35,6 +39,37 @@ pub fn unseen_by_style(
     base_url: &str,
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Option<Unseen>, RenderError> {
+    laid_out(document, base_url, fetch, None, |doc, ids, missing| {
+        Unseen {
+            hidden: collect(doc, ids),
+            missing,
+        }
+    })
+}
+
+/// Lay `document` out as [`unseen_by_style`] styles it, and say where each element is. A page with
+/// no styles of its own is laid out too, the way a browser shows it.
+pub fn element_boxes(
+    document: &Document,
+    base_url: &str,
+    fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<HashMap<NodeId, ElementBox>, RenderError> {
+    laid_out(document, base_url, fetch, Some(UA_EXTRA), |doc, ids, _| {
+        boxes(doc, ids)
+    })
+    .map(Option::unwrap_or_default)
+}
+
+/// Style and lay out a copy of the page and `read` the result. `ids` names the element of
+/// `document` that each tag in the copy was made from. `None` when there is nothing to read.
+fn laid_out<T: Send>(
+    document: &Document,
+    base_url: &str,
+    fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    // Given for measuring: the picture's own defaults, and a page with no styles is laid out too.
+    measuring: Option<&'static str>,
+    read: impl FnOnce(&HtmlDocument, &[NodeId], u32) -> T + Send,
+) -> Result<Option<T>, RenderError> {
     let Ok(base) = Url::parse(base_url) else {
         return Ok(None);
     };
@@ -120,11 +155,14 @@ pub fn unseen_by_style(
         copy.set_attr(id, TAG, &ids.len().to_string());
         ids.push(id);
     }
-    if !styled {
+    if !styled && measuring.is_none() {
         return Ok(None);
     }
     if ids.len() > MAX_ELEMENTS || inline > MAX_CSS {
         return Err(RenderError::Failed);
+    }
+    if measuring.is_some() {
+        close_selects(&mut copy);
     }
     let html = copy.outer_html(copy.root());
     on_big_stack(fetch, move |fetch| {
@@ -148,11 +186,15 @@ pub fn unseen_by_style(
             }
             got
         };
-        let (doc, _) = load(&html, base_url, Options::default(), &[], &mut only_sheets);
-        Ok(Some(Unseen {
-            hidden: collect(&doc, &ids),
-            missing: u32::try_from(missing.len()).unwrap_or(u32::MAX),
-        }))
+        let (doc, _) = load(
+            &html,
+            base_url,
+            Options::default(),
+            measuring.as_slice(),
+            &mut only_sheets,
+        );
+        let missing = u32::try_from(missing.len()).unwrap_or(u32::MAX);
+        Ok(Some(read(&doc, &ids, missing)))
     })
 }
 
@@ -338,4 +380,69 @@ fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> HashSet<NodeId> {
         stack.extend(node.children.iter().map(|c| (*c, gone)));
     }
     hidden
+}
+
+/// Every tagged element's box. The root element answers for the window, as it does in a browser.
+fn boxes(doc: &HtmlDocument, ids: &[NodeId]) -> HashMap<NodeId, ElementBox> {
+    let window = Options::default();
+    let root = doc.root_element().id;
+    let mut out = HashMap::new();
+    let mut inline = 0;
+    let mut stack = vec![(root, false)];
+    while let Some((id, mut gone)) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        if let Some(element) = node.element_data() {
+            let styles = node.primary_styles();
+            gone |= styles
+                .as_ref()
+                .is_none_or(|s| s.get_box().get_display().is_none());
+            let display = styles.as_ref().map_or_else(
+                || "none".to_owned(),
+                |s| s.get_box().get_display().to_css_string(),
+            );
+            let mut found = ElementBox {
+                // `display: contents` has children on screen and no box of its own.
+                shown: !gone && display != "contents",
+                position: styles.as_ref().map_or_else(
+                    || "static".to_owned(),
+                    |s| s.get_box().position.to_css_string(),
+                ),
+                visible: styles
+                    .as_ref()
+                    .is_none_or(|s| s.get_inherited_box().visibility == Visibility::Visible),
+                display,
+                ..ElementBox::default()
+            };
+            inline += u32::from(found.display == "inline");
+            if found.shown && (found.display != "inline" || inline <= MAX_INLINE) {
+                if let Some(r) = doc.get_client_bounding_rect(id) {
+                    found.rect = [r.x, r.y, r.width, r.height];
+                }
+                if let Some(r) = doc.offset_rect(id) {
+                    found.offset = [r.x, r.y, r.width, r.height];
+                }
+                found.client = [node.client_width().into(), node.client_height().into()];
+                found.scroll = [node.scroll_width().into(), node.scroll_height().into()];
+                if id == root {
+                    found.client = [window.width.into(), window.height.into()];
+                    found.scroll = [
+                        found.scroll[0].max(window.width.into()),
+                        found.scroll[1].max(window.height.into()),
+                    ];
+                }
+            }
+            if let Some(ours) = element
+                .attrs()
+                .iter()
+                .find(|a| &*a.name.local == TAG)
+                .and_then(|a| ids.get(a.value.parse::<usize>().ok()?))
+            {
+                out.insert(*ours, found);
+            }
+        }
+        stack.extend(node.children.iter().map(|c| (*c, gone)));
+    }
+    out
 }

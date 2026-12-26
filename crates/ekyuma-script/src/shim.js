@@ -265,6 +265,12 @@ class EventTarget {
     };
   }
 
+  // Where an element is, when the host lays pages out. Without that there is no answer, and
+  // everything measures zero.
+  function boxOf(el) {
+    const b = N('box', el.__id);
+    return b === null ? null : { shown: b[0], x: b[1], y: b[2], width: b[3], height: b[4], left: b[5], top: b[6], offsetWidth: b[7], offsetHeight: b[8], clientWidth: b[9], clientHeight: b[10], scrollWidth: b[11], scrollHeight: b[12], display: b[13], visible: b[14], position: b[15] };
+  }
   class Element extends Node {
     get tagName() { return N('tag', this.__id).toUpperCase(); }
     get localName() { return N('tag', this.__id); }
@@ -331,7 +337,8 @@ class EventTarget {
     focus() {}
     blur() {}
     scrollIntoView() {}
-    getBoundingClientRect() { return { x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }; }
+    getBoundingClientRect() { const b = boxOf(this); return b ? new g.DOMRect(b.x, b.y, b.width, b.height) : new g.DOMRect(); }
+    getClientRects() { const b = boxOf(this); return b && b.shown ? [new g.DOMRect(b.x, b.y, b.width, b.height)] : []; }
     get value() { const v = N('getvalue', this.__id); return v === null ? (this.localName === 'textarea' ? this.textContent : (N('attr', this.__id, 'value') ?? '')) : v; }
     set value(v) { N('setvalue', this.__id, String(v)); }
     get checked() { const c = N('getchecked', this.__id); return c === null ? N('attr', this.__id, 'checked') !== null : c; }
@@ -340,7 +347,12 @@ class EventTarget {
     get options() { return this.querySelectorAll('option'); }
     get selectedIndex() { const o = this.options; const v = this.value; return o.findIndex((x) => x.value === v); }
     submit() { N('submit', this.__id); }
-    get offsetWidth() { return 0; } get offsetHeight() { return 0; } get clientWidth() { return 0; } get clientHeight() { return 0; }
+    get offsetWidth() { return boxOf(this)?.offsetWidth ?? 0; } get offsetHeight() { return boxOf(this)?.offsetHeight ?? 0; }
+    get offsetLeft() { return boxOf(this)?.left ?? 0; } get offsetTop() { return boxOf(this)?.top ?? 0; }
+    get clientWidth() { return boxOf(this)?.clientWidth ?? 0; } get clientHeight() { return boxOf(this)?.clientHeight ?? 0; }
+    get scrollWidth() { return boxOf(this)?.scrollWidth ?? 0; } get scrollHeight() { return boxOf(this)?.scrollHeight ?? 0; }
+    // Pages ask this to learn whether an element is on screen at all, so it is the body or nothing.
+    get offsetParent() { const b = boxOf(this); return b && b.shown && b.position !== 'fixed' && this.localName !== 'body' && this.localName !== 'html' ? document.body : null; }
   }
   for (const spec of DOM_STRING_ATTRS) {
     const [prop, attr] = spec.includes(':') ? spec.split(':') : [spec, spec];
@@ -832,7 +844,12 @@ class EventTarget {
   g.screen = { width: 1280, height: 800, availWidth: 1280, availHeight: 800, colorDepth: 24 };
   g.innerWidth = 1280; g.innerHeight = 800; g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
   g.scrollTo = g.scroll = g.scrollBy = g.focus = g.blur = () => {};
-  g.getComputedStyle = () => ({ getPropertyValue: () => '', display: '', visibility: '' });
+  // Only what layout says: whether an element is shown, and how it is placed.
+  g.getComputedStyle = (el) => {
+    const b = el && typeof el.__id === 'number' ? boxOf(el) : null;
+    const known = b && b.display ? { display: b.display, visibility: b.visible ? 'visible' : 'hidden', position: b.position } : { display: '', visibility: '', position: '' };
+    return { ...known, getPropertyValue: (name) => (Object.prototype.hasOwnProperty.call(known, name) ? known[name] : '') };
+  };
   g.MediaQueryList = MediaQueryList;
   g.matchMedia = (q) => new MediaQueryList(q);
   g.MutationObserver = MutationObserver;
@@ -852,9 +869,25 @@ class EventTarget {
       };
     }
   };
-  // No layout: nothing resizes, and everything counts as inside the viewport (a page that renders
-  // rows only once they are "visible" would otherwise render none).
-  g.ResizeObserver = class ResizeObserver { constructor(cb) { this.cb = cb; } observe() {} unobserve() {} disconnect() {} };
+  // Nothing scrolls, so everything that is laid out counts as inside the viewport (a page that
+  // renders rows only once they are "visible" would otherwise render none). A size is told once,
+  // when the element is first watched: with no layout there is none to tell.
+  g.ResizeObserver = class ResizeObserver {
+    constructor(cb) { this.cb = cb; this.seen = new Set(); }
+    observe(el) {
+      if (this.seen.has(el)) return;
+      this.seen.add(el);
+      g.setTimeout(() => {
+        if (!this.seen.has(el)) return;
+        const b = boxOf(el);
+        if (!b || !b.shown) return;
+        const content = [{ inlineSize: b.clientWidth, blockSize: b.clientHeight }];
+        this.cb([{ target: el, contentRect: new g.DOMRect(0, 0, b.clientWidth, b.clientHeight), contentBoxSize: content, borderBoxSize: [{ inlineSize: b.offsetWidth, blockSize: b.offsetHeight }], devicePixelContentBoxSize: content }], this);
+      }, 0);
+    }
+    unobserve(el) { this.seen.delete(el); }
+    disconnect() { this.seen.clear(); }
+  };
   g.IntersectionObserver = class IntersectionObserver {
     constructor(cb, opts) { this.cb = cb; this.root = (opts && opts.root) || null; this.rootMargin = (opts && opts.rootMargin) || '0px'; this.thresholds = [0]; this.seen = new Set(); }
     observe(el) {

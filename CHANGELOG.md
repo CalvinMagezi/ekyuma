@@ -7,6 +7,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 ## Unreleased
 
 - Scripts can ask what size the screen is: `matchMedia` answers for a 1280 by 800 desktop. Before, every query was false, so an app chose its narrow layout.
+- Scripts can measure the page: `getBoundingClientRect`, `offsetWidth` and their neighbours, `getComputedStyle` display, visibility and position, and `ResizeObserver` answer from the page laid out with its stylesheets. Before, everything was zero.
 
 ## 0.1.10
 

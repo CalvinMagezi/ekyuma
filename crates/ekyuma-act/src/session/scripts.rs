@@ -559,10 +559,18 @@ impl<R: Resolve> Session<R> {
         if !self.scripts_enabled {
             return Ok(false);
         }
+        // As in a browser, the page's sheets are had before its scripts can measure anything.
+        #[cfg(feature = "screenshot")]
+        self.styled();
+        #[cfg(feature = "screenshot")]
+        let layout = Some(self.layout());
+        #[cfg(not(feature = "screenshot"))]
+        let layout = None;
         let Some(page) = self.page.as_ref() else {
             return Ok(false);
         };
         let cfg = Config {
+            layout,
             epoch_ms: EPOCH_BASE_MS + self.clock.now_ms() as i64,
             user_agent: "Ekyuma".to_owned(),
             online: self.door.link().network() != Network::Offline,

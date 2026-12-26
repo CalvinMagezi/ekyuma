@@ -24,7 +24,7 @@ use std::fmt;
 
 use boa_engine::context::time::{Clock, JsInstant};
 use boa_engine::{Context, JsValue, NativeFunction, Source, js_string};
-use ekyuma_dom::{Document, NodeId};
+use ekyuma_dom::{Document, ElementBox, NodeId};
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
@@ -56,6 +56,28 @@ pub struct Config {
     pub history_state: Option<String>,
     /// The address shown before the last move through history.
     pub history_from: String,
+    /// Where the page's elements are. Without it everything measures zero.
+    pub layout: Option<Layout>,
+}
+
+/// Every element's box.
+pub type Boxes = HashMap<NodeId, ElementBox>;
+
+/// Lays a page out, and answers `None` when it could not be done.
+pub type LayOut = dyn Fn(&Document) -> Option<Boxes>;
+
+/// The host's way of laying a page out.
+#[derive(Clone)]
+pub struct Layout {
+    pub lay_out: std::rc::Rc<LayOut>,
+    /// Changes when the host has more to lay out with, such as a sheet it has since fetched.
+    pub sheets: std::rc::Rc<dyn Fn() -> u64>,
+}
+
+impl std::fmt::Debug for Layout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Layout")
+    }
 }
 
 /// The most one of the two stores carries from a page to the next, in bytes: keys, values and a
@@ -123,6 +145,7 @@ impl Default for Config {
             history_index: 0,
             history_state: None,
             history_from: String::new(),
+            layout: None,
         }
     }
 }
@@ -259,6 +282,84 @@ pub(crate) struct State {
     /// Storage pairs the shim is handing over, and their size, counted past the cap.
     pub kept: Vec<(Units, Units)>,
     pub kept_bytes: usize,
+    /// Goes up when a box is ticked or a field written, which layout can see.
+    pub fields: u64,
+    /// The last layout, and what it was of: the tree, the fields and the sheets.
+    pub boxes: Boxes,
+    pub boxes_of: Option<(u64, u64, u64)>,
+    /// Nodes laid out so far, against [`MAX_LAID`].
+    pub laid: usize,
+}
+
+/// The most layout one page may ask for, counted in nodes laid out. A layout costs something however
+/// small the page, so it counts as at least [`MIN_LAID`]: 500 layouts of a small page, a hundred of
+/// a very large one. Counted, not timed, so a run repeats.
+const MAX_LAID: usize = 2_000_000;
+const MIN_LAID: usize = 4_000;
+
+impl State {
+    /// Where `node` is, or `None` when there is no saying. A page that changes and measures for
+    /// ever is told the last sizes that were worked out.
+    pub(crate) fn element_box(&mut self, node: NodeId) -> Option<ElementBox> {
+        let layout = self.cfg.layout.clone()?;
+        let now = (self.doc.revision(), self.fields, (layout.sheets)());
+        if self.boxes_of != Some(now) {
+            let cost = self.doc.len().max(MIN_LAID);
+            if self.laid.saturating_add(cost) > MAX_LAID {
+                let why = "layout asked for too often: sizes are out of date";
+                if !self.report.unsupported.contains(&why) {
+                    self.report.unsupported.push(why);
+                }
+                // What has appeared since has no size to be out of date.
+                return self.boxes.get(&node).cloned();
+            }
+            self.laid += cost;
+            self.boxes = (layout.lay_out)(&self.as_filled_in())?;
+            self.boxes_of = Some(now);
+        }
+        // One that is not in the page, or is inside a `template`, is nowhere.
+        Some(self.boxes.get(&node).cloned().unwrap_or_default())
+    }
+
+    /// The page with its fields as they are now, which the tree does not hold. A secret field is
+    /// not among them: its value is never here.
+    fn as_filled_in(&self) -> std::borrow::Cow<'_, Document> {
+        if self.checked.is_empty() && self.values.is_empty() {
+            return std::borrow::Cow::Borrowed(&self.doc);
+        }
+        // The copy has the same elements under the same numbers.
+        let mut page = self.doc.clone();
+        for (id, on) in &self.checked {
+            if *on {
+                page.set_attr(NodeId(*id), "checked", "");
+            } else {
+                page.remove_attr(NodeId(*id), "checked");
+            }
+        }
+        // Of what is written in fields only a `select`'s choice changes a size: the engine draws
+        // a text box and a text area the same whatever they hold.
+        for (id, value) in &self.values {
+            let id = NodeId(*id);
+            if self.doc.tag(id) != Some("select") {
+                continue;
+            }
+            for option in self.doc.descendants(id) {
+                if self.doc.tag(option) != Some("option") {
+                    continue;
+                }
+                let is = self.doc.attr(option, "value").map_or_else(
+                    || self.doc.text_content(option).trim().to_owned(),
+                    str::to_owned,
+                );
+                if is == *value {
+                    page.set_attr(option, "selected", "");
+                } else {
+                    page.remove_attr(option, "selected");
+                }
+            }
+        }
+        std::borrow::Cow::Owned(page)
+    }
 }
 
 thread_local! {
@@ -330,6 +431,10 @@ impl ScriptRuntime {
                 now_ms: 0,
                 kept: Vec::new(),
                 kept_bytes: 0,
+                fields: 0,
+                boxes: HashMap::new(),
+                boxes_of: None,
+                laid: 0,
             });
         });
         let modules = std::rc::Rc::new(modules::PageModules::default());
@@ -396,8 +501,13 @@ impl ScriptRuntime {
     ) {
         STATE.with(|s| {
             if let Some(st) = s.borrow_mut().as_mut() {
-                st.values = values.into_iter().map(|(n, v)| (n.0, v)).collect();
-                st.checked = checked.into_iter().map(|(n, v)| (n.0, v)).collect();
+                let values = values.into_iter().map(|(n, v)| (n.0, v)).collect();
+                let checked = checked.into_iter().map(|(n, v)| (n.0, v)).collect();
+                if st.values != values || st.checked != checked {
+                    st.values = values;
+                    st.checked = checked;
+                    st.fields += 1;
+                }
             }
         });
     }

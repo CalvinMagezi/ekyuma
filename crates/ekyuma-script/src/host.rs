@@ -417,7 +417,26 @@ fn dispatch(
         "setvalue" => {
             let n = node(args, 1, st)?;
             st.values.insert(n.0, two());
+            st.fields += 1;
             Ok(JsValue::undefined())
+        }
+        "box" => {
+            let n = node(args, 1, st)?;
+            let Some(b) = st.element_box(n) else {
+                return Ok(JsValue::null());
+            };
+            let numbers = b
+                .rect
+                .iter()
+                .chain(&b.offset)
+                .chain(&b.client)
+                .chain(&b.scroll);
+            let mut list = vec![JsValue::from(b.shown)];
+            list.extend(numbers.map(|v| JsValue::from(*v)));
+            list.push(string(&b.display));
+            list.push(JsValue::from(b.visible));
+            list.push(string(&b.position));
+            Ok(boa_engine::object::builtins::JsArray::from_iter(list, ctx).into())
         }
         "getchecked" => {
             let n = node(args, 1, st)?;
@@ -430,6 +449,7 @@ fn dispatch(
             let n = node(args, 1, st)?;
             let b = args.get(2).is_some_and(JsValue::to_boolean);
             st.checked.insert(n.0, b);
+            st.fields += 1;
             Ok(JsValue::undefined())
         }
         "log" => {

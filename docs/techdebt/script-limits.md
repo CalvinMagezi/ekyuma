@@ -6,6 +6,17 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   `screenshot` asks for. Its `change` never fires, because the window never changes.
   `calc()` in a query is not worked out, and the stylesheet engine knows fewer preferences than
   `matchMedia` does (see `visibility-limits.md`).
+- **Measuring is a layout of the page as the screenshot engine draws it**, at 1280 by 800, and only
+  in a build with the `screenshot` feature. What it gets wrong: nothing scrolls, so a rectangle is
+  from the top of the page; a `ResizeObserver` is told a size once, when it starts watching, and its
+  `contentRect` includes the padding; `offsetParent` is the body or nothing, though `offsetLeft` and
+  `offsetTop` are from the true offset parent; `getComputedStyle` knows only `display`,
+  `visibility` and `position`; a sheet a script adds is not seen until a snapshot has fetched it; text fields and
+  buttons with no size of their own come out a few pixels off a browser's, a bare text field much wider. A page that
+  changes and measures over and over is laid out again each time, up to 500 times (fewer for a very
+  large page), and is then told the last sizes (the log says so). Past 2,000 inline elements, the
+  rest have no rectangle. An `IntersectionObserver` still says everything is in view. A text
+  area is as tall as its `rows`, whatever is in it.
 - **No wall clock budget per script.** Boa has a loop iteration limit (5,000,000) and a recursion
   limit (256), which stop `while (true) {}` and runaway recursion. Nested loops can still burn CPU for
   a long time inside those limits; the worker's `RLIMIT_CPU` is the backstop. A cooperative deadline

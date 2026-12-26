@@ -107,6 +107,7 @@ impl Node {
 pub struct Document {
     pub(crate) nodes: Vec<Node>,
     pub(crate) quirks: bool,
+    pub(crate) revision: u64,
 }
 
 impl Document {
@@ -116,6 +117,12 @@ impl Document {
 
     pub fn len(&self) -> usize {
         self.nodes.len()
+    }
+
+    /// Goes up with every change to the tree, an attribute or a text, so that something worked out
+    /// from the page knows when to work it out again.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     pub fn is_empty(&self) -> bool {
