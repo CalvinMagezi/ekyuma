@@ -489,7 +489,8 @@ class EventTarget {
     get port() { return part('port'); }, get pathname() { return part('pathname'); },
     get search() { return part('search'); }, get hash() { return part('hash'); },
     set href(v) { goTo(String(v), false); },
-    set hash(v) { const h = String(v); goTo(h.startsWith('#') ? h : '#' + h, false); },
+    // Alone among these, the fragment setter goes from the page's own address, not its base.
+    set hash(v) { const h = String(v); goTo(h.startsWith('#') ? h : '#' + h, false, true); },
     assign(v) { goTo(String(v), false); }, replace(v) { goTo(String(v), true); }, reload() {}, toString() { return part('href'); },
   };
 
@@ -531,11 +532,11 @@ class EventTarget {
     timers.push({ id: nextTimer++, at: now, fn: changed, a: [], every: -1 });
   }
   // A change of fragment alone loads nothing.
-  function goTo(to, replace) {
+  function goTo(to, replace, fromAddress) {
     const before = part('href');
     const bare = (u) => u.indexOf('#') < 0 ? u : u.slice(0, u.indexOf('#'));
     let next;
-    try { next = N('urlparse', to, to.startsWith('#') ? before : N('base'))[0]; } catch (_e) { next = null; }
+    try { next = N('urlparse', to, fromAddress ? before : N('base'))[0]; } catch (_e) { next = null; }
     if (next !== null && next.indexOf('#') >= 0 && bare(next) === bare(before)) {
       if (next === before) return;
       change(replace, null, next);
@@ -610,7 +611,7 @@ class EventTarget {
     def(E, 'slot', { get() { return this.getAttribute('slot') || ''; }, set(v) { this.setAttribute('slot', String(v)); } });
     def(E, 'namespaceURI', { get() { return 'http://www.w3.org/1999/xhtml'; } });
     def(E, 'prefix', { get() { return null; } });
-    def(E, 'baseURI', { get() { return N('base'); } });
+    def(Node.prototype, 'baseURI', { get() { return N('base'); } });
     def(E, 'outerText', { get() { return this.innerText; }, set(v) { this.textContent = v; } });
 
     // Fields: the selection is remembered, validation always passes (the server judges the form).

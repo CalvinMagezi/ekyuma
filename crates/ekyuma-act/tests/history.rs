@@ -460,3 +460,48 @@ fn handlers_that_keep_changing_the_fragment_are_survived() {
         assert!(look(&mut s).contains("Loop"), "{event}");
     }
 }
+
+#[test]
+fn a_base_does_not_move_an_empty_action_or_the_hash_setter() {
+    let (port, log) = app(|r: &Req| {
+        if r.method == "POST" {
+            page("<h1>Sent</h1>")
+        } else {
+            page(
+                "<base href=\"/elsewhere/\"><p id=o></p><form action=\"\" method=post><button>Send</button></form>\
+              <button type=button>Jump</button><script>\
+              document.querySelector('[type=button]').onclick = () => { location.hash = 'x'; document.querySelector('#o').textContent = location.pathname + location.hash; };\
+              document.querySelector('#o').textContent = [document.baseURI, new URL('api', document.baseURI).pathname].join(' ');</script>",
+            )
+        }
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/login")).unwrap();
+    let text = look(&mut s);
+    assert!(text.contains("/elsewhere/ /elsewhere/api"), "{text}");
+    assert!(
+        !text.contains("-> http://127.0.0.1") || text.contains("/login"),
+        "{text}"
+    );
+    let form = text.lines().find(|l| l.contains("form")).unwrap();
+    assert!(!form.contains("elsewhere"), "{form}");
+    click(&mut s, "Jump");
+    assert!(look(&mut s).contains("/login#x"));
+    click(&mut s, "Send");
+    assert_eq!(log.lock().unwrap().last().unwrap().path, "/login");
+}
+
+/// `assign` and friends go from the base, as a link does.
+#[test]
+fn a_fragment_given_to_location_goes_from_the_base() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/users/5" => page(
+            "<base href=\"/\"><button>Go</button><script>document.querySelector('button').onclick = () => { location.assign('#x'); };</script>",
+        ),
+        _ => page("<h1>Home</h1>"),
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/users/5")).unwrap();
+    click(&mut s, "Go");
+    assert_eq!(log.lock().unwrap().last().unwrap().path, "/");
+}
