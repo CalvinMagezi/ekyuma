@@ -463,10 +463,14 @@ impl<R: Resolve> Session<R> {
         let mark = self.passwords_sent.len();
         self.lost = None;
         let outcome = self.type_and_send(name, password, mark);
-        // A connection that failed says nothing about the login.
+        // A connection that failed says nothing about the login, unless the site answered the
+        // password with an error anyway.
+        let said_no = self.passwords_sent[mark..]
+            .iter()
+            .any(|s| s.is_some_and(|s| s >= 400));
         let lost = self
             .lost
-            .filter(|_| matches!(outcome, Ok(SignInOutcome::Refused)));
+            .filter(|_| !said_no && matches!(outcome, Ok(SignInOutcome::Refused)));
         if self.passwords_sent.len() == mark {
             self.tried.insert(name.to_owned(), before);
             if let Some(d) = lost {

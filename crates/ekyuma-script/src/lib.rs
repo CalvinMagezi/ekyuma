@@ -51,15 +51,27 @@ pub struct Config {
     pub storage: Storage,
 }
 
-/// The largest `Storage` carried from one page to the next, in bytes.
-const MAX_STORAGE: usize = 8 * 1024 * 1024;
+/// The most one of the two stores carries from a page to the next, in bytes of keys and values.
+/// The page's own quota is 5 million characters, which is at most this much.
+const MAX_STORE: usize = 16 * 1024 * 1024;
 
-/// `localStorage` and `sessionStorage` of one origin, as the runtime gives and takes them: each a
-/// JSON array of `[key, value]`. A page's values can hold its session token, so `Debug` shows sizes.
+/// `localStorage` and `sessionStorage` of one origin, as keys and values. A page's values can hold
+/// its session token, so `Debug` shows sizes.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Storage {
-    pub local: String,
-    pub session: String,
+    pub local: Vec<(String, String)>,
+    pub session: Vec<(String, String)>,
+}
+
+impl Storage {
+    /// Bytes of keys and values.
+    pub fn size(&self) -> usize {
+        self.local
+            .iter()
+            .chain(&self.session)
+            .map(|(k, v)| k.len() + v.len())
+            .sum()
+    }
 }
 
 impl fmt::Debug for Storage {
@@ -153,6 +165,8 @@ pub(crate) struct State {
     pub next_ws: u32,
     pub report: Report,
     pub now_ms: i64,
+    /// Storage pairs the shim is handing over.
+    pub kept: Vec<(String, String)>,
 }
 
 thread_local! {
@@ -222,6 +236,7 @@ impl ScriptRuntime {
                 next_ws: 1,
                 report: Report::default(),
                 now_ms: 0,
+                kept: Vec::new(),
             });
         });
         let modules = std::rc::Rc::new(modules::PageModules::default());
@@ -642,18 +657,21 @@ impl ScriptRuntime {
         })
     }
 
-    /// What the page leaves stored, for the next page of its origin. `None` when the page left
-    /// something this crate cannot carry, so the caller keeps what it had.
-    pub fn storage(&mut self) -> Option<Storage> {
+    /// What the page leaves stored, for the next page of its origin. A store past the cap comes
+    /// out empty: old values would be worse than none, as a token the page removed would be back.
+    pub fn storage(&mut self) -> Storage {
         let mut read = |kind: &str| {
-            let v = self.eval(&format!("__ek.dumpStorage('{kind}')"))?;
-            let text = v.as_string()?.to_std_string().ok()?;
-            (text.len() <= MAX_STORAGE).then_some(text)
+            STATE.with(|s| s.borrow_mut().as_mut().expect("state").kept.clear());
+            self.eval(&format!("__ek.dumpStorage('{kind}')"));
+            let kept =
+                STATE.with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").kept));
+            let size: usize = kept.iter().map(|(k, v)| k.len() + v.len()).sum();
+            if size <= MAX_STORE { kept } else { Vec::new() }
         };
-        Some(Storage {
-            local: read("local")?,
-            session: read("session")?,
-        })
+        Storage {
+            local: read("local"),
+            session: read("session"),
+        }
     }
 
     /// Move the virtual clock forward and run the timers that come due.

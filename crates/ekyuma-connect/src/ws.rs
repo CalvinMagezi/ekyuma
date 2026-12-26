@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use ekyuma_net::{Door, Refusal, Resolve};
+use ekyuma_net::{Door, LinkDown, Network, Refusal, Resolve};
 use url::Url;
 
 use crate::clock::Clock;
@@ -112,6 +112,10 @@ impl Connector {
             {
                 return Err(FetchError::BadRequest("a bad header"));
             }
+        }
+        // Offline, not even the name is looked up.
+        if door.link().network() == Network::Offline {
+            return Err(FetchError::Link(LinkDown::Offline));
         }
         let pinned = door.open(&http_url, clock.now_ms())?;
         let left = door.budget().remaining_ms(clock.now_ms());

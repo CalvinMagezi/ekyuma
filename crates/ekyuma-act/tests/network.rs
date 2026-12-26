@@ -176,3 +176,124 @@ fn an_open_socket_closes_when_the_connection_goes() {
     // 1006: gone without a closing handshake.
     assert!(text.contains("closed 1006"), "{text}");
 }
+
+fn with_login(port: u16) -> Session<StaticResolver> {
+    let mut s = scripted(port);
+    s.add_profile(
+        Profile::new("demo", &[&format!("http://127.0.0.1:{port}")])
+            .unwrap()
+            .with_secret("user", Secret::new("user", "a@example.com"))
+            .with_secret("pass", Secret::new("pass", PASS)),
+    );
+    s
+}
+
+/// The password leaves and the page it redirects to is lost. It still counts: a site locks an
+/// account after a few.
+#[test]
+fn a_password_that_left_is_counted_whatever_was_lost_after_it() {
+    let form = r#"<script src="/a.js"></script><form action="/in" method="post">
+<input name="email" type="email"><input name="password" type="password"><button>Sign in</button></form>"#;
+    let (port, log) = app(move |r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/in") => common::redirect("/home", None),
+        (_, "/a.js") => page(""),
+        _ => page(form),
+    });
+    let mut s = with_login(port);
+    let mut last = None;
+    for _ in 0..5 {
+        // Page 1, script 2, the POST 3, and the page it redirects to is 4: lost.
+        s.set_network(Network::Flaky).unwrap();
+        last = Some(s.sign_in(None, Some(&at(port, "/"))).unwrap_err());
+    }
+    let posts = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count();
+    assert_eq!(posts, 3, "{last:?}");
+    assert!(matches!(last, Some(ActError::TooManyTries)), "{last:?}");
+}
+
+/// The site said no. A later request that was lost does not turn that into a bad connection.
+#[test]
+fn a_wrong_password_stays_refused_when_something_else_is_lost() {
+    let form = r#"<form><input type=email><input type=password><button>Sign in</button></form>
+<script>document.querySelector('form').addEventListener('submit', async (e) => { e.preventDefault();
+await fetch('/in', { method: 'POST', body: document.querySelector('[type=password]').value });
+await fetch('/note'); try { await fetch('/metrics'); } catch (_) {} });</script>"#;
+    let (port, _) = app(move |r: &Req| {
+        if r.method == "POST" {
+            page("no").replacen("200 OK", "401 Unauthorized", 1)
+        } else {
+            page(form)
+        }
+    });
+    let mut s = with_login(port);
+    s.open(&at(port, "/")).unwrap();
+    s.set_network(Network::Flaky).unwrap();
+    // The page again is 1, the POST 2, /note 3, /metrics 4: lost.
+    let done = s.sign_in(None, Some(&at(port, "/"))).unwrap();
+    assert_eq!(done.outcome, SignInOutcome::Refused);
+}
+
+/// A page that removes its token and then stores something odd does not get the token back, and
+/// one odd value does not lose the others.
+#[test]
+fn what_is_carried_is_what_the_page_left() {
+    let (port, _) = app(|r: &Req| {
+        page(match r.path.as_str() {
+            "/one" => "<script>localStorage.setItem('token', 'T1'); localStorage.setItem('name', 'kept');</script>",
+            "/two" => "<script>Array.prototype.toJSON = () => 'x'; JSON.stringify = () => 'x';
+localStorage.removeItem('token'); localStorage.setItem('half', '\\uD83D'); localStorage.setItem('wide', '\\u4e00'.repeat(3000000));</script>",
+            _ => "<p id=a></p><script>document.querySelector('#a').textContent = 'token ' + localStorage.getItem('token') + ' name ' + localStorage.getItem('name') + ' wide ' + (localStorage.getItem('wide') || '').length;</script>",
+        })
+    });
+    let mut s = scripted(port);
+    for path in ["/one", "/two", "/three"] {
+        s.open(&at(port, path)).unwrap();
+    }
+    let text = look(&mut s);
+    assert!(text.contains("token null name kept wide 3000000"), "{text}");
+}
+
+#[test]
+fn a_window_listener_can_still_be_borrowed_for_an_element() {
+    let (port, _) = app(|_: &Req| {
+        page("<p id=a>no</p><button>b</button><script>const add = window.addEventListener; const b = document.querySelector('button');
+add.call(b, 'ping', () => { document.querySelector('#a').textContent = 'the button heard'; }); b.dispatchEvent(new Event('ping'));</script>")
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    assert!(look(&mut s).contains("the button heard"));
+}
+
+#[test]
+fn going_offline_is_done_even_when_the_page_then_moves() {
+    let (port, _) = app(|_: &Req| {
+        page(
+            "<h1>a</h1><script>addEventListener('offline', () => { location.href = '/gone'; });</script>",
+        )
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    s.set_network(Network::Offline).unwrap();
+    assert_eq!(s.usage().network, Network::Offline);
+}
+
+#[test]
+fn back_with_no_connection_keeps_the_history() {
+    let (port, _) = app(|r: &Req| page(&format!("<h1>{}</h1>", r.path)));
+    let mut s = session(&[port]);
+    s.open(&at(port, "/one")).unwrap();
+    s.open(&at(port, "/two")).unwrap();
+    s.set_network(Network::Offline).unwrap();
+    assert_eq!(
+        lost(s.act(ekyuma_act::Action::Back).unwrap_err()),
+        LinkDown::Offline
+    );
+    s.set_network(Network::Online).unwrap();
+    s.act(ekyuma_act::Action::Back).unwrap();
+    assert!(look(&mut s).contains("/one"));
+}

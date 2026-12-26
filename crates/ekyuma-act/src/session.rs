@@ -173,7 +173,7 @@ pub struct Session<R: Resolve> {
     /// Clicks page scripts may still have followed for the current action.
     clicks_left: u8,
     /// What each origin's pages have stored, for the next page of that origin. Kept in memory.
-    storage: HashMap<String, Storage>,
+    storage: Vec<(String, Storage)>,
     /// The last request the connection lost, until a sign-in asks.
     lost: Option<LinkDown>,
 }
@@ -212,7 +212,7 @@ impl<R: Resolve> Session<R> {
             tried: HashMap::new(),
             passwords_sent: Vec::new(),
             clicks_left: 0,
-            storage: HashMap::new(),
+            storage: Vec::new(),
             lost: None,
         }
     }
@@ -363,9 +363,15 @@ impl<R: Resolve> Session<R> {
                 if self.history.len() < 2 {
                     return Err(ActError::NoHistory);
                 }
-                self.history.pop();
+                let here = self.history.pop().expect("checked above");
                 let prev = self.history.pop().expect("checked above");
-                self.navigate(prev.as_str(), Request::get(), true)
+                let went = self.navigate(prev.as_str(), Request::get(), true);
+                // A page that never arrived leaves the history as it was.
+                if let Err(ActError::Load(_)) = &went {
+                    self.history.push(prev);
+                    self.history.push(here);
+                }
+                went
             }
             Action::Click { reference } => {
                 let id = self.resolve(reference)?;
@@ -719,14 +725,17 @@ impl<R: Resolve> Session<R> {
             req.headers.push(("Referer".into(), r));
         }
         let url = target.to_string();
+        let before = self.door.link().sent_bytes();
         let answer = self.navigate(&url, req, !post);
+        let left = self.door.link().sent_bytes() > before;
         let lost = match &answer {
             Err(ActError::Load(LoadError::Fetch(FetchError::Link(d)))) => Some(*d),
             _ => None,
         };
         self.lost = lost.or(self.lost);
-        // A password the connection never took anywhere was not sent.
-        if carried.password && lost.is_none() {
+        // A request the connection lost on its way out was not sent. One lost afterwards, at a
+        // redirect or on the page that answered, was.
+        if carried.password && (left || lost.is_none()) {
             let status = answer.as_ref().ok().and_then(|o| o.status);
             self.passwords_sent.push(status);
         }

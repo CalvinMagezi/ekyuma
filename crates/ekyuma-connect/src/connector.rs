@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ekyuma_net::{Door, LinkDown, Origin, Pinned, Refusal, Resolve, redact_url};
+use ekyuma_net::{Door, LinkDown, Network, Origin, Pinned, Refusal, Resolve, redact_url};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
@@ -266,6 +266,10 @@ impl Connector {
         mut jar: Option<&mut dyn CookieStore>,
     ) -> Result<(Response, Pinned), FetchError> {
         check_request(&req)?;
+        // Offline, not even the name is looked up.
+        if door.link().network() == Network::Offline {
+            return Err(FetchError::Link(LinkDown::Offline));
+        }
         let mut pinned = door.open(url, clock.now_ms())?;
         loop {
             let mut hop = req.clone();

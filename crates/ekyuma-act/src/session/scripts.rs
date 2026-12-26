@@ -8,7 +8,7 @@ use ekyuma_connect::{
     upgrade_origin_url,
 };
 use ekyuma_core::{Event, EventLog};
-use ekyuma_dom::{NodeId, decode};
+use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{Config, FetchRequest, FetchResponse, Net, Report, ScriptRuntime, WsEvent};
 use ekyuma_snapshot::Value;
@@ -327,6 +327,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         };
         let shown = redact_url(&url);
         let mut steps = Vec::new();
+        let before = self.door.link().sent_bytes();
         let result = self.connector.request_with(
             self.door,
             url.as_str(),
@@ -335,12 +336,14 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             &mut steps,
             Some(&mut *self.jar),
         );
+        let left = self.door.link().sent_bytes() > before;
         let lost = match &result {
             Err(FetchError::Link(d)) => Some(*d),
             _ => None,
         };
         *self.lost = lost.or(*self.lost);
-        if carried.password && lost.is_none() {
+        // A request the connection lost on its way out was not sent. One lost at a redirect was.
+        if carried.password && (left || lost.is_none()) {
             let status = result.as_ref().ok().map(|(resp, _)| resp.status);
             self.passwords_sent.push(status);
         }
@@ -385,6 +388,9 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// The most storage one run holds for all the origins it visits, in bytes.
+const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
 
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
@@ -495,14 +501,26 @@ impl<R: Resolve> Session<R> {
                 r
             })
             .expect("checked");
-        self.after_scripts(report).map(|_| ())
+        match self.after_scripts(report) {
+            // A page that moves on hearing it is offline gets nowhere. The network is still set.
+            Err(ActError::Load(LoadError::Fetch(FetchError::Link(_)))) => Ok(()),
+            other => other.map(|_| ()),
+        }
     }
 
-    /// Put away what the page stored, under its origin.
+    /// Put away what the page stored, under its origin. Past the cap for the whole run, the origin
+    /// left longest ago loses its storage.
     fn keep_storage(&mut self, rt: &mut ScriptRuntime) {
-        let url = rt.url();
-        if let (Ok(origin), Some(storage)) = (Origin::of(&url), rt.storage()) {
-            self.storage.insert(origin_string(&origin), storage);
+        let Ok(origin) = Origin::of(&rt.url()) else {
+            return;
+        };
+        let origin = origin_string(&origin);
+        let storage = rt.storage();
+        self.storage.retain(|(o, _)| *o != origin);
+        self.storage.push((origin, storage));
+        let mut total: usize = self.storage.iter().map(|(_, s)| s.size()).sum();
+        while total > MAX_ALL_STORAGE && self.storage.len() > 1 {
+            total -= self.storage.remove(0).1.size();
         }
     }
 
@@ -525,7 +543,9 @@ impl<R: Resolve> Session<R> {
             online: self.door.link().network() != Network::Offline,
             storage: Origin::of(&page.url)
                 .ok()
-                .and_then(|o| self.storage.get(&origin_string(&o)).cloned())
+                .map(|o| origin_string(&o))
+                .and_then(|origin| self.storage.iter().find(|(o, _)| *o == origin))
+                .map(|(_, s)| s.clone())
                 .unwrap_or_default(),
             ..Config::default()
         };

@@ -473,8 +473,11 @@ class EventTarget {
     Object.defineProperty(g, k, { value: v, writable: true, configurable: true });
   }
   // Window is an event target: borrow the methods.
-  // Bound to the window: a page calls them bare (`addEventListener('online', ...)`), with no `this`.
-  for (const m of ['addEventListener', 'removeEventListener', 'dispatchEvent']) g[m] = EventTarget.prototype[m].bind(g);
+  // A page calls them bare (`addEventListener('online', ...)`), with no `this`: that means the window.
+  for (const m of ['addEventListener', 'removeEventListener', 'dispatchEvent']) {
+    const own = EventTarget.prototype[m];
+    g[m] = { [m](...a) { return own.apply(this ?? g, a); } }[m];
+  }
   Object.defineProperty(document, '__setState', { value: (s) => { state = s; } });
   Object.defineProperty(g, '__ekSetScript', { value: (id) => { currentScript = wrap(id); } });
 
@@ -650,19 +653,23 @@ class EventTarget {
   console.dir = console.table = console.group = console.groupEnd = console.time = console.timeEnd = () => {};
   g.console = console;
 
-  // The host carries each origin's storage from one page to the next, as JSON pairs.
-  const toText = JSON.stringify;
-  const fromText = JSON.parse;
+  // The host carries each origin's storage from one page to the next. It is handed over pair by
+  // pair, so nothing a page does to JSON or to Array changes what is carried.
   const MapOf = Map;
+  const eachOf = Function.prototype.call.bind(Map.prototype.forEach);
   const STORE_LIMIT = 5 * 1024 * 1024; // characters of keys and values, as browsers allow
   const stores = {};
   const store = (kind) => {
     const m = new MapOf();
     let size = 0;
     const cost = (k) => (m.has(k) ? k.length + m.get(k).length : 0);
-    try {
-      for (const [k, v] of fromText(N('stored', kind) || '[]')) { m.set(k, v); size += k.length + v.length; }
-    } catch (_e) { m.clear(); size = 0; }
+    for (let i = 0; ; i++) {
+      const k = N('storedkey', kind, i);
+      if (k === null) break;
+      const v = N('storedvalue', kind, i);
+      m.set(k, v);
+      size += k.length + v.length;
+    }
     stores[kind] = m;
     return {
       get length() { return m.size; },
@@ -1108,7 +1115,7 @@ class EventTarget {
         g.navigator.onLine = v;
         g.dispatchEvent(new Event(v ? 'online' : 'offline'));
       },
-      dumpStorage(kind) { return toText([...stores[kind]]); },
+      dumpStorage(kind) { eachOf(stores[kind], (v, k) => { N('keep', k, v); }); },
   };
   Object.defineProperty(g, '__ek', { value: api });
 })(globalThis);

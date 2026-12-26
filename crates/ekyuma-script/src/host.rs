@@ -74,7 +74,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let s0 = match op.as_str() {
         "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
-        | "stored" => text(args, 1, ctx).ok(),
+        | "storedkey" | "storedvalue" | "keep" => text(args, 1, ctx).ok(),
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -171,10 +171,25 @@ fn dispatch(
         "epoch" => Ok(JsValue::from(st.cfg.epoch_ms as f64)),
         "useragent" => Ok(string(&st.cfg.user_agent)),
         "online" => Ok(JsValue::from(st.cfg.online)),
-        "stored" => Ok(string(match one().as_str() {
-            "local" => &st.cfg.storage.local,
-            _ => &st.cfg.storage.session,
-        })),
+        "storedkey" | "storedvalue" => {
+            let store = match one().as_str() {
+                "local" => &st.cfg.storage.local,
+                _ => &st.cfg.storage.session,
+            };
+            let pair = two().parse::<usize>().ok().and_then(|i| store.get(i));
+            Ok(match pair {
+                Some((k, _)) if op == "storedkey" => string(k),
+                Some((_, v)) => string(v),
+                None => JsValue::null(),
+            })
+        }
+        // Past any real page's count, so a page calling this itself cannot grow it for ever.
+        "keep" => {
+            if st.kept.len() < 100_000 {
+                st.kept.push((one(), two()));
+            }
+            Ok(JsValue::undefined())
+        }
         "urlpart" => {
             let u = &st.url;
             let v = match one().as_str() {

@@ -88,6 +88,7 @@ pub struct Link {
     /// Requests tried since the network was last set.
     tried: u64,
     bytes: u64,
+    sent: u64,
     /// What the slow links would have taken, in microseconds.
     waited_us: u64,
 }
@@ -129,6 +130,7 @@ impl Link {
     }
 
     pub fn sent(&mut self, n: u64) {
+        self.sent = self.sent.saturating_add(n);
         self.carry(n, |s| s.up);
     }
 
@@ -142,6 +144,12 @@ impl Link {
             let us = n.saturating_mul(1_000_000) / rate(&s);
             self.waited_us = self.waited_us.saturating_add(us);
         }
+    }
+
+    /// Everything sent so far. It grows only when something left, so a caller can tell a request
+    /// that was never sent from one whose answer was lost.
+    pub fn sent_bytes(&self) -> u64 {
+        self.sent
     }
 
     /// Everything sent and received so far.
