@@ -22,6 +22,8 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
   the server, so a worker never sees what was typed into a form.
 - When a redirect leads where a worker fetched, the page is sent there and asked for it again, so
   a server sees that request twice. An address that works only once shows the second answer.
+- A worker is not given another origin's page that a redirect led to, only the redirect. A browser
+  would give it one whose server allows that, and the worker could serve it under its own address.
 - A server that sends a password back in its answer shows the page the real value, and a page or a
   worker can keep it. The snapshot and the log still blank it. A worker's Cache Storage now carries
   it to the origin's next page.

@@ -86,6 +86,14 @@ fn redirect_to(status: u16, headers: &[(String, String)], from: &Url) -> Option<
     from.join(to).ok()
 }
 
+/// The next address of a redirected navigation, which keeps the fragment unless it names its own.
+fn onward(from: &Url, mut next: Url) -> Url {
+    if next.fragment().is_none() {
+        next.set_fragment(from.fragment());
+    }
+    next
+}
+
 fn size_of(event: &PageEvent) -> usize {
     match event {
         PageEvent::Message(data) | PageEvent::Port { data, .. } => data.len(),
@@ -723,7 +731,7 @@ impl<R: Resolve> Session<R> {
             if redirected {
                 match Url::parse(&from) {
                     Ok(next) if without_fragment(&next) != without_fragment(&at) => {
-                        at = next;
+                        at = onward(&at, next);
                         continue;
                     }
                     Ok(_) => {}
@@ -736,7 +744,7 @@ impl<R: Resolve> Session<R> {
             self.log
                 .push(ekyuma_core::Event::Response { url: shown, status });
             match redirect_to(status, &headers, &at) {
-                Some(next) => at = next,
+                Some(next) => at = onward(&at, next),
                 None => {
                     return Served::Page(
                         page_from(at, status, headers, &body)

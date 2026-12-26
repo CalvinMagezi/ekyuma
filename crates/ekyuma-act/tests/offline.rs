@@ -409,12 +409,20 @@ fn a_link_that_fails_offline_leaves_the_app_working() {
 const PASS_THROUGH: &str = r#"
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener('fetch', (e) => {
-  const plain = e.request.url.endsWith('/kept');
-  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(plain ? e.request.url : e.request).then((res) => {
-    const copy = res.clone();
-    if (plain) e.waitUntil(caches.open('seen').then((c) => c.put(e.request, copy)));
-    return res;
-  })));
+  const path = new URL(e.request.url).pathname;
+  const byAddress = () => fetch(e.request.url);
+  // Answers built anew, which forget they were redirected.
+  if (path === '/rewrapped') {
+    e.respondWith(byAddress().then((res) => new Response(res.body, res)));
+  } else if (path === '/cleaned') {
+    e.respondWith(byAddress().then(async (res) => new Response(await res.text(), { headers: res.headers })));
+  } else {
+    e.respondWith(caches.match(e.request).then((hit) => hit || (path === '/kept' ? byAddress() : fetch(e.request)).then((res) => {
+      const copy = res.clone();
+      if (path === '/kept') e.waitUntil(caches.open('seen').then((c) => c.put(e.request, copy)));
+      return res;
+    })));
+  }
 });
 "#;
 
@@ -423,7 +431,7 @@ fn a_redirect_behind_a_worker_loads_the_page_at_its_own_address() {
     let (other, _) = app(|_: &Req| page("<p>elsewhere</p><input type=password aria-label=pw>"));
     let (port, _) = app(move |r: &Req| match r.path.as_str() {
         "/sw.js" => file("text/javascript", PASS_THROUGH),
-        "/out" | "/kept" => common::redirect(&at(other, "/"), None),
+        "/out" | "/kept" | "/rewrapped" | "/cleaned" => common::redirect(&at(other, "/"), None),
         _ => page("<p>home</p><script>navigator.serviceWorker.register('/sw.js');</script>"),
     });
     let mut s = session(&[port, other]);
@@ -436,8 +444,14 @@ fn a_redirect_behind_a_worker_loads_the_page_at_its_own_address() {
     );
     s.open(&at(port, "/")).unwrap();
     // Passed to `fetch` as it is, fetched by address, and then from the cache that kept it.
-    for path in ["/out", "/kept", "/kept"] {
+    for path in ["/out", "/kept", "/kept", "/rewrapped", "/cleaned"] {
         let outcome = s.open(&at(port, path)).unwrap();
+        // One that kept only the words has an empty page of its own, with nothing of the other's.
+        if path == "/cleaned" {
+            let shown = look(&mut s);
+            assert!(!shown.contains("elsewhere"), "{shown}");
+            continue;
+        }
         assert_eq!(outcome.url, at(other, "/"), "{path}");
         let field = common::reference(&look(&mut s), "textbox");
         let refused = s

@@ -5,6 +5,7 @@
 use crate::worker::{MAX_WORKER_BODY, PageCall, PageEvent};
 use crate::{STATE, ScriptRuntime, clip, clip_error};
 use boa_engine::{JsString, JsValue, js_string};
+use url::Url;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchRequest {
@@ -44,6 +45,25 @@ pub enum WsEvent {
     },
     /// The socket could not open or broke; a `Closed` follows.
     Failed(String),
+}
+
+/// Another origin's page, reached by a redirect, never enters a worker, which could serve it again
+/// as its own, under its own address. The worker is handed the redirect instead, so whatever it
+/// makes of it, the page is loaded where the server sent it. A browser mostly refuses such a fetch.
+fn hand_back(mut r: FetchResponse, own: &url::Origin) -> FetchResponse {
+    let content_type = r
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
+    if r.redirected
+        && ekyuma_dom::is_html(content_type.map(|(_, v)| v.as_str()))
+        && !Url::parse(&r.url).is_ok_and(|u| u.origin() == *own)
+    {
+        r.status = 302;
+        r.headers = vec![("location".to_owned(), r.url.clone())];
+        r.body.clear();
+    }
+    r
 }
 
 pub trait Net {
@@ -326,7 +346,16 @@ impl ScriptRuntime {
 
     fn deliver(&mut self, id: u32, result: Result<FetchResponse, String>) {
         // A worker reads an app's whole files to keep them.
-        let worker = STATE.with(|s| s.borrow().as_ref().is_some_and(|b| b.worker.is_some()));
+        let own = STATE.with(|s| {
+            let state = s.borrow();
+            let state = state.as_ref()?;
+            state.worker.as_ref().map(|_| state.url.origin())
+        });
+        let worker = own.is_some();
+        let result = result.map(|r| match &own {
+            Some(own) => hand_back(r, own),
+            None => r,
+        });
         let max = if worker { MAX_WORKER_BODY } else { MAX_BODY };
         let redirected = result.as_ref().is_ok_and(|r| r.redirected);
         let (ok, status, body, url, headers) = match result {

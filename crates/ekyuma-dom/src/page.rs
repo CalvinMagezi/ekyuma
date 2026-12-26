@@ -55,7 +55,8 @@ impl From<FetchError> for LoadError {
     }
 }
 
-fn is_html(content_type: Option<&str>) -> bool {
+/// Whether an answer of this type is loaded as a page.
+pub fn is_html(content_type: Option<&str>) -> bool {
     match content_type {
         // No type: a browser looks at the bytes, and so do we, by parsing them.
         None => true,
