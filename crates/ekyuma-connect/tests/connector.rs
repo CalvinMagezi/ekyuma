@@ -420,3 +420,68 @@ fn the_trace_lists_every_hop_without_the_query() {
     assert!(steps[0].url.ends_with("/a?[query]"), "{:?}", steps[0]);
     assert!(!format!("{steps:?}").contains("CANARY"));
 }
+
+#[test]
+fn what_follows_a_gzip_body_is_ignored_and_an_empty_one_may_name_anything() {
+    let mut padded = gzip(b"hello ");
+    padded.extend(gzip(b"world"));
+    padded.extend(b"\r\n\0\0\0");
+    let replies = vec![
+        compressed("gzip", &padded),
+        compressed("br", b""),
+        compressed("identity\r\nContent-Encoding: gzip", &gzip(b"second line")),
+    ];
+    let (port, _) = serve(replies);
+    let mut door = door_for(port);
+    let c = Connector::new().unwrap();
+    let url = format!("http://127.0.0.1:{port}/");
+    for want in [&b"hello world"[..], b"", b"second line"] {
+        let (resp, _) = c.get(&mut door, &url, &FixedClock::at(0)).unwrap();
+        assert_eq!(resp.body, want);
+    }
+}
+
+#[test]
+fn a_broken_bomb_still_spends_the_budget() {
+    let mut bomb = gzip(&vec![0u8; 3_000_000]);
+    let crc = bomb.len() - 8;
+    bomb[crc] ^= 1;
+    let reply = compressed("gzip", &bomb);
+    let (port, _) = serve(vec![reply.clone(), reply]);
+    let mut policy = Policy::listed();
+    policy.max_bytes = 4_000_000;
+    let mut door = door_with(policy, port);
+    let c = Connector::new().unwrap();
+    let url = format!("http://127.0.0.1:{port}/");
+    let first = c.get(&mut door, &url, &FixedClock::at(0)).unwrap_err();
+    assert!(matches!(first, FetchError::Protocol(_)), "{first}");
+    assert!(door.budget().unpacked_room() <= 1_000_000);
+    let second = c.get(&mut door, &url, &FixedClock::at(0)).unwrap_err();
+    assert!(
+        matches!(second, FetchError::Refused(ref r) if r.code() == "byte_budget"),
+        "{second}"
+    );
+}
+
+#[test]
+fn a_part_of_a_file_is_asked_for_as_it_is() {
+    let (port, seen) = serve(vec![ok("part")]);
+    let mut door = door_for(port);
+    let req = Request {
+        method: Method::Get,
+        headers: vec![("Range".into(), "bytes=0-3".into())],
+        body: vec![],
+        only_to: Vec::new(),
+    };
+    Connector::new()
+        .unwrap()
+        .request(
+            &mut door,
+            &format!("http://127.0.0.1:{port}/"),
+            req,
+            &FixedClock::at(0),
+        )
+        .unwrap();
+    let sent = seen.lock().unwrap()[0].clone();
+    assert!(sent.contains("Accept-Encoding: identity\r\n"), "{sent}");
+}

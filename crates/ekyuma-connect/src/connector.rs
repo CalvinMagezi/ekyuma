@@ -472,11 +472,21 @@ pub(crate) fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchEr
         target.push_str(q);
     }
     let mut out = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Encoding: {}\r\nConnection: close\r\n",
         req.method.as_str(),
         target,
         host_header,
-        USER_AGENT
+        USER_AGENT,
+        // A part of a compressed file cannot be unpacked, so a part is asked for as it is.
+        if req
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("range"))
+        {
+            "identity"
+        } else {
+            "gzip"
+        }
     );
     for (k, v) in &req.headers {
         out.push_str(k);
