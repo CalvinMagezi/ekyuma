@@ -404,3 +404,49 @@ fn a_link_that_fails_offline_leaves_the_app_working() {
     let shown = look(&mut s);
     assert!(shown.contains("got DATA got DATA"), "{shown}");
 }
+
+/// A worker that keeps what it fetches and passes it on, the commonest kind.
+const PASS_THROUGH: &str = r#"
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  const plain = e.request.url.endsWith('/kept');
+  e.respondWith(caches.match(e.request).then((hit) => hit || fetch(plain ? e.request.url : e.request).then((res) => {
+    const copy = res.clone();
+    if (plain) e.waitUntil(caches.open('seen').then((c) => c.put(e.request, copy)));
+    return res;
+  })));
+});
+"#;
+
+#[test]
+fn a_redirect_behind_a_worker_loads_the_page_at_its_own_address() {
+    let (other, _) = app(|_: &Req| page("<p>elsewhere</p><input type=password aria-label=pw>"));
+    let (port, _) = app(move |r: &Req| match r.path.as_str() {
+        "/sw.js" => file("text/javascript", PASS_THROUGH),
+        "/out" | "/kept" => common::redirect(&at(other, "/"), None),
+        _ => page("<p>home</p><script>navigator.serviceWorker.register('/sw.js');</script>"),
+    });
+    let mut s = session(&[port, other]);
+    s.enable_scripts();
+    let origin = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("bank", &[origin.as_str()])
+            .unwrap()
+            .with_secret("pass", Secret::new("pass", PASS)),
+    );
+    s.open(&at(port, "/")).unwrap();
+    // Passed to `fetch` as it is, fetched by address, and then from the cache that kept it.
+    for path in ["/out", "/kept", "/kept"] {
+        let outcome = s.open(&at(port, path)).unwrap();
+        assert_eq!(outcome.url, at(other, "/"), "{path}");
+        let field = common::reference(&look(&mut s), "textbox");
+        let refused = s
+            .act(Action::FillSecret {
+                reference: field,
+                profile: "bank".to_owned(),
+                secret: "pass".to_owned(),
+            })
+            .unwrap_err();
+        assert!(matches!(refused, ActError::SecretOrigin), "{refused}");
+    }
+}

@@ -250,3 +250,16 @@ fn a_worker_leaves_the_pages_runtime_as_it_was() {
     page.eval("document.getElementById('out').textContent += ' the worker';");
     assert_eq!(text_of(&page, "out"), "after the worker");
 }
+
+#[test]
+fn a_timer_at_the_far_end_of_the_clock_does_not_overflow_a_worker() {
+    let caches = CacheHandle::default();
+    let mut net = files();
+    let mut worker = start(
+        &caches,
+        "self.addEventListener('message', () => setTimeout(() => setTimeout(() => {}, 4294967295), 500));",
+        &mut net,
+    );
+    let report = worker.message("[[\"v\",1],1]", 0, Some(APP), true, &mut net);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+}

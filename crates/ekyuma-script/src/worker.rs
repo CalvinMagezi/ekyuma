@@ -94,6 +94,8 @@ pub enum Answer {
         status: u16,
         headers: Vec<(String, String)>,
         body: String,
+        /// The answer came through a redirect, so it is not the address that was asked for.
+        redirected: bool,
     },
     Failed(String),
 }
@@ -224,6 +226,7 @@ pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                         status: args.get(5).and_then(JsValue::as_number).unwrap_or(200.0) as u16,
                         headers,
                         body: text(args, 8),
+                        redirected: args.get(9).is_some_and(JsValue::to_boolean),
                     }),
                     _ => Done::Failed(crate::clip(&text(args, 4))),
                 };
@@ -343,7 +346,7 @@ impl Worker {
             while let Some(due) = rt.next_due() {
                 let step = due.max(1);
                 turns += 1;
-                if after + step > linger || turns > MAX_WAIT_ROUNDS {
+                if step > linger - after || turns > MAX_WAIT_ROUNDS {
                     break;
                 }
                 report.merge(rt.advance(step, net));

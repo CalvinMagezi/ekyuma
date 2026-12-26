@@ -25,6 +25,8 @@ pub struct FetchResponse {
     pub body: String,
     /// The address after redirects.
     pub url: String,
+    /// Whether a redirect led there.
+    pub redirected: bool,
 }
 
 /// What a socket tells the page.
@@ -326,6 +328,7 @@ impl ScriptRuntime {
         // A worker reads an app's whole files to keep them.
         let worker = STATE.with(|s| s.borrow().as_ref().is_some_and(|b| b.worker.is_some()));
         let max = if worker { MAX_WORKER_BODY } else { MAX_BODY };
+        let redirected = result.as_ref().is_ok_and(|r| r.redirected);
         let (ok, status, body, url, headers) = match result {
             Ok(r) if r.body.len() <= max => (true, r.status, r.body, r.url, r.headers),
             Ok(_) => (
@@ -349,6 +352,7 @@ impl ScriptRuntime {
             js_str(&body),
             js_str(&url),
             headers.into(),
+            JsValue::from(redirected),
         ];
         self.call_api("deliver", &args);
     }

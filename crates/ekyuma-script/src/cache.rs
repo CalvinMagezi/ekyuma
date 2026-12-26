@@ -44,6 +44,7 @@ struct Entry {
     body: String,
     /// The address the response came from, empty for one a script made.
     response_url: String,
+    redirected: bool,
 }
 
 impl Entry {
@@ -198,6 +199,7 @@ pub(crate) fn op(store: &CacheHandle, args: &[JsValue], ctx: &mut Context) -> Js
                         strings(&e.headers, ctx),
                         string(&e.body),
                         string(&e.response_url),
+                        JsValue::from(e.redirected),
                     ];
                     JsArray::from_iter(row, ctx).into()
                 }
@@ -223,6 +225,7 @@ pub(crate) fn op(store: &CacheHandle, args: &[JsValue], ctx: &mut Context) -> Js
                 headers,
                 body: text(args, 9),
                 response_url: text(args, 10),
+                redirected: args.get(11).is_some_and(JsValue::to_boolean),
             };
             // A cache deleted while the response was on its way keeps nothing.
             if let Some(cache) = at.map(|at| &mut store.caches[at]) {

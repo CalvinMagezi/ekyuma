@@ -94,6 +94,9 @@
     for (let i = 0; i + 1 < flat.length; i += 2) headers.append(flat[i], flat[i + 1]);
     const request = new Request(url, { method, headers, body: body === null ? undefined : body });
     request.mode = mode;
+    // As in a browser: a navigation passed to `fetch` hands a redirect back instead of following it,
+    // so the page is loaded at the address it was sent to.
+    if (mode === 'navigate') request.redirect = 'manual';
     request.destination = destination;
     const navigating = mode === 'navigate';
     const ev = new FetchEvent('fetch', { request, clientId: navigating ? '' : client.id, resultingClientId: navigating ? client.id : '', cancelable: true });
@@ -110,7 +113,7 @@
       if (res.bodyUsed) throw new TypeError('the worker answered with a body already used');
       const out = [];
       res.headers.forEach((v, k) => { out.push(k, v); });
-      finish(id, 'response', String(res.url || ''), res.status, String(res.statusText || ''), out, await res.text());
+      finish(id, 'response', String(res.url || ''), res.status, String(res.statusText || ''), out, await res.text(), res.redirected === true);
     }).catch((e) => finish(id, 'failed', why(e)));
   };
   api.swMessage = (id, data, port) => {

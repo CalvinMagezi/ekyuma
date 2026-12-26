@@ -591,9 +591,14 @@ impl<R: Resolve> SessionNet<'_, R> {
                 destination: req.destination,
             };
             let answer = self.ask(&scope, &request, Some(&client), &page);
-            let (status, headers, body, from) = match answer {
+            let (status, headers, body, from, redirected) = match answer {
                 // A redirect the worker gave that leads where it has nothing to say.
-                None | Some(Answer::Network) if hop > 0 => return Some(self.network_fetch(req)),
+                None | Some(Answer::Network) if hop > 0 => {
+                    return Some(self.network_fetch(req).map(|mut r| {
+                        r.redirected = true;
+                        r
+                    }));
+                }
                 None | Some(Answer::Network) => return None,
                 Some(Answer::Failed(why)) => {
                     return Some(Err(format!("the service worker failed the request: {why}")));
@@ -603,7 +608,8 @@ impl<R: Resolve> SessionNet<'_, R> {
                     status,
                     headers,
                     body,
-                }) => (status, headers, body, url),
+                    redirected,
+                }) => (status, headers, body, url, redirected),
             };
             let Some(next) = redirect_to(status, &headers, &url) else {
                 return Some(Ok(FetchResponse {
@@ -611,6 +617,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                     headers,
                     body,
                     url: if from.is_empty() { request.url } else { from },
+                    redirected: redirected || hop > 0,
                 }));
             };
             if status == 303 || (matches!(status, 301 | 302) && req.method == "POST") {
@@ -697,7 +704,7 @@ impl<R: Resolve> Session<R> {
                 }
             };
             self.log_workers();
-            let (status, headers, body) = match answer {
+            let (status, headers, body, from, redirected) = match answer {
                 None | Some(Answer::Network) => return Served::Network(at.into()),
                 Some(Answer::Failed(_)) => {
                     self.workers.forget_events();
@@ -706,10 +713,23 @@ impl<R: Resolve> Session<R> {
                 Some(Answer::Response {
                     status,
                     headers,
+                    url,
                     body,
-                    ..
-                }) => (status, headers, body),
+                    redirected,
+                }) => (status, headers, body, url, redirected),
             };
+            // What a redirect led to belongs to the address it came from, never to the one asked
+            // for, so the navigation goes there instead. A browser refuses such an answer.
+            if redirected {
+                match Url::parse(&from) {
+                    Ok(next) if without_fragment(&next) != without_fragment(&at) => {
+                        at = next;
+                        continue;
+                    }
+                    Ok(_) => {}
+                    Err(_) => return Served::Network(at.into()),
+                }
+            }
             let shown = redact_url(&at);
             self.log
                 .push(ekyuma_core::Event::Navigate { url: shown.clone() });

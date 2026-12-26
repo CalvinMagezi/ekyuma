@@ -1164,6 +1164,7 @@ class EventTarget {
       if (this.bodyUsed) throw new TypeError('A used response cannot be cloned');
       const r = new Response(this.__body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
       r.type = this.type;
+      r.redirected = this.redirected;
       return r;
     }
     static json(data, init) {
@@ -1252,10 +1253,18 @@ class EventTarget {
       else if (body !== undefined && body !== null && typeof body !== 'string') { throw new TypeError('only text request bodies are supported'); }
       if (typeof body === 'string' && !headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
       if (init.signal && init.signal.aborted) throw new Error('The operation was aborted');
-      sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs) => {
+      const redirect = String(init.redirect || (req && req.redirect) || 'follow');
+      sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs, redirected) => {
         if (!ok) { reject(new TypeError(text || 'network error')); return; }
-        const r = new Response(text, { status, headers: hs, url: finalUrl });
-        r.type = 'basic';
+        if (redirected && redirect === 'error') { reject(new TypeError('The request was redirected')); return; }
+        // Unlike a browser's, this one says where it was sent: a worker that passes it on as its
+        // answer sends the page there.
+        const moved = redirected && redirect === 'manual';
+        const r = moved
+          ? new Response(null, { status: 302, headers: { location: finalUrl }, url: new g.URL(url, N('base')).href })
+          : new Response(text, { status, headers: hs, url: finalUrl });
+        r.type = moved ? 'opaqueredirect' : 'basic';
+        r.redirected = redirected && !moved;
         resolve(r);
       });
     } catch (e) { reject(e); }
@@ -1486,13 +1495,13 @@ class EventTarget {
   }
 
   const api = {
-      deliver(id, ok, status, text, finalUrl, flat) {
+      deliver(id, ok, status, text, finalUrl, flat, redirected) {
         const done = inflight.get(id);
         inflight.delete(id);
         if (!done) return;
         const hs = new Headers();
         for (let i = 0; i + 1 < flat.length; i += 2) hs.append(flat[i], flat[i + 1]);
-        done(ok, status, text, finalUrl, hs);
+        done(ok, status, text, finalUrl, hs, redirected === true);
       },
       wsEvent(id, kind, a, b) {
         const w = sockets.get(id);

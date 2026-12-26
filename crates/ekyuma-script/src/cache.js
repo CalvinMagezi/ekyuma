@@ -44,9 +44,10 @@
     return out;
   }
   function response(row) {
-    const [, , , status, statusText, headers, body, url] = row;
+    const [, , , status, statusText, headers, body, url, redirected] = row;
     const r = new Response(body, { status, statusText, headers: headersOf(headers) });
     r.url = url;
+    r.redirected = redirected;
     r.type = url ? 'basic' : 'default';
     return r;
   }
@@ -63,7 +64,7 @@
   }
   function store(name, request, res, body) {
     for (const i of places(name, request).reverse()) host('remove', name, i);
-    quota(() => host('put', name, request.url.split('#')[0], request.method, flat(request.headers), res.status, String(res.statusText || ''), flat(res.headers), body, String(res.url || '')));
+    quota(() => host('put', name, request.url.split('#')[0], request.method, flat(request.headers), res.status, String(res.statusText || ''), flat(res.headers), body, String(res.url || ''), res.redirected === true));
   }
 
   class Cache {

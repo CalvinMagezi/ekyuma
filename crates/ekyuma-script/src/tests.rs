@@ -40,6 +40,7 @@ impl Net for Canned {
                 headers: vec![("Content-Type".into(), "application/json".into())],
                 body: body.clone(),
                 url: req.url,
+                redirected: false,
             }),
             None => Err("refused by the policy door".into()),
         }

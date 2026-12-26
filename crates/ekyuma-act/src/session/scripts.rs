@@ -425,6 +425,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                     headers: resp.headers.clone(),
                     body: decode(&resp.body, ct.as_deref()),
                     url: pinned.url().to_string(),
+                    redirected: steps.len() > 1,
                 })
             }
             Err(e) => {
