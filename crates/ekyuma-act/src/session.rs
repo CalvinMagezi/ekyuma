@@ -190,9 +190,9 @@ pub struct Session<R: Resolve> {
     lost: Option<LinkDown>,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
-    /// The stylesheets of the open page, by address, and which page that is.
+    /// The stylesheets of the open page.
     #[cfg(feature = "screenshot")]
-    sheets: (u32, HashMap<String, Option<Vec<u8>>>),
+    sheets: styles::Sheets,
 }
 
 /// What a run has put on its connection.
@@ -317,18 +317,18 @@ impl<R: Resolve> Session<R> {
     fn overrides(&self) -> Overrides {
         Overrides {
             values: self.typed.clone(),
-            unseen: None,
+            styled: None,
         }
     }
 
     fn build(&mut self) -> Result<Snapshot, ActError> {
         #[cfg(feature = "screenshot")]
-        let unseen = self.unseen();
+        let styled = self.styled();
         #[cfg(not(feature = "screenshot"))]
-        let unseen = None;
+        let styled = None;
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let overrides = Overrides {
-            unseen,
+            styled,
             ..self.overrides()
         };
         Ok(snapshot(&page.document, &page.url, self.epoch, &overrides))
@@ -373,6 +373,10 @@ impl<R: Resolve> Session<R> {
             Arrival::New => self.history.push(entry),
             Arrival::Replace => self.history.replace(entry),
             Arrival::Entry(to) => self.history.arrive(to, self.epoch, entry.url),
+        }
+        #[cfg(feature = "screenshot")]
+        {
+            self.sheets = styles::Sheets::of(&page);
         }
         self.page = Some(page);
         self.typed.clear();

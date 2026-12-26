@@ -1,27 +1,29 @@
-# A snapshot knows what stylesheets hide, not everything a person cannot see
+# The `hidden` mark is a good guess, not what a browser drew
 
-The snapshot styles the page with the screenshot engine and leaves out what `display: none` or
-`visibility: hidden` keeps from view. It does not yet catch these, and lists such things as if they
-were there:
+A snapshot styles the page with the screenshot engine and marks `hidden` what `display: none` or
+`visibility: hidden` keeps from view. It only marks: everything is still listed and can still be
+acted on, so a wrong answer never takes a control away. What the mark gets wrong:
 
-- `opacity: 0`, a size of zero, clipping, things moved off the screen and things covered by others. A
-  page can still place a control the agent may click and a person cannot see. Real boxes are the fix.
-- `:has()` is not applied: the engine drops the whole rule. A rule that only hides then shows too much.
-  One that hides something and shows it again through `:has()` hides what a browser would show.
-- The window is always 1280 by 800, as `window.innerWidth` is. A `screenshot` of another width can
-  show a different menu from the one the snapshot lists.
+- **Not marked, though a person cannot see it:** `opacity: 0`, a size of zero, clipping, things moved
+  off the screen or covered by others. Real boxes are the fix.
+- **Marked, though a browser would show it:** anything revealed by an animation or a transition, by
+  `:hover`, `:focus` or `:target`, by `:has()` (the engine drops the whole rule), by a container
+  query, or by a preference such as reduced motion.
+- **The window is always 1280 by 800**, as `window.innerWidth` is. A `screenshot` of another width can
+  show a different menu from the one the snapshot marks.
 - Styles a script writes into a sheet (`insertRule`) are not seen. Some styling libraries do that.
-- Whether a popover is open is not tracked, so popovers are always listed.
-- A closed `<details>` still lists what is inside.
-- A `<label>` or an `aria-labelledby` target gives its whole text, hidden parts included.
-- The sign-in step and the picture still go by the page's attributes alone.
+- Popovers are never marked, because whether one is open is not tracked.
+- A name is the element's whole text, hidden words included.
+- The sign-in step and the picture still go by the page's attributes alone, and the picture still
+  applies a sheet whatever its `media` says.
 
-When `body` or `html` itself is hidden the page is taken to be waiting for something, and the
-attributes alone are used. The `visibility` line says which was used. A build without the
-`screenshot` feature never applies stylesheets.
+A build without the `screenshot` feature never applies stylesheets, and neither does a page past
+20,000 elements or 2 MB of CSS. The `visibility` line says which it was, and how many sheets could
+not be had. A sheet is fetched at the first snapshot, not when the page loads, so a run that goes
+offline before its first snapshot does not get it.
 
-The pass parses and styles the page again for every snapshot: about 2 ms on a small page and 8 ms
-with Bootstrap, in a release build on one cloud machine. Stylesheets are fetched once per page, count
-against the run's requests and data as they would in a browser, and a sheet that could not be had is
-not asked for again until the next page. A page whose styles crash the engine now does so at
-`snapshot`, not only at `screenshot`.
+The pass parses and styles the page again for every snapshot and every action by reference: a few
+milliseconds on a small page, 8 ms with Bootstrap and about 200 ms at 20,000 elements, in a release
+build on one cloud machine. Nothing but the lane's CPU cap stops a sheet built to be slow. Sheets
+count against the run's requests and data, as in a browser. A page whose styles crash the engine now
+does so at `snapshot`, not only at `screenshot`.

@@ -9,8 +9,7 @@ mod fonts;
 mod prepare;
 mod styles;
 
-pub use ekyuma_dom::Unseen;
-pub use styles::unseen_by_style;
+pub use styles::{Unseen, unseen_by_style};
 
 use std::fmt;
 use std::sync::{Arc, Mutex, mpsc};

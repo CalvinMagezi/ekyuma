@@ -1,10 +1,11 @@
-//! What the page's stylesheets keep from view is not offered to the agent.
+//! What the page's stylesheets keep from view is marked, so the agent can tell it from the screen.
 #![cfg(feature = "screenshot")]
 
 mod common;
 
 use common::{app, page, reference, session};
-use ekyuma_act::Action;
+use ekyuma_act::{Action, Profile};
+use ekyuma_core::Secret;
 
 fn css(body: &str) -> String {
     format!(
@@ -13,19 +14,25 @@ fn css(body: &str) -> String {
     )
 }
 
-const PAGE: &str = "<link rel=stylesheet href=/app.css>\
+/// The one line that has `needle`.
+fn line<'a>(snapshot: &'a str, needle: &str) -> &'a str {
+    snapshot
+        .lines()
+        .find(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line with {needle}:\n{snapshot}"))
+}
+
+const PAGE: &str = "<link rel=stylesheet href=app.css>\
     <nav><a href=/a>Desktop</a><div class=md-off><a href=/b>Phone menu</a></div></nav>\
-    <div id=modal class=closed><h2>Delete everything?</h2><button>Delete</button></div>\
+    <div class=closed id=modal><h2>Delete everything?</h2><button>Confirm</button></div>\
     <input type=checkbox id=t><label for=t>More</label><div class=more><a href=/c>Extra</a></div>\
-    <button onclick=\"document.getElementById('modal').className=''\">Open</button>\
-    <button>Save<span class=md-off> draft</span></button>\
-    <img src=/pic.png>";
+    <button onclick=\"history.pushState({}, '', '/deep/er');document.getElementById('modal').className=''\">Open</button>";
 
 const SHEET: &str =
     ".closed, .md-off, .more { display: none } #t:checked ~ .more { display: block }";
 
 #[test]
-fn a_snapshot_leaves_out_what_the_stylesheets_hide() {
+fn a_snapshot_marks_what_the_stylesheets_hide() {
     let (port, log) = app(|req| match req.path.as_str() {
         "/app.css" => css(SHEET),
         _ => page(PAGE),
@@ -36,9 +43,16 @@ fn a_snapshot_leaves_out_what_the_stylesheets_hide() {
 
     let before = s.snapshot(10_000).unwrap();
     assert!(before.contains("visibility: styled"), "{before}");
-    assert!(before.contains("Desktop"), "{before}");
-    for gone in ["Phone menu", "Delete", "Extra", "draft"] {
-        assert!(!before.contains(gone), "{gone} in {before}");
+    for hidden in [
+        "Phone menu",
+        "Delete everything?",
+        "button \"Confirm\"",
+        "Extra",
+    ] {
+        assert!(line(&before, hidden).contains(" hidden"), "{before}");
+    }
+    for shown in ["Desktop", "button \"Open\"", "checkbox"] {
+        assert!(!line(&before, shown).contains(" hidden"), "{before}");
     }
 
     s.act(Action::Click {
@@ -51,48 +65,60 @@ fn a_snapshot_leaves_out_what_the_stylesheets_hide() {
     })
     .unwrap();
     let after = s.snapshot(10_000).unwrap();
-    for shown in ["Delete everything?", "button \"Delete\"", "Extra"] {
-        assert!(after.contains(shown), "no {shown} in {after}");
+    for shown in ["Delete everything?", "button \"Confirm\"", "Extra"] {
+        assert!(!line(&after, shown).contains(" hidden"), "{after}");
     }
 
-    // The sheet is asked for once, and nothing else the page names is asked for.
+    // The sheet is asked for once, even after the address moved, and nothing else is.
     let asked: Vec<String> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
     assert_eq!(asked, ["/", "/app.css"]);
 }
 
 #[test]
-fn a_reference_to_something_since_hidden_no_longer_works() {
-    let (port, _) = app(|_| {
+fn an_old_reference_still_names_the_same_thing_after_something_is_hidden() {
+    let (port, log) = app(|_| {
         page(
-            "<style>.gone { display: none }</style><button id=x>Pay</button>\
-             <button onclick=\"document.getElementById('x').className='gone'\">Close</button>",
+            "<style>.gone { display: none }</style>\
+             <ul><li id=alice><form action=/alice method=post><button>Delete</button></form></li>\
+             <li><form action=/bob method=post><button>Delete</button></form></li></ul>\
+             <button onclick=\"document.getElementById('alice').className='gone'\">Filter</button>",
         )
     });
     let mut s = session(&[port]);
     s.enable_scripts();
     s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
     let snap = s.snapshot(10_000).unwrap();
+    let alice = reference(&snap, "button \"Delete\"");
     s.act(Action::Click {
-        reference: reference(&snap, "button \"Close\""),
+        reference: reference(&snap, "button \"Filter\""),
     })
     .unwrap();
-    let pay = Action::Click {
-        reference: reference(&snap, "button \"Pay\""),
-    };
-    assert!(s.act(pay).is_err());
+    s.act(Action::Click { reference: alice }).unwrap();
+    assert_eq!(log.lock().unwrap().last().unwrap().path, "/alice");
 }
 
 #[test]
-fn a_page_hidden_whole_or_without_its_sheet_is_still_read() {
-    let (port, _) = app(|req| match req.path.as_str() {
-        "/loading" => page("<style>body { visibility: hidden }</style><button>Go</button>"),
+fn a_lost_sheet_is_said_and_a_secret_in_an_address_is_not_sent() {
+    const CANARY: &str = "canary-51ab-secret";
+    let (port, log) = app(|req| match req.path.as_str() {
         "/app.css" => "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n".to_owned(),
-        _ => page("<link rel=stylesheet href=/app.css><button class=md-off>Go</button>"),
+        _ => page(&format!(
+            "<link rel=stylesheet href=/app.css><link rel=stylesheet href=/echo.css?k={CANARY}>\
+             <button>Go</button>"
+        )),
     });
     let mut s = session(&[port]);
-    for path in ["/loading", "/broken"] {
-        s.open(&format!("http://127.0.0.1:{port}{path}")).unwrap();
-        let snap = s.snapshot(10_000).unwrap();
-        assert!(snap.contains("button \"Go\""), "{snap}");
-    }
+    let origin = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("shop", &[&origin])
+            .unwrap()
+            .with_secret("pin", Secret::new("pin", CANARY)),
+    );
+    s.open(&format!("{origin}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("2 of them could not be had"), "{snap}");
+    assert!(!line(&snap, "button \"Go\"").contains(" hidden"), "{snap}");
+    s.snapshot(10_000).unwrap();
+    let asked: Vec<String> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(asked, ["/", "/app.css"]);
 }

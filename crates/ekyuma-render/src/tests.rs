@@ -236,6 +236,22 @@ fn hostile_nesting_does_not_take_the_process_down() {
     let _ = screenshot(&page(&html), BASE, small(), &mut |_| None);
 }
 
+fn unseen(page: &str, sheet: &str) -> (Unseen, Vec<String>, ekyuma_dom::Document) {
+    let doc = ekyuma_dom::parse_html(page).expect("parses");
+    let mut asked = Vec::new();
+    let unseen = unseen_by_style(&doc, "https://example.com/x", &mut |url| {
+        asked.push(url.to_owned());
+        (!url.ends_with("lost.css")).then(|| sheet.as_bytes().to_vec())
+    })
+    .unwrap()
+    .unwrap();
+    (unseen, asked, doc)
+}
+
+fn hidden(unseen: &Unseen, doc: &ekyuma_dom::Document, name: &str) -> bool {
+    unseen.hidden.contains(&doc.element_by_id(name).unwrap())
+}
+
 #[test]
 fn stylesheets_say_what_cannot_be_seen() {
     let page = r#"<html><head>
@@ -244,33 +260,61 @@ fn stylesheets_say_what_cannot_be_seen() {
         @layer base, utilities;
         @layer utilities { .hidden { display: none } .invisible { visibility: hidden } }
         @media (width >= 48rem) { .wide\:flex { display: flex } }
-        @media (max-width: 600px) { .narrow-only { color: red } }
         .menu { .item { display: none } }
       </style></head><body>
-      <div id="a" class="hidden">a</div>
+      <div id="a" class="hidden"><p id="inside">a</p></div>
       <div id="b" class="hidden wide:flex">b</div>
       <div id="c" class="invisible"><span id="d" style="visibility: visible">d</span></div>
       <div class="menu"><p id="e" class="item">e</p></div>
       <div id="f" class="from-file">f</div>
       <div id="g" popover>g</div>
       <dialog id="h">h</dialog>
-      <img src="/never.png"><div id="i" style="background: url(/never-either.png)">i</div>
+      <img src="/never.css"><div id="i" style="background: url(/never-either.css)">i</div>
     </body></html>"#;
-    let doc = ekyuma_dom::parse_html(page).expect("parses");
-    let mut asked = Vec::new();
-    let unseen = unseen_by_style(&doc, "https://example.com/x", &mut |url| {
-        asked.push(url.to_owned());
-        Some(b".from-file { display: none }".to_vec())
-    })
-    .unwrap();
-    let id = |name: &str| doc.element_by_id(name).unwrap();
-    for name in ["a", "e", "f", "h"] {
-        assert!(unseen.gone.contains(&id(name)), "{name} should be gone");
+    let (unseen, asked, doc) = unseen(page, ".from-file { display: none }");
+    for name in ["a", "inside", "c", "e", "f", "h"] {
+        assert!(hidden(&unseen, &doc, name), "{name} should be hidden");
     }
     for name in ["b", "d", "g", "i"] {
-        assert!(!unseen.gone.contains(&id(name)), "{name} should be there");
-        assert!(!unseen.invisible.contains(&id(name)), "{name} should show");
+        assert!(!hidden(&unseen, &doc, name), "{name} should show");
     }
-    assert!(unseen.invisible.contains(&id("c")));
     assert_eq!(asked, ["https://example.com/app.css"]);
+    assert_eq!(unseen.missing, 0);
+}
+
+#[test]
+fn only_sheets_that_apply_to_a_screen_count() {
+    let page = r#"<link rel="stylesheet" media="print" href="/print.css">
+      <link rel="stylesheet" media="(min-width: 600px)" href="/wide.css">
+      <link rel="alternate stylesheet" href="/other.css">
+      <link rel="stylesheet" disabled href="/off.css">
+      <link rel="stylesheet" href="">
+      <link rel="stylesheet" href="/lost.css">
+      <style media="print">#b { display: none }</style>
+      <style type="text/less">#b { display: none }</style>
+      <template><style>#b { display: none }</style></template>
+      <style>@import "/more.css"; @import url(/print-too.css) print;</style>
+      <p id="a">a</p><p id="b">b</p>"#;
+    let (unseen, asked, doc) = unseen(page, "#a { display: none }");
+    // The sheet every address answers with hides `a`: from the wide one and the import.
+    assert!(hidden(&unseen, &doc, "a"));
+    assert!(!hidden(&unseen, &doc, "b"));
+    assert!(asked.iter().any(|u| u.ends_with("/wide.css")), "{asked:?}");
+    assert!(asked.iter().any(|u| u.ends_with("/more.css")), "{asked:?}");
+    for never in ["other.css", "off.css", "/x"] {
+        assert!(!asked.iter().any(|u| u.ends_with(never)), "{asked:?}");
+    }
+    assert_eq!(unseen.missing, 1);
+}
+
+#[test]
+fn a_print_sheet_hides_nothing_and_a_page_without_styles_is_not_styled() {
+    let page = r#"<link rel="stylesheet" media="print" href="/print.css"><p id="a">a</p>"#;
+    let (unseen, _, doc) = unseen(page, "#a { display: none }");
+    assert!(!hidden(&unseen, &doc, "a"));
+    let plain = ekyuma_dom::parse_html("<p>a</p>").expect("parses");
+    assert_eq!(
+        unseen_by_style(&plain, "https://example.com/", &mut |_| None),
+        Ok(None)
+    );
 }

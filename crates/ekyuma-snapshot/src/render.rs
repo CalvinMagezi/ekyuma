@@ -64,6 +64,9 @@ pub(crate) fn line(n: &SnapNode) -> String {
     if n.required {
         l.push_str(" required");
     }
+    if n.hidden {
+        l.push_str(" hidden");
+    }
     if let Some(h) = &n.href {
         l.push_str(&format!(" -> {h}"));
     }
