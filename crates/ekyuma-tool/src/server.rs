@@ -188,8 +188,8 @@ pub fn serve_taped<R: BufRead, W: Write>(
                 }
                 let reply = handle(&mut session, &id, req.op, &limits, tape.as_ref());
                 // Written before the reply, so what a host was told of is in the file.
-                if let (Some(tape), Some(s)) = (&mut tape, &session) {
-                    tape.write(&|t| s.scrub(t))?;
+                if let Some(tape) = &mut tape {
+                    tape.write();
                 }
                 reply
             }
@@ -245,6 +245,15 @@ fn handle(
             connector = connector.with_tape(tape.tape());
         }
         let names = tape.map_or(Names::System(SystemResolver), TapeFile::resolver);
+        if let Some(tape) = tape {
+            tape.keep_out(
+                profiles
+                    .iter()
+                    .flat_map(|p| &p.secrets)
+                    .map(|(label, value)| Secret::new(label.clone(), value.clone()))
+                    .collect(),
+            );
+        }
         let clock = MonotonicClock::new();
         let mut s = Session::new(connector, Door::new(policy, names, 0), Box::new(clock));
         if scripts {

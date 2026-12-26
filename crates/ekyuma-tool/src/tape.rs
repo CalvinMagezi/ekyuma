@@ -6,9 +6,10 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ekyuma_connect::{Exchange, SystemResolver, Tape};
+use ekyuma_core::{Secret, scrub_all};
 use ekyuma_net::{Resolve, ResolveFailure};
 use serde::{Deserialize, Serialize};
 
@@ -26,6 +27,10 @@ struct Line {
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<Vec<u8>>,
+    #[serde(default)]
+    wire: u64,
+    #[serde(default)]
+    unpacked: u64,
 }
 
 impl From<Exchange> for Line {
@@ -41,6 +46,8 @@ impl From<Exchange> for Line {
             headers: e.headers,
             text,
             bytes,
+            wire: e.wire,
+            unpacked: e.unpacked,
         }
     }
 }
@@ -57,6 +64,8 @@ impl From<Line> for Exchange {
                 .map(String::into_bytes)
                 .or(l.bytes)
                 .unwrap_or_default(),
+            wire: l.wire,
+            unpacked: l.unpacked,
         }
     }
 }
@@ -85,13 +94,22 @@ impl TapeFile {
 
     pub fn replay(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| format!("cannot open the recording: {e}"))?;
+        let mut reader = BufReader::new(file.take(MAX_FILE + 1));
         let mut exchanges = Vec::new();
+        let mut line = Vec::new();
         let mut read = 0;
-        for line in BufReader::new(file.take(MAX_FILE + 1)).split(b'\n') {
-            let line = line.map_err(|e| format!("cannot read the recording: {e}"))?;
-            read += line.len() as u64 + 1;
-            if read > MAX_FILE + 1 {
+        loop {
+            line.clear();
+            let n = reader
+                .read_until(b'\n', &mut line)
+                .map_err(|e| format!("cannot read the recording: {e}"))?;
+            read += n as u64;
+            if read > MAX_FILE {
                 return Err("the recording is too large".to_owned());
+            }
+            // A last line with no end was being written when the worker was stopped.
+            if line.pop() != Some(b'\n') {
+                break;
             }
             // The text of a line is page content, so a bad one is not quoted back.
             let line: Line = serde_json::from_slice(&line)
@@ -109,29 +127,41 @@ impl TapeFile {
     }
 
     pub(crate) fn resolver(&self) -> Names {
-        if self.out.is_some() {
-            Names::System(SystemResolver)
-        } else {
+        if self.lock().playing() {
             Names::Recorded
+        } else {
+            Names::System(SystemResolver)
         }
     }
 
-    /// Write what has been recorded since the last time, with the run's secrets taken out.
-    pub(crate) fn write(&mut self, scrub: &dyn Fn(&str) -> String) -> std::io::Result<()> {
+    fn lock(&self) -> MutexGuard<'_, Tape> {
+        self.tape.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Give the tape the run's secrets, to take out of what it keeps.
+    pub(crate) fn keep_out(&self, secrets: Vec<Secret>) {
+        self.lock().set_scrub(move |bytes| {
+            let secrets: Vec<&Secret> = secrets.iter().collect();
+            scrub_all(&secrets, bytes)
+        });
+    }
+
+    /// Write what has been recorded since the last time. A file that cannot be written is given
+    /// up, and the run goes on as it would have.
+    pub(crate) fn write(&mut self) {
+        let new = self.lock().drain();
         let Some(out) = &mut self.out else {
-            return Ok(());
+            return;
         };
-        let new = self
-            .tape
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .drain(scrub);
-        for exchange in new {
+        let written = new.into_iter().try_for_each(|exchange| {
             let mut line = serde_json::to_vec(&Line::from(exchange))?;
             line.push(b'\n');
-            out.write_all(&line)?;
+            out.write_all(&line)
+        });
+        if written.and_then(|()| out.flush()).is_err() {
+            self.out = None;
+            eprintln!("ekyuma: the recording could not be written, and is no longer kept");
         }
-        out.flush()
     }
 }
 

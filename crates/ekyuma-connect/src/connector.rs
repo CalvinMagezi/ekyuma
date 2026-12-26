@@ -386,10 +386,14 @@ impl Connector {
         door.link_mut().begin()?;
         let url = pinned.url();
         if let Some(mut tape) = self.tape().filter(|t| t.playing()) {
+            // Counted as sent and received, so budgets and a login's tries go as they did.
+            let request = build_request(url, req)?;
+            door.link_mut().sent(request.len() as u64);
             let e = tape
                 .answer(req.method.as_str(), url.as_str())
                 .ok_or(FetchError::Protocol("the recording has no answer to this"))?;
-            door.add_bytes(e.body.len() as u64, clock.now_ms())?;
+            door.add_bytes(e.wire, clock.now_ms())?;
+            door.add_unpacked(e.unpacked)?;
             return Ok(Response {
                 status: e.status,
                 headers: e.headers,
@@ -404,6 +408,7 @@ impl Connector {
             .and_then(|_| stream.flush())
             .map_err(|e| map_io(e, None))?;
         door.link_mut().sent(request.len() as u64);
+        let before = door.link().bytes();
 
         let mut reader = BufReader::new(Metered {
             inner: stream,
@@ -414,7 +419,9 @@ impl Connector {
         let result = read_response(&mut reader, req.method);
         match result {
             Ok(mut resp) => {
-                unpack(reader.into_inner().door, &mut resp)?;
+                let door = reader.into_inner().door;
+                let wire = door.link().bytes().saturating_sub(before);
+                let unpacked = unpack(door, &mut resp)?;
                 if let Some(mut tape) = self.tape() {
                     tape.keep(Exchange {
                         method: req.method.as_str().to_owned(),
@@ -422,6 +429,8 @@ impl Connector {
                         status: resp.status,
                         headers: resp.headers.clone(),
                         body: resp.body.clone(),
+                        wire,
+                        unpacked,
                     });
                 }
                 Ok(resp)

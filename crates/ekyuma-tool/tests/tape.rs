@@ -11,7 +11,8 @@ use std::thread;
 
 use serde_json::{Value, json};
 
-const PASS: &str = "pass-CANARY-9";
+/// With the marks that each way of writing it back changes.
+const PASS: &str = "pa&ss \"w~d<CANARY>";
 
 /// An app that echoes the password it was sent, sets a session cookie, and counts its visitors.
 fn app() -> (u16, Arc<AtomicUsize>) {
@@ -40,7 +41,16 @@ fn app() -> (u16, Arc<AtomicUsize>) {
             let _ = c.read_exact(&mut sent);
             let n = count.fetch_add(1, Ordering::SeqCst) + 1;
             let body = if head.starts_with("post ") {
-                format!("<p>you sent {}</p>", String::from_utf8_lossy(&sent))
+                // As the form sent it, and as a page writes it into HTML.
+                let as_html = PASS
+                    .replace('&', "&amp;")
+                    .replace('<', "&lt;")
+                    .replace('>', "&gt;")
+                    .replace('"', "&quot;");
+                format!(
+                    "<p>you sent {}</p><input value=\"{as_html}\">",
+                    String::from_utf8_lossy(&sent)
+                )
             } else {
                 format!(
                     "<p>visit {n}</p><form method=post action=/session>\
@@ -156,6 +166,8 @@ fn a_recorded_run_plays_again_without_the_app_and_holds_no_login() {
         assert_eq!(mode & 0o077, 0);
     }
 
+    // A worker stopped while writing leaves half a line, which is passed over.
+    std::fs::write(&file, format!("{kept}{{\"method\":\"GET\",\"ur")).unwrap();
     let second = journey(&["--replay", path], port);
     assert_eq!(first, second);
     assert_eq!(
