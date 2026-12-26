@@ -136,7 +136,7 @@ impl<R: Resolve> Session<R> {
     /// logged like every other request. Cookies go only to the page's own origin, because the jar
     /// has no `SameSite` rules and a picture of another site's signed-in image is not wanted.
     #[cfg(feature = "screenshot")]
-    fn resource(&mut self, url: &str) -> Option<Vec<u8>> {
+    pub(super) fn resource(&mut self, url: &str) -> Option<Vec<u8>> {
         let own = self
             .page
             .as_ref()

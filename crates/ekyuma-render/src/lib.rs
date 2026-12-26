@@ -7,6 +7,10 @@
 
 mod fonts;
 mod prepare;
+mod styles;
+
+pub use ekyuma_dom::Unseen;
+pub use styles::unseen_by_style;
 
 use std::fmt;
 use std::sync::{Arc, Mutex, mpsc};
@@ -116,15 +120,22 @@ pub fn screenshot(
         return Err(RenderError::Size);
     }
     let html = prepare::html(document);
-    // The engine runs on its own thread for the larger stack; fetching stays on this one, where
-    // the session and its door live.
+    on_big_stack(fetch, move |fetch| draw(&html, base_url, options, fetch))
+}
+
+/// Run the engine on its own thread for the larger stack. Fetching stays on the caller's, where the
+/// session and its door live.
+fn on_big_stack<T: Send>(
+    fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+    work: impl FnOnce(&mut dyn FnMut(&str) -> Option<Vec<u8>>) -> Result<T, RenderError> + Send,
+) -> Result<T, RenderError> {
     let (ask, asked) = mpsc::channel::<String>();
     let (answer, answered) = mpsc::channel::<Option<Vec<u8>>>();
     std::thread::scope(|scope| {
         let worker = std::thread::Builder::new()
             .stack_size(STACK_BYTES)
             .spawn_scoped(scope, move || {
-                draw(&html, base_url, options, &mut |url| {
+                work(&mut |url| {
                     ask.send(url.to_owned()).ok()?;
                     answered.recv().ok()?
                 })
@@ -140,12 +151,15 @@ pub fn screenshot(
     })
 }
 
-fn draw(
+/// Parse, style and lay out `html`, fetching what it names until it is quiet. Also says how many of
+/// those could not be had.
+fn load(
     html: &str,
     base_url: &str,
     options: Options,
+    extra_css: &[&str],
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
-) -> Result<Shot, RenderError> {
+) -> (HtmlDocument, u32) {
     let queue = Arc::new(Queue::default());
     let mut config = DocumentConfig {
         viewport: Some(Viewport::new(
@@ -159,9 +173,11 @@ fn draw(
         font_ctx: Some(fonts::context()),
         ..Default::default()
     };
-    config
-        .ua_stylesheets
-        .push(blitz_dom::UserAgentStylesheet::parse(UA_EXTRA));
+    config.ua_stylesheets.extend(
+        extra_css
+            .iter()
+            .map(|css| blitz_dom::UserAgentStylesheet::parse(css)),
+    );
     let mut doc = HtmlDocument::from_html(html, config);
 
     // A stylesheet can import another and name fonts and images, so keep going until it is quiet.
@@ -204,6 +220,16 @@ fn draw(
         }
     }
     doc.resolve(0.0);
+    (doc, missing)
+}
+
+fn draw(
+    html: &str,
+    base_url: &str,
+    options: Options,
+    fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<Shot, RenderError> {
+    let (mut doc, missing) = load(html, base_url, options, &[UA_EXTRA], fetch);
     let text = read_back(&doc)?;
 
     let width = options.width;

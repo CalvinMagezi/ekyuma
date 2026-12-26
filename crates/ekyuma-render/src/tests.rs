@@ -235,3 +235,42 @@ fn hostile_nesting_does_not_take_the_process_down() {
     let html = format!("{}x{}", "<div>".repeat(depth), "</div>".repeat(depth));
     let _ = screenshot(&page(&html), BASE, small(), &mut |_| None);
 }
+
+#[test]
+fn stylesheets_say_what_cannot_be_seen() {
+    let page = r#"<html><head>
+      <link rel="stylesheet" href="/app.css">
+      <style>
+        @layer base, utilities;
+        @layer utilities { .hidden { display: none } .invisible { visibility: hidden } }
+        @media (width >= 48rem) { .wide\:flex { display: flex } }
+        @media (max-width: 600px) { .narrow-only { color: red } }
+        .menu { .item { display: none } }
+      </style></head><body>
+      <div id="a" class="hidden">a</div>
+      <div id="b" class="hidden wide:flex">b</div>
+      <div id="c" class="invisible"><span id="d" style="visibility: visible">d</span></div>
+      <div class="menu"><p id="e" class="item">e</p></div>
+      <div id="f" class="from-file">f</div>
+      <div id="g" popover>g</div>
+      <dialog id="h">h</dialog>
+      <img src="/never.png"><div id="i" style="background: url(/never-either.png)">i</div>
+    </body></html>"#;
+    let doc = ekyuma_dom::parse_html(page).expect("parses");
+    let mut asked = Vec::new();
+    let unseen = unseen_by_style(&doc, "https://example.com/x", &mut |url| {
+        asked.push(url.to_owned());
+        Some(b".from-file { display: none }".to_vec())
+    })
+    .unwrap();
+    let id = |name: &str| doc.element_by_id(name).unwrap();
+    for name in ["a", "e", "f", "h"] {
+        assert!(unseen.gone.contains(&id(name)), "{name} should be gone");
+    }
+    for name in ["b", "d", "g", "i"] {
+        assert!(!unseen.gone.contains(&id(name)), "{name} should be there");
+        assert!(!unseen.invisible.contains(&id(name)), "{name} should show");
+    }
+    assert!(unseen.invisible.contains(&id("c")));
+    assert_eq!(asked, ["https://example.com/app.css"]);
+}

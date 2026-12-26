@@ -23,3 +23,6 @@ dejavu = "2.37"
 ekyuma-dom = { path = "../ekyuma-dom" }
 parley = { version = "0.13", default-features = false, features = ["std"] }
 png = "0.18"
+# The computed style types Blitz hands out. Same version as the one it links.
+style = { package = "stylo", version = "=0.24.0" }
+url = "2"

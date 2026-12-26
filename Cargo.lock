@@ -897,6 +897,8 @@ dependencies = [
  "ekyuma-dom",
  "parley",
  "png",
+ "stylo",
+ "url",
 ]
 
 [[package]]

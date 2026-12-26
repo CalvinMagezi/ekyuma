@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use ekyuma_dom::{Document, Element, Namespace, NodeId, NodeKind};
+use ekyuma_dom::{Document, Element, Namespace, NodeId, NodeKind, Unseen};
 use ekyuma_net::display_url;
 use url::Url;
 
@@ -15,10 +15,13 @@ pub enum Value {
     Checked(bool),
 }
 
-/// Field changes that are not in the page's own markup yet: what the agent has typed.
+/// What the page's own markup does not say yet: what the agent has typed, and what the page's
+/// styles keep from view.
 #[derive(Debug, Default, Clone)]
 pub struct Overrides {
     pub values: HashMap<NodeId, Value>,
+    /// `None` when stylesheets were not applied, and the snapshot says so.
+    pub unseen: Option<Unseen>,
 }
 
 const MAX_TEXT: usize = 300;
@@ -55,7 +58,11 @@ pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) ->
         url: display_url(url),
         title: doc.title(),
         epoch,
-        visibility: "attributes-only: hidden, aria-hidden and inline display:none; stylesheets are not applied",
+        visibility: if overrides.unseen.is_some() {
+            "styled: what the page's stylesheets hide is left out too"
+        } else {
+            "attributes-only: hidden, aria-hidden and inline display:none; stylesheets are not applied"
+        },
         nodes,
         refs: cx.refs,
     }
@@ -145,9 +152,10 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
     }
     let mut seen: HashMap<String, usize> = HashMap::new();
     let children: Vec<NodeId> = cx.doc.children(parent).collect();
+    let unreadable = cx.invisible(parent);
     for c in children {
         match cx.doc.kind(c) {
-            NodeKind::Text(t) => {
+            NodeKind::Text(t) if !unreadable => {
                 let t = collapse(t);
                 if !t.is_empty() {
                     out.push(SnapNode::new("text", clip(t)));
@@ -157,13 +165,58 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
                 if e.namespace() != Namespace::Html && e.tag() != "svg" {
                     // Foreign content other than an svg wrapper has no meaning here.
                 }
-                if hidden(e) || skipped_tag(e.tag()) {
+                if hidden(e) || skipped_tag(e.tag()) || cx.gone(c) {
+                    continue;
+                }
+                // An element nobody can see is nothing itself, but what is in it may show again.
+                if cx.invisible(c) {
+                    walk_children(cx, c, path, depth + 1, out);
                     continue;
                 }
                 visit(cx, c, e, path, depth, &mut seen, out);
             }
             _ => {}
         }
+    }
+}
+
+impl Ctx<'_> {
+    fn gone(&self, id: NodeId) -> bool {
+        self.overrides
+            .unseen
+            .as_ref()
+            .is_some_and(|u| u.gone.contains(&id))
+    }
+
+    fn invisible(&self, id: NodeId) -> bool {
+        self.overrides
+            .unseen
+            .as_ref()
+            .is_some_and(|u| u.invisible.contains(&id))
+    }
+
+    /// The words of an element as a person reads them: what styles keep from view is left out.
+    fn words(&self, id: NodeId) -> String {
+        if self.overrides.unseen.is_none() {
+            return self.doc.text_content(id);
+        }
+        let mut out = String::new();
+        let mut stack = vec![id];
+        while let Some(at) = stack.pop() {
+            match self.doc.kind(at) {
+                NodeKind::Text(t) => {
+                    if self.doc.parent(at).is_none_or(|p| !self.invisible(p)) {
+                        out.push_str(t);
+                    }
+                }
+                _ if self.gone(at) => {}
+                _ => {
+                    let children: Vec<NodeId> = self.doc.children(at).collect();
+                    stack.extend(children.into_iter().rev());
+                }
+            }
+        }
+        out
     }
 }
 
@@ -273,7 +326,7 @@ fn name_of(cx: &Ctx, id: NodeId, e: &Element) -> String {
     let content = if control || e.tag() == "img" {
         String::new()
     } else {
-        collapse(&cx.doc.text_content(id))
+        collapse(&cx.words(id))
     };
     if !content.is_empty() {
         return clip(content);
