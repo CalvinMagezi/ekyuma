@@ -351,3 +351,14 @@ fn a_sheet_built_to_run_for_ever_is_not_run() {
     assert!(!hidden(&unseen, &doc, "a"));
     assert_eq!(unseen.missing, 1);
 }
+
+#[test]
+fn an_app_that_lays_itself_out_by_its_container_keeps_its_sidebar() {
+    let sheet = ".rail { display: none } .bar { display: flex }\
+        @container app (min-width: 768px) { .rail { display: flex } .bar { display: none } }";
+    let page = r#"<link rel="stylesheet" href="/a.css"><nav id="rail" class="rail">r</nav>
+      <nav id="bar" class="bar">b</nav>"#;
+    let (unseen, _, doc) = unseen(page, sheet);
+    assert!(!hidden(&unseen, &doc, "rail"));
+    assert!(hidden(&unseen, &doc, "bar"));
+}
