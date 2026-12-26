@@ -507,38 +507,43 @@ class EventTarget {
       text = toText(data);
       if (text === undefined || text.length > MAX_STATE) throw new g.DOMException('The state cannot be saved', 'DataCloneError');
     }
-    const to = url === undefined || url === null ? part('href') : String(url);
+    const to = url === undefined || url === null || String(url) === '' ? part('href') : String(url);
     if (!N(replace ? 'replacestate' : 'pushstate', to, text)) {
       throw new g.DOMException('A page may only show addresses of its own origin', 'SecurityError');
     }
     histState = revive(text);
     if (!replace) { histIndex += 1; histLength = histIndex + 1; }
   }
+  // `popstate` comes at once. `hashchange` waits its turn on the timer queue, as in a browser,
+  // and carries the two addresses of its own move, whatever the address is by then.
   function moved(oldUrl) {
+    const newUrl = part('href');
     const pop = new g.Event('popstate');
     pop.state = histState;
     g.dispatchEvent(pop);
-    const newUrl = part('href');
     const hashOf = (u) => u.indexOf('#') < 0 ? '' : u.slice(u.indexOf('#'));
-    if (hashOf(oldUrl) !== hashOf(newUrl)) {
+    if (hashOf(oldUrl) === hashOf(newUrl)) return;
+    const changed = () => {
       const ev = new g.Event('hashchange');
       ev.oldURL = oldUrl; ev.newURL = newUrl;
       g.dispatchEvent(ev);
-    }
+    };
+    timers.push({ id: nextTimer++, at: now, fn: changed, a: [], every: -1 });
   }
   // A change of fragment alone loads nothing.
   function goTo(to, replace) {
     const before = part('href');
     const bare = (u) => u.indexOf('#') < 0 ? u : u.slice(0, u.indexOf('#'));
     let next;
-    try { next = N('urlparse', to, before)[0]; } catch (_e) { next = null; }
+    try { next = N('urlparse', to, to.startsWith('#') ? before : N('base'))[0]; } catch (_e) { next = null; }
     if (next !== null && next.indexOf('#') >= 0 && bare(next) === bare(before)) {
       if (next === before) return;
       change(replace, null, next);
-      g.setTimeout(() => moved(before), 0);
+      moved(before);
       return;
     }
-    N('nav', to, replace);
+    // Resolved now: the address may move again before the session follows this.
+    N('nav', next === null ? to : next, replace);
   }
   g.history = {
     get length() { return histLength; },
@@ -605,7 +610,7 @@ class EventTarget {
     def(E, 'slot', { get() { return this.getAttribute('slot') || ''; }, set(v) { this.setAttribute('slot', String(v)); } });
     def(E, 'namespaceURI', { get() { return 'http://www.w3.org/1999/xhtml'; } });
     def(E, 'prefix', { get() { return null; } });
-    def(E, 'baseURI', { get() { return g.location.href; } });
+    def(E, 'baseURI', { get() { return N('base'); } });
     def(E, 'outerText', { get() { return this.innerText; }, set(v) { this.textContent = v; } });
 
     // Fields: the selection is remembered, validation always passes (the server judges the form).
@@ -903,7 +908,7 @@ class EventTarget {
       const list = protocols === undefined ? [] : Array.isArray(protocols) ? protocols.map(String) : [String(protocols)];
       if (new Set(list).size !== list.length) throw new g.DOMException('The subprotocol list has a repeat', 'SyntaxError');
       this.__id = N('wsopen', String(url), list.join(','));
-      this.url = N('urlparse', String(url), g.location.href)[0].replace(/^http/, 'ws');
+      this.url = N('urlparse', String(url), N('base'))[0].replace(/^http/, 'ws');
       this.readyState = 0; this.bufferedAmount = 0; this.protocol = ''; this.extensions = ''; this.binaryType = 'blob';
       this.onopen = this.onmessage = this.onerror = this.onclose = null;
       sockets.set(this.__id, this);

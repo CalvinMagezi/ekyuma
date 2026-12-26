@@ -156,10 +156,10 @@ pub enum HistoryOp {
     Go(i32),
 }
 
-/// The most history operations one call reports, and the most state they carry between them. Past
-/// either, the oldest operations lose out: the newest says where the page is.
+/// The most history operations one call reports, and the most their addresses and state come to.
+/// Past either, the oldest operations lose out: the newest says where the page is.
 const MAX_HISTORY_OPS: usize = 100;
-const MAX_HISTORY_STATE: usize = 8 * 1024 * 1024;
+const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 
 /// What happened during one call. Text here came from the page: short, and untrusted.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -208,18 +208,37 @@ impl Report {
 
     pub(crate) fn record(&mut self, op: HistoryOp) {
         let size = |op: &HistoryOp| match op {
-            HistoryOp::Push { state, .. } | HistoryOp::Replace { state, .. } => {
-                state.as_ref().map_or(0, String::len)
+            HistoryOp::Push { url, state } | HistoryOp::Replace { url, state } => {
+                url.len() + state.as_ref().map_or(0, String::len)
             }
             HistoryOp::Go(_) => 0,
+        };
+        // A replace only changes the entry the operation before it made, so the two are one.
+        let op = match (self.history.last(), op) {
+            (Some(HistoryOp::Push { .. }), HistoryOp::Replace { url, state }) => {
+                self.history.pop();
+                HistoryOp::Push { url, state }
+            }
+            (Some(HistoryOp::Replace { .. }), HistoryOp::Replace { url, state }) => {
+                self.history.pop();
+                HistoryOp::Replace { url, state }
+            }
+            (_, op) => op,
         };
         let mut total: usize = self.history.iter().map(size).sum::<usize>() + size(&op);
         self.history.push(op);
         while self.history.len() > 1
-            && (self.history.len() > MAX_HISTORY_OPS || total > MAX_HISTORY_STATE)
+            && (self.history.len() > MAX_HISTORY_OPS || total > MAX_HISTORY_BYTES)
         {
             total -= size(&self.history.remove(0));
         }
+    }
+}
+
+impl State {
+    /// What relative addresses resolve against.
+    pub(crate) fn base(&self) -> Url {
+        self.doc.base_url(&self.url)
     }
 }
 
@@ -488,7 +507,7 @@ impl ScriptRuntime {
                 let d = &st.doc;
                 (
                     d.attr(id, "type").unwrap_or("").trim().to_ascii_lowercase(),
-                    d.attr(id, "src").map(|u| st.url.join(u.trim())),
+                    d.attr(id, "src").map(|u| st.base().join(u.trim())),
                     d.attr(id, "nomodule").is_some(),
                     d.text_content(id),
                 )
@@ -562,6 +581,7 @@ impl ScriptRuntime {
         let hrefs: Vec<String> = STATE.with(|s| {
             let b = s.borrow();
             let st = b.as_ref().expect("state");
+            let base = st.base();
             st.doc
                 .elements_by_tag("link")
                 .into_iter()
@@ -574,7 +594,7 @@ impl ScriptRuntime {
                 .filter_map(|n| {
                     st.doc
                         .attr(n, "href")
-                        .and_then(|h| st.url.join(h.trim()).ok())
+                        .and_then(|h| base.join(h.trim()).ok())
                 })
                 .map(|u| u.to_string())
                 .collect()
@@ -593,9 +613,9 @@ impl ScriptRuntime {
             let b = s.borrow();
             let st = b.as_ref().expect("state");
             (
-                st.doc.attr(id, "src").map(|u| st.url.join(u.trim())),
+                st.doc.attr(id, "src").map(|u| st.base().join(u.trim())),
                 st.doc.text_content(id),
-                st.url.to_string(),
+                st.base().to_string(),
             )
         });
         let (key, source) = match src {

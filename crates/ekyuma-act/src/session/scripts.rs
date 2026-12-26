@@ -680,7 +680,8 @@ impl<R: Resolve> Session<R> {
         if let Some(target) = report.navigation {
             let page = self.page.as_ref().ok_or(ActError::NoPage)?;
             let url = page
-                .url
+                .document
+                .base_url(&page.url)
                 .join(target.trim())
                 .map_err(|_| ActError::NotApplicable("a script set an unusable address"))?;
             let req = self.with_referer(Request::get(), &url);

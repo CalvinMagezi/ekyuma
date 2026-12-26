@@ -10,8 +10,8 @@ use super::{ActError, Arrival, Outcome, Session};
 
 /// The most entries kept. The oldest go first.
 const MAX_ENTRIES: usize = 50;
-/// And the most state they hold between them, in bytes.
-const MAX_STATE: usize = 8 * 1024 * 1024;
+/// And the most their addresses and state come to between them, in bytes.
+const MAX_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) struct Entry {
     pub url: Url,
@@ -65,19 +65,31 @@ impl History {
         (delta != 0 && to < self.entries.len()).then_some(to)
     }
 
-    /// Entry `to` was loaded again, as `document`, at `url`.
+    /// Entry `to` was loaded again, as `document`, at `url`. The entries that shared its old
+    /// document share the new one, unless the site sent the load somewhere else: then the state
+    /// left for the old address is not the new page's to read.
     pub fn arrive(&mut self, to: usize, document: u32, url: Url) {
-        if let Some(e) = self.entries.get_mut(to) {
+        let Some(entry) = self.entries.get(to) else {
+            return;
+        };
+        let old = entry.document;
+        if entry.url == url {
+            for e in self.entries.iter_mut().filter(|e| e.document == old) {
+                e.document = document;
+            }
+        } else {
+            let e = &mut self.entries[to];
             e.document = document;
             e.url = url;
-            self.at = to;
+            e.state = None;
         }
+        self.at = to;
     }
 
     fn trim(&mut self) {
-        let size = |e: &Entry| e.state.as_ref().map_or(0, String::len);
+        let size = |e: &Entry| e.url.as_str().len() + e.state.as_ref().map_or(0, String::len);
         let mut total: usize = self.entries.iter().map(size).sum();
-        while self.entries.len() > 1 && (self.entries.len() > MAX_ENTRIES || total > MAX_STATE) {
+        while self.entries.len() > 1 && (self.entries.len() > MAX_ENTRIES || total > MAX_BYTES) {
             // The far end from here: the oldest, unless the run has gone all the way back.
             let gone = if self.at > 0 {
                 self.at -= 1;
@@ -90,12 +102,20 @@ impl History {
     }
 }
 
+fn same_origin(a: &Url, b: &Url) -> bool {
+    matches!((Origin::of(a), Origin::of(b)), (Ok(a), Ok(b)) if a == b)
+}
+
 impl<R: Resolve> Session<R> {
     /// Move to entry `to`. Within the loaded document the page is told and nothing is loaded.
     pub(super) fn traverse(&mut self, to: usize) -> Result<Outcome, ActError> {
         let entry = &self.history.entries[to];
         let (url, state) = (entry.url.clone(), entry.state.clone());
-        if entry.document != self.epoch {
+        let same_origin = self
+            .page
+            .as_ref()
+            .is_some_and(|p| same_origin(&p.url, &url));
+        if entry.document != self.epoch || !same_origin {
             let req = self.with_referer(Request::get(), &url);
             return self.navigate(url.as_str(), req, Arrival::Entry(to));
         }
@@ -152,7 +172,7 @@ impl<R: Resolve> Session<R> {
             };
             // Held to the origin here too: logins and requests go by the page's address.
             let Ok(url) = Url::parse(url) else { continue };
-            if !matches!((Origin::of(&url), Origin::of(&page.url)), (Ok(a), Ok(b)) if a == b) {
+            if !same_origin(&page.url, &url) {
                 continue;
             }
             page.url = url.clone();

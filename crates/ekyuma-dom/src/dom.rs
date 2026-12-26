@@ -1,5 +1,6 @@
 use html5ever::QualName;
 use html5ever::{local_name, ns};
+use url::Url;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Debug)]
 pub struct NodeId(pub u32);
@@ -188,6 +189,17 @@ impl Document {
             .into_iter()
             .filter(|n| self.element(*n).is_some_and(|e| e.is_html(tag)))
             .collect()
+    }
+
+    /// What relative addresses on this document resolve against: its first `<base href>`, or else
+    /// `url`, the document's own address. Only an `http` or `https` base counts.
+    pub fn base_url(&self, url: &Url) -> Url {
+        self.elements_by_tag("base")
+            .into_iter()
+            .find_map(|n| self.attr(n, "href"))
+            .and_then(|href| url.join(href.trim()).ok())
+            .filter(|base| matches!(base.scheme(), "http" | "https"))
+            .unwrap_or_else(|| url.clone())
     }
 
     /// The text of the subtree, without script, style or comments. Whitespace is kept as the page

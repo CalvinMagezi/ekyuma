@@ -37,7 +37,7 @@ impl<R: Resolve> Session<R> {
     pub fn picture(&mut self) -> Result<Picture, ActError> {
         self.drain_sockets()?;
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
-        let base_url = page.url.to_string();
+        let base_url = page.document.base_url(&page.url).to_string();
         let mut doc = page.document.clone();
 
         for (id, value) in &self.typed {

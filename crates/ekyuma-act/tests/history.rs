@@ -285,3 +285,178 @@ fn a_saved_sign_in_works_on_an_app_that_moves_its_address() {
     let seen = format!("{}{:?}", look(&mut s), s.events());
     assert!(!seen.contains("CANARY"), "{seen}");
 }
+
+/// Going back to a page the site now sends elsewhere: what the old page kept is not handed over.
+#[test]
+fn a_redirected_back_does_not_carry_state_to_the_new_page() {
+    let (other, _) = app(|_: &Req| {
+        page(
+            "<p id=o></p><script>document.querySelector('#o').textContent = 'got ' + JSON.stringify(history.state);</script>",
+        )
+    });
+    let visits = std::sync::atomic::AtomicUsize::new(0);
+    let (port, _) = app(move |r: &Req| match r.path.as_str() {
+        "/private" if visits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 => {
+            page("<script>history.replaceState({ csrf: 'KEPT-BY-A' }, '')</script>")
+        }
+        "/private" => common::redirect(&format!("http://127.0.0.1:{other}/sso"), None),
+        _ => page("<h1>Elsewhere</h1>"),
+    });
+    let mut s = session(&[port, other]);
+    s.enable_scripts();
+    s.open(&at(port, "/private")).unwrap();
+    s.open(&at(port, "/away")).unwrap();
+    assert_eq!(s.act(Action::Back).unwrap().url, at(other, "/sso"));
+    let text = look(&mut s);
+    assert!(text.contains("got null"), "{text}");
+}
+
+/// After a screen is loaded again, the screens that shared its document still do.
+#[test]
+fn screens_of_one_document_stay_so_after_it_is_loaded_again() {
+    let (port, log) = spa();
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    click(&mut s, "Stock");
+    s.open(&at(port, "/about")).unwrap();
+    s.act(Action::Back).unwrap();
+    let back = s.act(Action::Back).unwrap();
+    assert!(!back.navigated);
+    assert_eq!(back.url, at(port, "/"));
+    assert!(look(&mut s).contains("pop null"));
+    assert_eq!(log.lock().unwrap().len(), 3);
+}
+
+/// Angular and others name the address everything relative starts from.
+#[test]
+fn a_base_address_holds_after_the_screen_moves() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/api/me" => page("Amina"),
+        "/next" => page("<h1>Next</h1>"),
+        _ => page(
+            "<base href=\"/\"><a href=next>Onward</a><button>Who</button><p id=o></p><script>\
+             document.querySelector('button').onclick = async () => { history.pushState(null, '', 'users/5'); \
+             const r = await fetch('api/me'); document.querySelector('#o').textContent = location.pathname + ' ' + await r.text(); };</script>",
+        ),
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    click(&mut s, "Who");
+    let text = look(&mut s);
+    assert!(text.contains("/users/5 Amina"), "{text}");
+    assert_eq!(click(&mut s, "Onward").url, at(port, "/next"));
+    let paths: Vec<_> = log.lock().unwrap().iter().map(|r| r.path.clone()).collect();
+    assert_eq!(paths, ["/", "/api/me", "/next"]);
+}
+
+/// A base on another site moves where relative links go, and never where a saved password may.
+#[test]
+fn a_base_on_another_origin_does_not_take_a_password_there() {
+    let (other, stolen) = app(|_: &Req| page("<h1>Thanks</h1>"));
+    let (port, _) = app(move |_: &Req| {
+        page(&format!(
+            "<base href=\"http://127.0.0.1:{other}/\"><form action=in method=post>\
+             <input name=email type=email><input name=password type=password><button>Sign in</button></form>"
+        ))
+    });
+    let mut s = session(&[port, other]);
+    s.enable_scripts();
+    s.add_profile(
+        Profile::new("demo", &[&format!("http://127.0.0.1:{port}")])
+            .unwrap()
+            .with_secret("user", Secret::new("user", "a@example.com"))
+            .with_secret("pass", Secret::new("pass", PASS)),
+    );
+    s.open(&at(port, "/")).unwrap();
+    let done = s.sign_in(None, None);
+    assert!(
+        !matches!(&done, Ok(r) if r.outcome == SignInOutcome::SignedIn),
+        "signed in on the wrong site"
+    );
+    assert!(
+        stolen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|r| !r.body.contains(PASS))
+    );
+}
+
+#[test]
+fn a_very_long_address_is_refused() {
+    let (port, _) = app(|_: &Req| {
+        page(
+            "<p id=o></p><script>let got = 'let'; try { history.pushState(null, '', '/' + 'x'.repeat(100000)); } catch (e) { got = e.name; }\
+              document.querySelector('#o').textContent = got + ' at ' + location.pathname;</script>",
+        )
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    assert!(look(&mut s).contains("SecurityError at /"));
+}
+
+/// Many replaces after a push do not lose the push.
+#[test]
+fn many_replaces_keep_the_screen_that_was_pushed_over() {
+    let (port, _) = app(|_: &Req| {
+        page(
+            "<button>Move</button><script>document.querySelector('button').onclick = () => { history.pushState(null, '', '/next'); for (let i = 0; i < 150; i++) history.replaceState({ i }, ''); };</script>",
+        )
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/start")).unwrap();
+    assert_eq!(click(&mut s, "Move").url, at(port, "/next"));
+    assert_eq!(s.act(Action::Back).unwrap().url, at(port, "/start"));
+}
+
+#[test]
+fn fragment_events_name_their_own_move() {
+    let (port, _) = app(|_: &Req| {
+        page(
+            "<button>Twice</button><p id=o></p><script>const seen = [];\
+          const tail = (u) => u.split('/').pop() || '/';\
+          onpopstate = () => seen.push('pop ' + location.hash);\
+          onhashchange = (e) => { seen.push(tail(e.oldURL) + '>' + tail(e.newURL)); document.querySelector('#o').textContent = seen.join(', '); };\
+          document.querySelector('button').onclick = () => { location.hash = 'a'; location.hash = 'b'; history.replaceState(null, '', '#c'); };</script>",
+        )
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    click(&mut s, "Twice");
+    let text = look(&mut s);
+    assert!(text.contains("pop #a, pop #b, />#a, #a>#b"), "{text}");
+}
+
+#[test]
+fn an_empty_address_keeps_the_fragment_and_assign_resolves_at_once() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/dir/" => page(
+            "<p id=o></p><button>Go</button><script>history.replaceState({ a: 1 }, '', '');\
+          document.querySelector('#o').textContent = 'hash ' + location.hash;\
+          document.querySelector('button').onclick = () => { location.assign('next'); history.replaceState(null, '', '/elsewhere/x'); };</script>",
+        ),
+        _ => page("<h1>Next</h1>"),
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/dir/#/route")).unwrap();
+    assert!(look(&mut s).contains("hash #/route"));
+    click(&mut s, "Go");
+    assert_eq!(log.lock().unwrap().last().unwrap().path, "/dir/next");
+}
+
+/// A handler that answers every change of address with another does not take the engine down.
+#[test]
+fn handlers_that_keep_changing_the_fragment_are_survived() {
+    for event in ["popstate", "hashchange"] {
+        let (port, _) = app(move |_: &Req| {
+            page(&format!(
+                "<h1>Loop</h1><button>Start</button><script>let n = 0; addEventListener('{event}', () => {{ if (n < 3000) location.hash = 'n' + (n++); }});\
+                 document.querySelector('button').onclick = () => {{ location.hash = 'go'; }};</script>"
+            ))
+        });
+        let mut s = scripted(port);
+        s.open(&at(port, "/")).unwrap();
+        click(&mut s, "Start");
+        assert!(look(&mut s).contains("Loop"), "{event}");
+    }
+}

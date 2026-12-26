@@ -594,7 +594,8 @@ impl<R: Resolve> Session<R> {
                     .attr("href")
                     .ok_or(ActError::NotApplicable("a link without a target"))?;
                 let target = page
-                    .url
+                    .document
+                    .base_url(&page.url)
                     .join(href.trim())
                     .map_err(|_| ActError::NotApplicable("a link with an unusable target"))?;
                 let mut here = page.url.clone();
@@ -676,7 +677,8 @@ impl<R: Resolve> Session<R> {
         let action = attr("formaction", "action").filter(|a| !a.trim().is_empty());
         let mut target = match action {
             Some(a) => page
-                .url
+                .document
+                .base_url(&page.url)
                 .join(a.trim())
                 .map_err(|_| ActError::NotApplicable("the form's target is unusable"))?,
             None => page.url.clone(),

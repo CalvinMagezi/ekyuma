@@ -164,9 +164,16 @@ fn units(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Units> {
     Ok(v.to_string(ctx)?.to_vec())
 }
 
-/// `to`, if a page at `from` may show it as its own address without loading it.
-fn own_address(from: &Url, to: &str) -> Option<Url> {
-    let url = from.join(to).ok()?;
+/// The longest address a page may give itself. History keeps them.
+const MAX_ADDRESS: usize = 64 * 1024;
+
+/// `to`, resolved against `base`, if a page at `from` may show it as its own address without
+/// loading it.
+fn own_address(from: &Url, base: &Url, to: &str) -> Option<Url> {
+    let url = base.join(to).ok()?;
+    if url.as_str().len() > MAX_ADDRESS {
+        return None;
+    }
     let same = url.origin() == from.origin()
         && url.username() == from.username()
         && url.password() == from.password();
@@ -236,6 +243,7 @@ fn dispatch(
             }
             Ok(JsValue::undefined())
         }
+        "base" => Ok(string(st.base().as_str())),
         "urlpart" => {
             let u = &st.url;
             let v = match one().as_str() {
@@ -443,7 +451,7 @@ fn dispatch(
         // The address changes at once, so the page reads it back. It may only move within its own
         // origin: saved logins and requests go by the address.
         "pushstate" | "replacestate" => {
-            let Some(url) = own_address(&st.url, &one()) else {
+            let Some(url) = own_address(&st.url, &st.base(), &one()) else {
                 return Ok(JsValue::from(false));
             };
             st.url = url.clone();
@@ -486,7 +494,7 @@ fn dispatch(
                 return Err(throw(format!("the method {method} is not supported")));
             }
             let url = st
-                .url
+                .base()
                 .join(&text_clone(args, 2))
                 .map_err(|_| throw("Invalid URL"))?;
             if !matches!(url.scheme(), "http" | "https") {
@@ -510,7 +518,7 @@ fn dispatch(
         }
         "wsopen" => {
             let url = st
-                .url
+                .base()
                 .join(&text_clone(args, 1))
                 .map_err(|_| throw("SyntaxError: the WebSocket address is not valid"))?;
             let url = match url.scheme() {

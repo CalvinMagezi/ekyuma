@@ -26,7 +26,7 @@ const MAX_DEPTH: usize = 400;
 
 struct Ctx<'a> {
     doc: &'a Document,
-    base: &'a Url,
+    base: Url,
     epoch: u32,
     overrides: &'a Overrides,
     refs: HashMap<String, NodeId>,
@@ -35,7 +35,7 @@ struct Ctx<'a> {
 pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) -> Snapshot {
     let mut cx = Ctx {
         doc,
-        base: url,
+        base: doc.base_url(url),
         epoch,
         overrides,
         refs: HashMap::new(),

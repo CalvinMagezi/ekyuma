@@ -9,6 +9,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 - Pages are asked for with gzip and unpacked here, so a run uses less data, and `data_kb` and `network_ms` follow what crossed the connection. What compressed replies unpack to, added up over a run, is held to the run's byte budget, so a small booby-trapped reply cannot fill the machine.
 - Single-page apps can move between their screens. `history.pushState`, `replaceState`, `back`, `forward` and `go` work, as do hash links and `location.hash`, with `popstate` and `hashchange`. Before, the calls did nothing and a hash link was ignored.
 - `back` moves within a loaded page without loading it again, so it works offline. It now returns to the form after one was sent, and a jump to a `#section` is a step of its own, as in any browser.
+- `<base href>` is honoured: links, forms, scripts and requests resolve from it, as in any browser. Apps built with Angular name one.
 
 ## 0.1.8
 
