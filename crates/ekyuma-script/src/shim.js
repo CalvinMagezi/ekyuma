@@ -483,14 +483,73 @@ class EventTarget {
 
   const part = (n) => N('urlpart', n);
   g.location = {
-    get href() { return part('href'); }, set href(v) { N('nav', String(v)); },
+    get href() { return part('href'); },
     get origin() { return part('origin'); }, get protocol() { return part('protocol'); },
     get host() { return part('host'); }, get hostname() { return part('hostname'); },
     get port() { return part('port'); }, get pathname() { return part('pathname'); },
     get search() { return part('search'); }, get hash() { return part('hash'); },
-    assign(v) { N('nav', String(v)); }, replace(v) { N('nav', String(v)); }, reload() {}, toString() { return part('href'); },
+    set href(v) { goTo(String(v), false); },
+    set hash(v) { const h = String(v); goTo(h.startsWith('#') ? h : '#' + h, false); },
+    assign(v) { goTo(String(v), false); }, replace(v) { goTo(String(v), true); }, reload() {}, toString() { return part('href'); },
   };
-  g.history = { length: 1, state: null, pushState() {}, replaceState() {}, back() {}, forward() {}, go() {} };
+
+  // The history of this run, as far as this document knows it. The session holds the entries.
+  const toText = JSON.stringify;
+  const fromText = JSON.parse;
+  let histLength = N('histlength') || 1;
+  let histIndex = N('histindex') || 0;
+  const revive = (text) => { if (text === null || text === undefined) return null; try { return fromText(text); } catch (_e) { return null; } };
+  let histState = revive(N('histstate'));
+  const MAX_STATE = 1024 * 1024;
+  function change(replace, data, url) {
+    let text = null;
+    if (data !== undefined && data !== null) {
+      text = toText(data);
+      if (text === undefined || text.length > MAX_STATE) throw new g.DOMException('The state cannot be saved', 'DataCloneError');
+    }
+    const to = url === undefined || url === null ? part('href') : String(url);
+    if (!N(replace ? 'replacestate' : 'pushstate', to, text)) {
+      throw new g.DOMException('A page may only show addresses of its own origin', 'SecurityError');
+    }
+    histState = revive(text);
+    if (!replace) { histIndex += 1; histLength = histIndex + 1; }
+  }
+  function moved(oldUrl) {
+    const pop = new g.Event('popstate');
+    pop.state = histState;
+    g.dispatchEvent(pop);
+    const newUrl = part('href');
+    const hashOf = (u) => u.indexOf('#') < 0 ? '' : u.slice(u.indexOf('#'));
+    if (hashOf(oldUrl) !== hashOf(newUrl)) {
+      const ev = new g.Event('hashchange');
+      ev.oldURL = oldUrl; ev.newURL = newUrl;
+      g.dispatchEvent(ev);
+    }
+  }
+  // A change of fragment alone loads nothing.
+  function goTo(to, replace) {
+    const before = part('href');
+    const bare = (u) => u.indexOf('#') < 0 ? u : u.slice(0, u.indexOf('#'));
+    let next;
+    try { next = N('urlparse', to, before)[0]; } catch (_e) { next = null; }
+    if (next !== null && next.indexOf('#') >= 0 && bare(next) === bare(before)) {
+      if (next === before) return;
+      change(replace, null, next);
+      g.setTimeout(() => moved(before), 0);
+      return;
+    }
+    N('nav', to, replace);
+  }
+  g.history = {
+    get length() { return histLength; },
+    get state() { return histState; },
+    scrollRestoration: 'auto',
+    pushState(data, _title, url) { change(false, data, url); },
+    replaceState(data, _title, url) { change(true, data, url); },
+    back() { N('go', -1); },
+    forward() { N('go', 1); },
+    go(n) { N('go', Number(n) || 0); },
+  };
   g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: N('online'), cookieEnabled: false, webdriver: false };
   g.screen = { width: 1280, height: 800, availWidth: 1280, availHeight: 800, colorDepth: 24 };
   g.innerWidth = 1280; g.innerHeight = 800; g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
@@ -1110,6 +1169,14 @@ class EventTarget {
         g.dispatchEvent(new Event('load'));
       },
       setScript(id) { currentScript = id < 0 ? null : wrap(id); },
+      // The session moved through history, or a link changed the fragment: the address and the
+      // entry are already the new ones.
+      traversed() {
+        histLength = N('histlength') || 1;
+        histIndex = N('histindex') || 0;
+        histState = revive(N('histstate'));
+        moved(N('histfrom'));
+      },
       setOnline(v) {
         if (g.navigator.onLine === v) return;
         g.navigator.onLine = v;

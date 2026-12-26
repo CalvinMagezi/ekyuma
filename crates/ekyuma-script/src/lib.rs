@@ -49,6 +49,13 @@ pub struct Config {
     pub online: bool,
     /// What this origin's earlier pages stored.
     pub storage: Storage,
+    /// The session's history: how many entries, which one this is, and the state the page left on
+    /// it as JSON.
+    pub history_length: u32,
+    pub history_index: u32,
+    pub history_state: Option<String>,
+    /// The address shown before the last move through history.
+    pub history_from: String,
 }
 
 /// The most one of the two stores carries from a page to the next, in bytes: keys, values and a
@@ -112,6 +119,10 @@ impl Default for Config {
             user_agent: "Ekyuma".to_owned(),
             online: true,
             storage: Storage::default(),
+            history_length: 1,
+            history_index: 0,
+            history_state: None,
+            history_from: String::new(),
         }
     }
 }
@@ -134,6 +145,22 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+/// Something a page did to the session's history without loading a document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HistoryOp {
+    /// `pushState`, or a change of fragment. The address is already held to the page's origin.
+    Push { url: String, state: Option<String> },
+    /// `replaceState`, or `location.replace` of a fragment.
+    Replace { url: String, state: Option<String> },
+    /// `back`, `forward` or `go`.
+    Go(i32),
+}
+
+/// The most history operations one call reports, and the most state they carry between them. Past
+/// either, the oldest operations lose out: the newest says where the page is.
+const MAX_HISTORY_OPS: usize = 100;
+const MAX_HISTORY_STATE: usize = 8 * 1024 * 1024;
+
 /// What happened during one call. Text here came from the page: short, and untrusted.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Report {
@@ -145,6 +172,10 @@ pub struct Report {
     pub unsupported: Vec<&'static str>,
     /// The page set `location` or called `assign`/`replace`.
     pub navigation: Option<String>,
+    /// `navigation` came from `location.replace`, which takes the current entry's place.
+    pub replaces: bool,
+    /// What the page did to its history, in order.
+    pub history: Vec<HistoryOp>,
     /// Clicks the page made with `element.click()` that no listener cancelled.
     pub clicks: Vec<NodeId>,
     /// Forms the page submitted with `form.submit()`.
@@ -162,11 +193,33 @@ impl Report {
         self.errors.extend(other.errors);
         self.console.extend(other.console);
         self.unsupported.extend(other.unsupported);
-        self.navigation = other.navigation.or(self.navigation.take());
+        if other.navigation.is_some() {
+            self.navigation = other.navigation;
+            self.replaces = other.replaces;
+        }
+        for op in other.history {
+            self.record(op);
+        }
         self.clicks.extend(other.clicks);
         self.submits.extend(other.submits);
         self.timers_fired += other.timers_fired;
         self.messages += other.messages;
+    }
+
+    pub(crate) fn record(&mut self, op: HistoryOp) {
+        let size = |op: &HistoryOp| match op {
+            HistoryOp::Push { state, .. } | HistoryOp::Replace { state, .. } => {
+                state.as_ref().map_or(0, String::len)
+            }
+            HistoryOp::Go(_) => 0,
+        };
+        let mut total: usize = self.history.iter().map(size).sum::<usize>() + size(&op);
+        self.history.push(op);
+        while self.history.len() > 1
+            && (self.history.len() > MAX_HISTORY_OPS || total > MAX_HISTORY_STATE)
+        {
+            total -= size(&self.history.remove(0));
+        }
     }
 }
 
@@ -667,7 +720,30 @@ impl ScriptRuntime {
         self.take_report()
     }
 
-    /// The address the page was loaded from.
+    /// The session moved to another entry of this same document: show its address and state, and
+    /// tell the page with `popstate`, and `hashchange` when the fragment differs.
+    pub fn traverse(
+        &mut self,
+        url: Url,
+        length: u32,
+        index: u32,
+        state: Option<String>,
+        net: &mut dyn Net,
+    ) -> Report {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.cfg.history_from = std::mem::replace(&mut st.url, url).to_string();
+                st.cfg.history_length = length;
+                st.cfg.history_index = index;
+                st.cfg.history_state = state;
+            }
+        });
+        self.eval("__ek.traversed()");
+        self.pump(net);
+        self.take_report()
+    }
+
+    /// The address the page shows.
     pub fn url(&self) -> Url {
         STATE.with(|s| {
             s.borrow()

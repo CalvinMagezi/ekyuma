@@ -7,7 +7,9 @@ use ekyuma_dom::{EditError, NodeId, NodeKind};
 
 use url::Url;
 
-use crate::{FetchRequest, MAX_CONSOLE, MAX_ERRORS, STATE, State, Units, clip, clip_error};
+use crate::{
+    FetchRequest, HistoryOp, MAX_CONSOLE, MAX_ERRORS, STATE, State, Units, clip, clip_error,
+};
 
 fn throw(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
@@ -66,7 +68,15 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     let s1 = if args.len() > 2
         && !matches!(
             op.as_str(),
-            "insert" | "append" | "clone" | "qs" | "setchecked" | "keep"
+            "insert"
+                | "append"
+                | "clone"
+                | "qs"
+                | "setchecked"
+                | "keep"
+                | "nav"
+                | "pushstate"
+                | "replacestate"
         ) {
         Some(text(args, 2, ctx)?)
     } else {
@@ -74,7 +84,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let s0 = match op.as_str() {
         "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
-        | "storedkey" | "storedvalue" => text(args, 1, ctx).ok(),
+        | "storedkey" | "storedvalue" | "pushstate" | "replacestate" => text(args, 1, ctx).ok(),
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -108,6 +118,13 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     } else {
         None
     };
+    // A state object, as the page's own JSON text of it.
+    let state = match args.get(2) {
+        Some(v) if matches!(op.as_str(), "pushstate" | "replacestate") && !v.is_null() => {
+            Some(text(args, 2, ctx)?)
+        }
+        _ => None,
+    };
     STATE.with(|cell| {
         let mut guard = cell.borrow_mut();
         let st = guard.as_mut().ok_or_else(|| throw("no page"))?;
@@ -123,6 +140,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                 headers,
                 body,
                 pair,
+                state,
             },
             ctx,
         )
@@ -138,11 +156,21 @@ struct Pre {
     headers: Vec<(String, String)>,
     body: Option<String>,
     pair: Option<(Units, Units)>,
+    state: Option<String>,
 }
 
 fn units(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Units> {
     let v = args.get(i).cloned().unwrap_or(JsValue::undefined());
     Ok(v.to_string(ctx)?.to_vec())
+}
+
+/// `to`, if a page at `from` may show it as its own address without loading it.
+fn own_address(from: &Url, to: &str) -> Option<Url> {
+    let url = from.join(to).ok()?;
+    let same = url.origin() == from.origin()
+        && url.username() == from.username()
+        && url.password() == from.password();
+    (same && matches!(url.scheme(), "http" | "https")).then_some(url)
 }
 
 fn flat_pairs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
@@ -177,6 +205,7 @@ fn dispatch(
         headers,
         body,
         pair: kept,
+        state: kept_state,
     } = pre;
     let one = || s0.clone().unwrap_or_default();
     let two = || s1.clone().unwrap_or_default();
@@ -408,8 +437,38 @@ fn dispatch(
         }
         "nav" => {
             st.report.navigation = Some(one());
+            st.report.replaces = args.get(2).and_then(JsValue::as_boolean) == Some(true);
             Ok(JsValue::undefined())
         }
+        // The address changes at once, so the page reads it back. It may only move within its own
+        // origin: saved logins and requests go by the address.
+        "pushstate" | "replacestate" => {
+            let Some(url) = own_address(&st.url, &one()) else {
+                return Ok(JsValue::from(false));
+            };
+            st.url = url.clone();
+            let url = url.to_string();
+            let state = kept_state;
+            st.report.record(if op == "pushstate" {
+                HistoryOp::Push { url, state }
+            } else {
+                HistoryOp::Replace { url, state }
+            });
+            Ok(JsValue::from(true))
+        }
+        "go" => {
+            let n = num(args, 1)?;
+            st.report.record(HistoryOp::Go(n as i32));
+            Ok(JsValue::undefined())
+        }
+        "histlength" => Ok(JsValue::from(st.cfg.history_length)),
+        "histindex" => Ok(JsValue::from(st.cfg.history_index)),
+        "histstate" => Ok(st
+            .cfg
+            .history_state
+            .as_deref()
+            .map_or_else(JsValue::null, string)),
+        "histfrom" => Ok(string(&st.cfg.history_from)),
         "defaultclick" => {
             let n = node(args, 1, st)?;
             st.report.clicks.push(n);

@@ -15,7 +15,8 @@ use ekyuma_snapshot::Value;
 use url::Url;
 
 use super::{
-    ActError, Carried, CookieJar, Outcome, Profile, Resolve, Session, origin_string, referer,
+    ActError, Arrival, Carried, CookieJar, Outcome, Profile, Resolve, Session, origin_string,
+    referer,
 };
 use crate::form;
 use std::collections::HashMap;
@@ -24,11 +25,11 @@ use std::collections::HashMap;
 const MAX_CLICKS: u8 = 16;
 /// How much virtual time a page gets to settle after it loads, and after each action.
 const SETTLE_LOAD_MS: u32 = 2_000;
-const SETTLE_ACT_MS: u32 = 1_000;
+pub(super) const SETTLE_ACT_MS: u32 = 1_000;
 /// Navigations a script may chain before the session stops following them.
 const MAX_CHAIN: u8 = 5;
 /// Real time a click or a typed change waits for a socket to answer, when the page has one open.
-const LISTEN_ACT_MS: u32 = 100;
+pub(super) const LISTEN_ACT_MS: u32 = 100;
 /// Real time a page that opened a socket while loading gets to hear from it before the first look.
 const LISTEN_LOAD_MS: u32 = 300;
 /// Longest one `wait` may take.
@@ -466,7 +467,7 @@ impl<R: Resolve> Session<R> {
 
     /// Run `f` with the runtime and the session's network. The runtime is moved out for the call so
     /// the network can borrow the rest of the session.
-    fn with_runtime<T>(
+    pub(super) fn with_runtime<T>(
         &mut self,
         f: impl FnOnce(&mut ScriptRuntime, &mut dyn Net) -> T,
     ) -> Option<T> {
@@ -568,6 +569,9 @@ impl<R: Resolve> Session<R> {
                 .and_then(|origin| self.storage.iter().find(|(o, _)| *o == origin))
                 .map(|(_, s)| s.clone())
                 .unwrap_or_default(),
+            history_length: self.history.len(),
+            history_index: self.history.index(),
+            history_state: self.history.state(),
             ..Config::default()
         };
         let mut rt = match ScriptRuntime::new(page.document.clone(), page.url.clone(), cfg) {
@@ -597,7 +601,7 @@ impl<R: Resolve> Session<R> {
     }
 
     /// Give the runtime what the agent has typed, and mark the secret fields so scripts read them empty.
-    fn feed_runtime(&mut self) {
+    pub(super) fn feed_runtime(&mut self) {
         let Some(rt) = self.runtime.as_mut() else {
             return;
         };
@@ -621,7 +625,7 @@ impl<R: Resolve> Session<R> {
 
     /// Take back the document and field values, log what the page said, and follow what it asked for.
     /// Returns whether the session navigated.
-    fn after_scripts(&mut self, report: Report) -> Result<bool, ActError> {
+    pub(super) fn after_scripts(&mut self, report: Report) -> Result<bool, ActError> {
         let Some(rt) = self.runtime.as_ref() else {
             return Ok(false);
         };
@@ -653,8 +657,9 @@ impl<R: Resolve> Session<R> {
         for u in &report.unsupported {
             self.console("unsupported", u);
         }
+        let go = self.apply_history(&report.history);
         if self.chain >= MAX_CHAIN {
-            if report.navigation.is_some() || !report.submits.is_empty() {
+            if report.navigation.is_some() || !report.submits.is_empty() || go.is_some() {
                 self.console(
                     "error",
                     "a page kept navigating; the session stopped following it",
@@ -666,12 +671,12 @@ impl<R: Resolve> Session<R> {
             self.clicks_left = MAX_CLICKS;
         }
         self.chain += 1;
-        let result = self.follow(report);
+        let result = self.follow(report, go);
         self.chain -= 1;
         result
     }
 
-    fn follow(&mut self, report: Report) -> Result<bool, ActError> {
+    fn follow(&mut self, report: Report, go: Option<i32>) -> Result<bool, ActError> {
         if let Some(target) = report.navigation {
             let page = self.page.as_ref().ok_or(ActError::NoPage)?;
             let url = page
@@ -679,7 +684,12 @@ impl<R: Resolve> Session<R> {
                 .join(target.trim())
                 .map_err(|_| ActError::NotApplicable("a script set an unusable address"))?;
             let req = self.with_referer(Request::get(), &url);
-            self.navigate(url.as_str(), req, true)?;
+            let arrival = if report.replaces {
+                Arrival::Replace
+            } else {
+                Arrival::New
+            };
+            self.navigate(url.as_str(), req, arrival)?;
             return Ok(true);
         }
         if let Some(form) = report.submits.into_iter().next() {
@@ -696,6 +706,11 @@ impl<R: Resolve> Session<R> {
             if self.epoch != before {
                 return Ok(true);
             }
+        }
+        if let Some(to) = go.and_then(|n| self.history.step(n)) {
+            let before = self.epoch;
+            self.traverse(to)?;
+            return Ok(self.epoch != before);
         }
         Ok(false)
     }

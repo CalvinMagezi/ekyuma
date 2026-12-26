@@ -520,7 +520,9 @@ fn links_back_fragments_and_unsupported_things() {
     .unwrap();
     assert!(s.snapshot(10_000).unwrap().contains("Two"));
     let back = s.act(Action::Back).unwrap();
-    assert!(back.url.ends_with("/one"), "{}", back.url);
+    assert!(back.url.contains("/one"), "{}", back.url);
+    // The jump to `#section` was a step too, as it is in any browser.
+    assert!(s.act(Action::Back).unwrap().url.ends_with("/one"));
     assert!(matches!(s.act(Action::Back), Err(ActError::NoHistory)));
     assert!(
         log.lock()
