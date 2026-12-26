@@ -10,10 +10,19 @@
   // made here, and only once a page is watching.
   const observers = [];
   let watching = false;
+  let clickFromPage;
   const CHANGES = { __proto__: null, append: 1, insert: 1, detach: 1, setattr: 1, rmattr: 1, setdata: 1, settext: 1, setinner: 1 };
   const N = (op, ...a) => (watching && CHANGES[op] ? mutate(op, a) : ek(op, ...a));
   const cache = new Map();
-  const listeners = new Map();
+  // By target: nodes by number, and anything else held weakly, so a request that is done with can
+  // go along with its listeners.
+  const byTarget = () => {
+    const numbered = new Map();
+    const held = new WeakMap();
+    const of = (k) => (typeof k === 'number' ? numbered : held);
+    return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); } };
+  };
+  const listeners = byTarget();
   let now = 0;
   let nextTimer = 1;
   const timers = [];
@@ -70,7 +79,7 @@ class EventTarget {
 
   // `el.oninput = fn` style handlers, and the `'oninput' in document` test that React and others use to
   // decide whether an event exists at all. They run after the listeners of the same node.
-  const handlers = new Map();
+  const handlers = byTarget();
   const HANDLER_EVENTS = ['input', 'beforeinput', 'change', 'click', 'dblclick', 'auxclick', 'contextmenu', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'focusin', 'focusout', 'submit', 'reset', 'select', 'invalid', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel', 'touchstart', 'touchend', 'touchmove', 'touchcancel', 'wheel', 'scroll', 'copy', 'cut', 'paste', 'drag', 'dragstart', 'dragend', 'dragenter', 'dragleave', 'dragover', 'drop', 'animationstart', 'animationend', 'animationiteration', 'transitionend', 'compositionstart', 'compositionupdate', 'compositionend', 'toggle', 'resize', 'selectionchange', 'hashchange', 'popstate', 'beforeunload', 'unload', 'pagehide', 'pageshow', 'visibilitychange', 'online', 'offline', 'storage'];
   // What a target's listeners are filed under: a node by its number, anything else by itself. A
   // socket has a number too, and one XHR must not hear another's events.
@@ -181,7 +190,7 @@ class EventTarget {
     set textContent(v) { N('settext', this.__id, v == null ? '' : String(v)); }
     get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? N('data', this.__id) : null; }
     set nodeValue(v) { if (this.nodeType === 3 || this.nodeType === 8) N('setdata', this.__id, String(v)); }
-    get nodeName() { return this.nodeType === 1 ? this.tagName : this.nodeType === 3 ? '#text' : this.nodeType === 8 ? '#comment' : '#document'; }
+    get nodeName() { return this.nodeType === 1 ? this.tagName : this.nodeType === 3 ? '#text' : this.nodeType === 8 ? '#comment' : this.nodeType === 11 ? '#document-fragment' : '#document'; }
     appendChild(c) { N('append', this.__id, c.__id); linkInserted(this, c); return c; }
     insertBefore(c, ref) { N('insert', this.__id, c.__id, ref ? ref.__id : -1); linkInserted(this, c); return c; }
     removeChild(c) { if (c.parentNode !== this) throw new Error('NotFoundError: not a child'); N('detach', c.__id); return c; }
@@ -202,7 +211,7 @@ class EventTarget {
     getElementsByTagName(t) { return t === '*' ? this.querySelectorAll('*') : this.querySelectorAll(String(t)); }
     getElementsByClassName(c) { return this.querySelectorAll(String(c).split(/\s+/).filter(Boolean).map((x) => '.' + x).join('')); }
   }
-  Node.ELEMENT_NODE = 1; Node.TEXT_NODE = 3; Node.COMMENT_NODE = 8; Node.DOCUMENT_NODE = 9;
+  Node.ELEMENT_NODE = 1; Node.TEXT_NODE = 3; Node.COMMENT_NODE = 8; Node.DOCUMENT_NODE = 9; Node.DOCUMENT_FRAGMENT_NODE = 11;
 
   class CharacterData extends Node {
     get data() { return N('data', this.__id); }
@@ -316,7 +325,7 @@ class EventTarget {
     set innerText(v) { this.textContent = v; }
     matches(s) { return N('matches', this.__id, String(s)); }
     closest(s) { return wrap(N('closest', this.__id, String(s))); }
-    click() { if (this.disabled) return; if (!api.click(this.__id) && !resends(this)) N('defaultclick', this.__id); }
+    click() { if (this.disabled) return; if (!clickFromPage(this.__id) && !resends(this)) N('defaultclick', this.__id); }
     focus() {}
     blur() {}
     scrollIntoView() {}
@@ -370,7 +379,7 @@ class EventTarget {
     importNode(n, deep) { return n.cloneNode(!!deep); }
     adoptNode(n) { return n; }
     elementFromPoint() { return null; }
-    createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t; } }; }
+    createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t.content; } }; }
     createTextNode(s) { return wrap(N('textnode', String(s))); }
     createComment(s) { return wrap(N('commentnode', String(s))); }
     createDocumentFragment() { return wrap(N('fragment')); }
@@ -487,6 +496,8 @@ class EventTarget {
       if (!records.length) continue;
       try { mo.__callback.call(mo, records, mo); } catch (e) { ek('error', String(e && e.message || e)); }
     }
+    // Nothing the watchers did is waiting to be told, so they are not feeding themselves.
+    if (!delivering) rounds = 0;
   }
 
   class MutationObserver {
@@ -1345,10 +1356,14 @@ class EventTarget {
       // `ek` itself: spreading arguments would go through the page's array iterator.
       dumpStorage(kind) { eachOf(stores[kind], (v, k) => { ek('keep', k, v); }); },
   };
-  // Not spread: that would go through the page's array iterator.
+  // A click the page makes itself is not the host asking: it must not start the count again.
+  const clickNow = api.click;
+  clickFromPage = (id) => applyOf(clickNow, api, [id]);
+  // Each call from the host starts the watchers' count again, and forgets a telling that a
+  // stopped script took down with it. Not spread: that would go through the page's array iterator.
   for (const key of Object.keys(api)) {
     const call = api[key];
-    api[key] = function () { rounds = 0; return applyOf(call, api, arguments); };
+    api[key] = function () { rounds = 0; delivering = false; return applyOf(call, api, arguments); };
   }
   Object.defineProperty(g, '__ek', { value: api });
 })(globalThis);

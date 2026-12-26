@@ -36,7 +36,8 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   positions are remembered and nothing else about them is real. A `<link>` a script adds (stylesheet,
   preload, modulepreload) answers with `load` at once, because a bundler's preload helper waits for it.
 - **`MutationObserver`** tells of what scripts change, not of what the session types into a field.
-  A node taken out is no longer watched through the subtree it left. After 1000 rounds in one call
+  A node taken out is no longer watched through the subtree it left, and `replaceChild` is told as
+  two records where a browser gives one. After 1000 rounds in one call
   from the session, a watcher that keeps changing what it watches is not told again.
 - **`XPathEvaluator`** answers one shape of question, the one htmx asks (elements with an attribute
   starting with a prefix), and refuses any other. There is no `document.evaluate`.

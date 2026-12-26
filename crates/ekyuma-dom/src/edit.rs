@@ -186,14 +186,18 @@ impl Document {
         )
     }
 
+    /// How far down `id` is, counting out through any templates it is inside.
     fn depth_of(&self, id: NodeId) -> usize {
         let mut depth = 0;
         let mut at = id;
-        while let Some(p) = self.nodes[at.0 as usize].parent {
+        loop {
+            let node = &self.nodes[at.0 as usize];
+            let Some(up) = node.parent.or(node.host) else {
+                return depth;
+            };
             depth += 1;
-            at = p;
+            at = up;
         }
-        depth
     }
 
     fn height_of(&self, id: NodeId) -> usize {
@@ -201,6 +205,7 @@ impl Document {
         while let Some((n, d)) = stack.pop() {
             max = max.max(d);
             stack.extend(self.children(n).map(|c| (c, d + 1)));
+            stack.extend(self.template_contents(n).map(|c| (c, d + 1)));
         }
         max
     }

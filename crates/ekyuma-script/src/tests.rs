@@ -1024,3 +1024,60 @@ fn an_attribute_selector_can_ignore_case_and_htmx_s_lookup_is_answered() {
     );
     assert_eq!(out, "1 0 | a null | NotSupportedError");
 }
+
+#[test]
+fn a_range_s_fragment_holds_its_nodes() {
+    let out = wrote(
+        "const f = document.createRange().createContextualFragment('<b id=cf>hi</b>'); out.push(f.nodeName + ' ' + (Node.DOCUMENT_FRAGMENT_NODE === f.nodeType));\
+         $('#d').appendChild(f); out.push(document.getElementById('cf').textContent); say();",
+    );
+    assert_eq!(out, "#document-fragment true | hi");
+}
+
+/// A watcher that only listens is told however often the page changes.
+#[test]
+fn a_watcher_that_changes_nothing_is_not_cut_off() {
+    let out = wrote(
+        "let n = 0; new MutationObserver((list) => { n += list.length; }).observe($('#d'), { childList: true });\
+         (async () => { for (let i = 0; i < 1200; i++) { $('#d').appendChild(document.createElement('i')); await null; } out.push(n); say(); })();",
+    );
+    assert_eq!(out, "1200");
+}
+
+#[test]
+fn a_page_s_own_clicks_do_not_start_the_count_again() {
+    let (_rt, r) = run(
+        "<body><div id=d></div><script>let n = 0; const d = document.getElementById('d');\
+         new MutationObserver(() => { if (n++ < 5000) { d.setAttribute('a', n); d.click(); } }).observe(d, { attributes: true }); d.setAttribute('a', '0');</script></body>",
+    );
+    assert!(
+        r.errors.iter().any(|e| e.contains("kept changing")),
+        "{:?}",
+        r.errors
+    );
+}
+
+/// A script stopped mid-way takes the queued telling with it. The next call starts again.
+#[test]
+fn a_stopped_script_does_not_silence_watchers_for_good() {
+    let (mut rt, _) = run(
+        "<body><p id=o></p><div id=d></div><button id=b></button><script>const d = document.getElementById('d');\
+         new MutationObserver(() => { document.getElementById('o').textContent = 'told'; }).observe(d, { childList: true });\
+         document.getElementById('b').onclick = () => d.appendChild(document.createElement('i'));\
+         Promise.resolve().then(() => { for (;;) {} }); d.appendChild(document.createElement('i'));</script></body>",
+    );
+    let button = by_id(&rt, "b");
+    rt.click(button, &mut no_net());
+    assert_eq!(text_of(&rt, "o"), "told");
+}
+
+#[test]
+fn templates_count_towards_how_deep_a_tree_goes() {
+    let (_rt, r) = run(
+        "<body><p id=o></p><script>let at = document.body; let got = 'no limit';\
+         try { for (let i = 0; i < 5000; i++) { const t = document.createElement('template'); at.appendChild(t); at = t.content; } } catch (e) { got = 'stopped'; }\
+         document.getElementById('o').textContent = got;</script></body>",
+    );
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&_rt, "o"), "stopped");
+}
