@@ -1,11 +1,14 @@
 use std::fmt;
 
+use std::collections::HashMap;
+
 use ekyuma_connect::{CookieStore, Method};
 use ekyuma_net::Origin;
 use url::{Host, Url};
 
-const MAX_COOKIES: usize = 300;
-const MAX_PER_HOST: usize = 50;
+const MAX_COOKIES: usize = 3000;
+/// Per registrable domain, so that a site with many host names is still one share of the jar.
+const MAX_PER_SITE: usize = 150;
 const MAX_BYTES: usize = 4096;
 /// How long a cookie that names no `SameSite` still goes with another site's form post, as in
 /// Chromium: a sign-in that comes back from another site's page works.
@@ -24,21 +27,41 @@ enum SameSite {
 /// Who is behind a request, which is what `SameSite` goes by.
 #[derive(Clone)]
 pub(crate) struct Asking {
-    /// The origin of the page or worker that makes it. `None` when the agent itself asks, as a
-    /// person does from the address bar.
-    pub from: Option<Origin>,
+    who: Who,
     /// Whether it loads a page, as opposed to a part of one.
-    pub load: bool,
+    load: bool,
+}
+
+#[derive(Clone)]
+enum Who {
+    /// The agent itself, as a person does from the address bar.
+    Agent,
+    /// A page or worker.
+    Page(Origin),
+    /// Nobody it can be traced to, which counts as another site.
+    Unknown,
 }
 
 impl Asking {
+    /// A page load asked for by the page at `from`, or by the agent when `None`.
     pub(crate) fn page_load(from: Option<Origin>) -> Self {
-        Self { from, load: true }
+        Self {
+            who: from.map_or(Who::Agent, Who::Page),
+            load: true,
+        }
+    }
+
+    /// A page load that a worker asks for again after the fact, so who began it is not known.
+    pub(crate) fn late_load() -> Self {
+        Self {
+            who: Who::Unknown,
+            load: true,
+        }
     }
 
     pub(crate) fn part(from: Origin) -> Self {
         Self {
-            from: Some(from),
+            who: Who::Page(from),
             load: false,
         }
     }
@@ -47,8 +70,10 @@ impl Asking {
     /// domain, so `app.example.com` and `api.example.com` are one, and two names under a shared
     /// suffix such as `github.io` are not.
     fn same_site(&self, url: &Url) -> bool {
-        let Some(from) = &self.from else {
-            return true;
+        let from = match &self.who {
+            Who::Agent => return true,
+            Who::Unknown => return false,
+            Who::Page(from) => from,
         };
         let Ok(to) = Origin::of(url) else {
             return false;
@@ -246,8 +271,9 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
                 {
                     return None;
                 }
+                // A host that is itself a shared suffix keeps the cookie to itself.
+                c.host_only = psl::suffix_str(&d) == Some(d.as_str());
                 c.domain = d;
-                c.host_only = false;
                 had_domain = true;
             }
             "path" if v.starts_with('/') => c.path = v.to_owned(),
@@ -345,25 +371,50 @@ impl CookieJar {
             if !whole && c.same_site != SameSite::None {
                 continue;
             }
-            self.cookies.retain(|o| {
-                !(o.name == c.name
+            let mut c = c;
+            let same = |o: &Cookie| {
+                o.name == c.name
                     && o.domain == c.domain
                     && o.path == c.path
-                    && o.host_only == c.host_only)
-            });
+                    && o.host_only == c.host_only
+            };
+            // Set again with the same value, a cookie is as old as it was.
+            if let Some(old) = self.cookies.iter().find(|o| same(o) && o.value == c.value) {
+                c.set_ms = old.set_ms;
+            }
+            self.cookies.retain(|o| !same(o));
             if delete {
                 continue;
             }
-            let on_host = self.cookies.iter().filter(|o| o.domain == c.domain).count();
-            if on_host >= MAX_PER_HOST
-                && let Some(i) = self.cookies.iter().position(|o| o.domain == c.domain)
-            {
-                self.cookies.remove(i);
-            }
-            if self.cookies.len() >= MAX_COOKIES {
-                self.cookies.remove(0);
-            }
+            self.make_room(&c);
             self.cookies.push(c);
+        }
+    }
+
+    /// Drop the oldest of `new`'s own site when it has its share, and when the jar is full the
+    /// oldest of whichever site holds the most, so that one site cannot push the others out.
+    fn make_room(&mut self, new: &Cookie) {
+        let site = registrable(&new.domain);
+        let mine = |o: &Cookie| registrable(&o.domain) == site;
+        if self.cookies.iter().filter(|o| mine(o)).count() >= MAX_PER_SITE
+            && let Some(i) = self.cookies.iter().position(mine)
+        {
+            self.cookies.remove(i);
+        }
+        if self.cookies.len() < MAX_COOKIES {
+            return;
+        }
+        let mut held: HashMap<&str, usize> = HashMap::new();
+        for o in &self.cookies {
+            *held.entry(registrable(&o.domain)).or_default() += 1;
+        }
+        let most = held.values().copied().max().unwrap_or(0);
+        if let Some(i) = self
+            .cookies
+            .iter()
+            .position(|o| held[registrable(&o.domain)] == most)
+        {
+            self.cookies.remove(i);
         }
     }
 }
@@ -521,7 +572,7 @@ mod tests {
 
     fn from(origin: &str, load: bool) -> Asking {
         Asking {
-            from: Some(Origin::parse(origin).unwrap()),
+            who: Who::Page(Origin::parse(origin).unwrap()),
             load,
         }
     }
@@ -607,5 +658,43 @@ mod tests {
         let neighbour = from("https://other.co.uk", false);
         assert!(!neighbour.same_site(&u("https://example.co.uk/")));
         assert!(!from("http://127.0.0.1", false).same_site(&u("http://10.0.0.1/")));
+    }
+
+    #[test]
+    fn one_site_cannot_push_another_out_of_the_jar() {
+        let mut j = CookieJar::new();
+        let bank = u("https://bank.example/");
+        j.store(&bank, &["s=1"], 0);
+        for site in 0..30 {
+            for host in 0..3 {
+                let url = u(&format!("https://h{host}.evil{site}.test/"));
+                for n in 0..60 {
+                    j.store(&url, &[&format!("c{n}=1")], 0);
+                }
+            }
+        }
+        assert!(j.cookies.len() <= MAX_COOKIES);
+        assert_eq!(j.cookie_header(&bank, 0).as_deref(), Some("s=1"));
+    }
+
+    #[test]
+    fn a_host_that_is_a_shared_suffix_keeps_its_cookie() {
+        let mut j = CookieJar::new();
+        let top = u("https://github.io/");
+        j.store(&top, &["s=1; Domain=github.io"], 0);
+        assert_eq!(j.cookie_header(&top, 0).as_deref(), Some("s=1"));
+        assert_eq!(j.cookie_header(&u("https://mine.github.io/"), 0), None);
+    }
+
+    #[test]
+    fn setting_the_same_value_again_does_not_make_a_cookie_new() {
+        let mut j = CookieJar::new();
+        let bank = u("https://bank.example/");
+        let post = from("https://elsewhere.test", true);
+        j.store(&bank, &["unset=1"], 0);
+        j.store(&bank, &["unset=1"], FRESH_MS);
+        assert_eq!(j.header(&bank, Method::Post, &post, FRESH_MS), None);
+        j.store(&bank, &["unset=2"], FRESH_MS);
+        assert!(j.header(&bank, Method::Post, &post, FRESH_MS).is_some());
     }
 }

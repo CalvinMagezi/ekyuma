@@ -54,8 +54,8 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
     jar: &'a mut CookieJar,
-    /// The origin behind the page load now being served, `None` when the agent asked.
-    initiator: Option<Origin>,
+    /// While a worker serves a page load: who asked for it (`Some(None)` for the agent).
+    initiator: Option<Option<Origin>>,
     profiles: &'a HashMap<String, Profile>,
     passwords_sent: &'a mut Vec<Option<u16>>,
     lost: &'a mut Option<LinkDown>,
@@ -401,10 +401,10 @@ impl<R: Resolve> SessionNet<'_, R> {
             only_to: carried.only_to.unwrap_or_default(),
         };
         // A worker passing a page load on asks as whoever started the load did.
-        let asking = if mode == Mode::Navigate {
-            Asking::page_load(self.initiator.clone())
-        } else {
-            Asking::part(asker_origin)
+        let asking = match (mode, &self.initiator) {
+            (Mode::Navigate, Some(from)) => Asking::page_load(from.clone()),
+            (Mode::Navigate, None) => Asking::late_load(),
+            _ => Asking::part(asker_origin),
         };
         let mut lane = Lane::new(self.jar, asking);
         let shown = redact_url(&url);

@@ -170,8 +170,9 @@ pub struct Session<R: Resolve> {
     clock: Box<dyn Clock>,
     log: EventLog,
     jar: CookieJar,
-    /// Who started the page load now under way: the page before it, or `None` for the agent.
-    initiator: Option<Origin>,
+    /// While a worker serves a page load: the origin that asked for it, or `Some(None)` for the
+    /// agent. `None` at all other times.
+    initiator: Option<Option<Origin>>,
     profiles: HashMap<String, Profile>,
     page: Option<Page>,
     epoch: u32,
@@ -369,7 +370,7 @@ impl<R: Resolve> Session<R> {
         from: Option<Origin>,
     ) -> Result<Outcome, ActError> {
         let get = req.method == Method::Get && req.body.is_empty();
-        self.initiator = from.clone();
+        self.initiator = Some(from.clone());
         let asked_by = from.clone();
         let served = self.served_by_worker(url, get);
         self.initiator = None;

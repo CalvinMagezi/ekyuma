@@ -37,6 +37,17 @@ fn serve(r: &Req, port: u16) -> String {
     let bank = format!("http://{BANK}:{port}");
     match r.path.as_str() {
         "/sw.js" => reply(&[("Content-Type", "text/javascript")], WORKER),
+        "/push" => reply(
+            &[("Content-Type", "text/html")],
+            "<script>history.pushState(null, '', '/bounce'); location.href = '/b';</script>",
+        ),
+        "/b" => reply(
+            &[("Content-Type", "text/html")],
+            "<script>history.back()</script>",
+        ),
+        "/bounce" => {
+            format!("HTTP/1.1 302 Found\r\nLocation: {bank}/transfer\r\nContent-Length: 0\r\n\r\n")
+        }
         "/login" => reply(
             &[
                 ("Content-Type", "text/html"),
@@ -45,7 +56,7 @@ fn serve(r: &Req, port: u16) -> String {
                 ("Set-Cookie", "unset=1; Path=/"),
                 ("Set-Cookie", "wide=1; Domain=example.test; SameSite=Strict"),
             ],
-            "<p>in</p><script>navigator.serviceWorker.register('/sw.js')</script>",
+            "<p>in</p>",
         ),
         "/plant" => reply(
             &[
@@ -59,7 +70,7 @@ fn serve(r: &Req, port: u16) -> String {
         "/links" => reply(
             &[("Content-Type", "text/html")],
             &format!(
-                "<a href='{bank}/link'>link</a> <a href='{bank}/viaworker'>worker</a>\
+                "<a href='{bank}/link'>link</a>\
                  <form method=post action='{bank}/post'><button>send</button></form>\
                  <script src='{bank}/script'></script>\
                  <script>fetch('{bank}/fetched', {{ credentials: 'include' }});\
@@ -147,11 +158,6 @@ fn another_sites_page_cannot_act_with_the_lanes_sign_in() {
     // Lax ones stay back from a form post; an unnamed one goes for two minutes, as in Chromium.
     assert_eq!(carried(&log, "/post"), "unset");
 
-    // A service worker that passes the load on does not make it the bank's own.
-    open(&mut s, EVIL, port, "/links");
-    click(&mut s, "link \"worker\"");
-    assert_eq!(carried(&log, "/viaworker"), "lax,unset");
-
     // Nothing that page planted was kept.
     open(&mut s, BANK, port, "/after");
     assert_eq!(carried(&log, "/after"), "lax,strict,unset,wide");
@@ -175,4 +181,55 @@ fn going_back_asks_as_the_first_visit_did() {
     open(&mut s, EVIL, port, "/links");
     s.act(Action::Back).unwrap();
     assert_eq!(carried(&log, "/link"), "lax,unset");
+}
+
+#[test]
+fn an_entry_a_page_writes_into_history_is_that_pages_own() {
+    let (mut s, port, log) = start();
+    open(&mut s, BANK, port, "/login");
+    open(&mut s, EVIL, port, "/push");
+    assert_eq!(carried(&log, "/transfer"), "lax,unset");
+}
+
+#[test]
+fn a_service_worker_passing_a_load_on_does_not_make_it_the_sites_own() {
+    // `localhost` may run a worker over plain HTTP, and is another site than 127.0.0.1.
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/sw.js" => reply(&[("Content-Type", "text/javascript")], WORKER),
+        "/login" => reply(
+            &[
+                ("Content-Type", "text/html"),
+                ("Set-Cookie", "strict=1; SameSite=Strict; Path=/"),
+                ("Set-Cookie", "lax=1; SameSite=Lax; Path=/"),
+            ],
+            "<p>in</p><script>navigator.serviceWorker.register('/sw.js')</script>",
+        ),
+        "/links" => {
+            let port = r.headers["host"].rsplit(':').next().unwrap();
+            reply(
+                &[("Content-Type", "text/html")],
+                &format!("<a href='http://localhost:{port}/viaworker'>worker</a>"),
+            )
+        }
+        _ => reply(&[("Content-Type", "text/html")], "<p>ok</p>"),
+    });
+    let policy = Policy::listed()
+        .allow_private(&format!("http://localhost:{port}"))
+        .unwrap()
+        .allow_private(&format!("http://127.0.0.1:{port}"))
+        .unwrap();
+    let names = StaticResolver::new()
+        .with("localhost", &["127.0.0.1"])
+        .with("127.0.0.1", &["127.0.0.1"]);
+    let mut s = Session::new(
+        Connector::new().unwrap(),
+        Door::new(policy, names, 0),
+        Box::new(FixedClock::at(0)),
+    );
+    s.enable_scripts();
+    open(&mut s, "localhost", port, "/login");
+    open(&mut s, "127.0.0.1", port, "/links");
+    click(&mut s, "link \"worker\"");
+    assert_eq!(carried(&log, "/viaworker"), "lax");
+    assert!(log.lock().unwrap().iter().any(|r| r.path == "/sw.js"));
 }

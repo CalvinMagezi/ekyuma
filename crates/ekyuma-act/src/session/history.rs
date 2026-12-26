@@ -43,11 +43,6 @@ impl History {
         self.entries.get(self.at).and_then(|e| e.state.clone())
     }
 
-    /// Who asked for the entry here.
-    pub fn from(&self) -> Option<Origin> {
-        self.entries.get(self.at).and_then(|e| e.from.clone())
-    }
-
     /// A new entry after this one. Anything forward of here is gone.
     pub fn push(&mut self, entry: Entry) {
         if !self.entries.is_empty() {
@@ -138,7 +133,7 @@ impl<R: Resolve> Session<R> {
             url: url.clone(),
             document: self.epoch,
             state: None,
-            from: self.history.from(),
+            from: Origin::of(&url).ok(),
         });
         self.show(url, None)
     }
@@ -187,7 +182,7 @@ impl<R: Resolve> Session<R> {
             }
             page.url = url.clone();
             let entry = Entry {
-                from: self.history.from(),
+                from: Origin::of(&url).ok(),
                 url,
                 document,
                 state: state.clone(),
