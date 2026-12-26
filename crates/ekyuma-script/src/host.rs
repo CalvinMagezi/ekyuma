@@ -224,6 +224,7 @@ fn dispatch(
         "storedkey" | "storedvalue" => {
             let store = match one().as_str() {
                 "local" => &st.cfg.storage.local,
+                "idb" => &st.cfg.storage.idb,
                 _ => &st.cfg.storage.session,
             };
             let pair = two().parse::<usize>().ok().and_then(|i| store.get(i));
@@ -233,11 +234,16 @@ fn dispatch(
                 None => JsValue::null(),
             })
         }
+        // The page's database has work waiting; `ScriptRuntime::run_tasks` does it.
+        "due" => {
+            st.tasks_due = true;
+            Ok(JsValue::undefined())
+        }
         // A page can call this itself, so nothing is held past the cap.
         "keep" => {
             if let Some((k, v)) = kept {
                 st.kept_bytes = st.kept_bytes.saturating_add(crate::pair_size(&k, &v));
-                if st.kept_bytes <= crate::MAX_STORE {
+                if st.kept_bytes <= crate::MAX_KEPT {
                     st.kept.push((k, v));
                 }
             }

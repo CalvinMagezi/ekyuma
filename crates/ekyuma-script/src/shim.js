@@ -1085,7 +1085,16 @@ class EventTarget {
   g.cancelAnimationFrame = g.clearTimeout;
   g.requestIdleCallback = (fn) => g.setTimeout(() => fn({ didTimeout: false, timeRemaining: () => 0 }), 1);
   g.cancelIdleCallback = g.clearTimeout;
-  if (typeof g.queueMicrotask !== 'function') g.queueMicrotask = (f) => Promise.resolve().then(f);
+  // The engine's own promise and `then`, taken now: a library may replace either (Dexie does), and its
+  // replacement schedules with `queueMicrotask`.
+  const settled = Promise.resolve();
+  const then = Promise.prototype.then;
+  if (typeof g.queueMicrotask !== 'function') {
+    g.queueMicrotask = (f) => {
+      if (typeof f !== 'function') throw new TypeError('queueMicrotask takes a function');
+      applyOf(then, settled, [() => f()]);
+    };
+  }
   g.performance = { now: () => now, timeOrigin: N('epoch'), mark() {}, measure() {}, getEntriesByType: () => [], getEntriesByName: () => [], getEntries: () => [], clearMarks() {}, clearMeasures() {}, toJSON: () => ({}) };
   // ---- network: requests go to the host, which applies the policy door; replies come back through
   // `__ek.deliver`. Nothing here opens a connection.
@@ -1303,30 +1312,28 @@ class EventTarget {
   };
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
   g.btoa = (s) => {
-    s = String(s); let out = '';
+    s = String(s); const out = [];
     for (let i = 0; i < s.length; i += 3) {
       const a = s.charCodeAt(i), b = s.charCodeAt(i + 1), c = s.charCodeAt(i + 2);
       if (a > 255 || b > 255 || c > 255) throw new Error('InvalidCharacterError');
-      out += B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)] + (i + 1 < s.length ? B64[((b & 15) << 2) | ((c || 0) >> 6)] : '=') + (i + 2 < s.length ? B64[c & 63] : '=');
+      out.push(B64[a >> 2] + B64[((a & 3) << 4) | ((b || 0) >> 4)] + (i + 1 < s.length ? B64[((b & 15) << 2) | ((c || 0) >> 6)] : '=') + (i + 2 < s.length ? B64[c & 63] : '='));
     }
-    return out;
+    return out.join('');
   };
   g.atob = (s) => {
-    s = String(s).replace(/[\s=]+/g, ''); let out = '';
+    s = String(s).replace(/[\s=]+/g, ''); const out = [];
     for (let i = 0; i < s.length; i += 4) {
       const n = [0, 1, 2, 3].map((k) => (i + k < s.length ? B64.indexOf(s[i + k]) : -1));
       if (n[0] < 0 || n[1] < 0) throw new Error('InvalidCharacterError');
-      out += String.fromCharCode((n[0] << 2) | (n[1] >> 4));
-      if (n[2] >= 0) out += String.fromCharCode(((n[1] & 15) << 4) | (n[2] >> 2));
-      if (n[3] >= 0) out += String.fromCharCode(((n[2] & 3) << 6) | n[3]);
+      out.push(String.fromCharCode((n[0] << 2) | (n[1] >> 4)));
+      if (n[2] >= 0) out.push(String.fromCharCode(((n[1] & 15) << 4) | (n[2] >> 2)));
+      if (n[3] >= 0) out.push(String.fromCharCode(((n[2] & 3) << 6) | n[3]));
     }
-    return out;
+    return out.join('');
   };
-  g.structuredClone = (v) => (v === undefined ? v : JSON.parse(JSON.stringify(v)));
   g.crypto = {
     getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256 ** (a.BYTES_PER_ELEMENT || 1)); return a; },
     randomUUID() { const h = () => Math.floor(Math.random() * 65536).toString(16).padStart(4, '0'); return h() + h() + '-' + h() + '-4' + h().slice(1) + '-a' + h().slice(1) + '-' + h() + h() + h(); },
-    subtle: {},
   };
   g.BroadcastChannel = class BroadcastChannel { constructor(n) { this.name = n; } postMessage() {} close() {} addEventListener() {} removeEventListener() {} };
   g.Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
@@ -1523,4 +1530,15 @@ class EventTarget {
     api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
   }
   Object.defineProperty(g, '__ek', { value: api });
+  // What idb.js, run straight after this file, needs from the host. It takes this and removes it
+  // before any page script runs.
+  Object.defineProperty(g, '__idbBridge', {
+    configurable: true,
+    value: {
+      read: (i) => { const k = ek('storedkey', 'idb', i); return k === null ? null : [k, ek('storedvalue', 'idb', i)]; },
+      keep: (k, v) => { ek('keep', k, v); },
+      due: () => { ek('due'); },
+      error: (m) => { ek('error', m); },
+    },
+  });
 })(globalThis);

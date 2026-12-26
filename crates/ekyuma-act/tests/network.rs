@@ -64,6 +64,38 @@ fn another_origin_does_not_see_it() {
     assert!(text.contains("kept null step null"), "{text}");
 }
 
+/// Counts its own visits in the database, the way an app's offline cache would keep them.
+const DB_APP: &str = r#"<title>Cache</title><p id=a>waiting</p><script>
+const ask = (r) => new Promise((yes, no) => { r.onsuccess = () => yes(r.result); r.onerror = () => no(r.error); });
+(async () => {
+  const open = indexedDB.open('cache');
+  open.onupgradeneeded = () => open.result.createObjectStore('kv');
+  const db = await ask(open);
+  const store = db.transaction('kv', 'readwrite').objectStore('kv');
+  const seen = ((await ask(store.get('seen'))) || 0) + 1;
+  store.put(seen, 'seen');
+  document.querySelector('#a').textContent = 'visit ' + seen;
+})();
+</script>"#;
+
+#[test]
+fn a_database_is_carried_to_the_next_page_of_its_origin_only() {
+    let (port, _) = app(|_: &Req| page(DB_APP));
+    let (other, _) = app(|_: &Req| page(DB_APP));
+    let mut s = session(&[port, other]);
+    s.enable_scripts();
+    for (at_port, path, seen) in [
+        (port, "/", "visit 1"),
+        (port, "/next", "visit 2"),
+        (other, "/", "visit 1"),
+        (port, "/again", "visit 3"),
+    ] {
+        s.open(&at(at_port, path)).unwrap();
+        let text = look(&mut s);
+        assert!(text.contains(seen), "{path}: {text}");
+    }
+}
+
 #[test]
 fn an_open_page_is_told_when_the_connection_goes_and_comes_back() {
     let (port, log) = app(|_: &Req| page(APP));

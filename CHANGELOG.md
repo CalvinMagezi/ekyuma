@@ -4,6 +4,12 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## Unreleased
+
+- Pages have IndexedDB, and it is kept from one page of a site to the next. An app that caches its data there, as many offline-first apps do, can now be tested. idb-keyval, idb and Dexie behave as they do in Chromium.
+- `crypto.subtle` is now absent instead of empty, so a library that looks for it takes its fallback instead of failing.
+- `queueMicrotask` keeps working when a library replaces `Promise`.
+
 ## 0.1.11
 
 Pages can ask how big they are.
