@@ -17,9 +17,12 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
 - A worker runs only while it is asked something. It has no `importScripts` (which rules out apps
   built to load Workbox that way), no module workers, no IndexedDB, no WebSocket, no push,
   notifications or background sync. `register` answers once the worker has installed, where a
-  browser answers sooner. A page's request does not say what it is for beyond `script`, so a worker
-  that routes by `destination` sees a module script as `no-cors`. A form sent with POST goes straight to
-  the server, so a worker never sees what was typed into a form.
+  browser answers sooner. A page's request does not say what it is for beyond `script`. A form sent
+  with POST goes straight to the server, so a worker never sees what was typed into a form.
+- An opaque response (another origin's, fetched in `no-cors` mode) holds nothing here, not even out
+  of sight. A worker that passes one on makes the engine ask the server itself, so a script from a
+  server that sends no CORS headers is asked for twice, and a worker's copy of it is no use with no
+  connection. A copy fetched in `cors` mode from a server that allows it works as in a browser.
 - When a redirect leads where a worker fetched, the page is sent there and asked for it again, so
   a server sees that request twice. An address that works only once shows the second answer.
 - A worker is not given another origin's page that a redirect led to, only the redirect. A browser

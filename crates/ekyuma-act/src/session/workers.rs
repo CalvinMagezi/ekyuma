@@ -4,6 +4,7 @@
 
 use std::rc::Rc;
 
+use ekyuma_connect::forbidden_header;
 use ekyuma_dom::{LoadError, Page, page_from};
 use ekyuma_net::{Network, Origin, redact_url};
 use ekyuma_script::{
@@ -304,6 +305,8 @@ impl<R: Resolve> SessionNet<'_, R> {
         let response = self
             .network_fetch(FetchRequest {
                 destination: "script",
+                mode: "same-origin",
+                credentials: "same-origin",
                 method: "GET".to_owned(),
                 url: script.to_owned(),
                 headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
@@ -575,9 +578,7 @@ impl<R: Resolve> SessionNet<'_, R> {
             let mut headers: Vec<(String, String)> = req
                 .headers
                 .iter()
-                .filter(|(k, _)| {
-                    !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("host")
-                })
+                .filter(|(k, _)| !forbidden_header(k))
                 .cloned()
                 .collect();
             if !headers
@@ -591,11 +592,8 @@ impl<R: Resolve> SessionNet<'_, R> {
                 method: req.method.clone(),
                 headers,
                 body: req.body.clone(),
-                mode: if req.destination == "script" {
-                    "no-cors"
-                } else {
-                    "cors"
-                },
+                mode: req.mode,
+                credentials: req.credentials,
                 destination: req.destination,
             };
             let answer = self.ask(&scope, &request, Some(&client), &page);
@@ -619,8 +617,18 @@ impl<R: Resolve> SessionNet<'_, R> {
                     redirected,
                 }) => (status, headers, body, url, redirected),
             };
+            if status == 0 {
+                // What the worker could not read it cannot hand on, so the engine asks itself,
+                // for the kinds of request a browser would use such an answer for.
+                return Some(if req.mode == "no-cors" {
+                    self.network_fetch(req)
+                } else {
+                    Err("the service worker answered with an opaque response".to_owned())
+                });
+            }
             let Some(next) = redirect_to(status, &headers, &url) else {
                 return Some(Ok(FetchResponse {
+                    kind: "basic",
                     status,
                     headers,
                     body,
@@ -703,6 +711,7 @@ impl<R: Resolve> Session<R> {
                             )],
                             body: None,
                             mode: "navigate",
+                            credentials: "include",
                             destination: "document",
                         },
                         None,
@@ -713,7 +722,9 @@ impl<R: Resolve> Session<R> {
             };
             self.log_workers();
             let (status, headers, body, from, redirected) = match answer {
-                None | Some(Answer::Network) => return Served::Network(at.into()),
+                None | Some(Answer::Network | Answer::Response { status: 0, .. }) => {
+                    return Served::Network(at.into());
+                }
                 Some(Answer::Failed(_)) => {
                     self.workers.forget_events();
                     return Served::Page(Err(ActError::Worker));
@@ -786,6 +797,7 @@ impl<R: Resolve> Session<R> {
                     headers: vec![("accept".to_owned(), accept.to_owned())],
                     body: None,
                     mode: "no-cors",
+                    credentials: "include",
                     destination,
                 },
                 Some(&client),
@@ -794,7 +806,7 @@ impl<R: Resolve> Session<R> {
         };
         self.log_workers();
         match answer? {
-            Answer::Network => None,
+            Answer::Network | Answer::Response { status: 0, .. } => None,
             Answer::Failed(_) => Some(None),
             Answer::Response {
                 status,

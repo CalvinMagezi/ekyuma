@@ -10,6 +10,7 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
 
 use crate::clock::Clock;
+use crate::cors::{Asker, Blocked, Mode};
 use crate::http::{self, HttpError};
 use crate::tape::{Exchange, Tape};
 use crate::tls;
@@ -29,16 +30,19 @@ pub enum Method {
     Put,
     Patch,
     Delete,
+    /// A CORS preflight. A page cannot ask for one itself.
+    Options,
 }
 
 impl Method {
-    fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
             Method::Post => "POST",
             Method::Put => "PUT",
             Method::Patch => "PATCH",
             Method::Delete => "DELETE",
+            Method::Options => "OPTIONS",
         }
     }
 }
@@ -148,6 +152,8 @@ pub enum FetchError {
     Io(io::ErrorKind),
     /// The server's reply was not valid HTTP, or used something we did not allow.
     Protocol(&'static str),
+    /// The origin rules for a page's request stopped it (see [`Asker`]).
+    Cors(Blocked),
     /// A header or the method was unusable (a line break in a value, a reserved name).
     BadRequest(&'static str),
     /// The connection the run is tested over never took the request to the server.
@@ -162,6 +168,7 @@ impl fmt::Display for FetchError {
             FetchError::Tls(m) => write!(f, "tls: {m}"),
             FetchError::Io(k) => write!(f, "io: {k}"),
             FetchError::Protocol(m) => write!(f, "protocol: {m}"),
+            FetchError::Cors(m) => f.write_str(m),
             FetchError::BadRequest(m) => write!(f, "bad request: {m}"),
             FetchError::Link(LinkDown::Offline) => f.write_str("the run is offline"),
             FetchError::Link(LinkDown::Dropped) => f.write_str("the connection dropped"),
@@ -276,10 +283,43 @@ impl Connector {
         &self,
         door: &mut Door<R>,
         url: &str,
+        req: Request,
+        clock: &dyn Clock,
+        steps: &mut Vec<Step>,
+        jar: Option<&mut dyn CookieStore>,
+    ) -> Result<(Response, Pinned), FetchError> {
+        self.follow(door, url, req, clock, steps, jar, None)
+    }
+
+    /// A request a page's script made: held to `asker`'s origin rules at every hop, and answered
+    /// with only the headers the script may see. When [`Asker::tainting`] is opaque afterwards, the
+    /// caller must show the page nothing of the answer.
+    #[allow(clippy::too_many_arguments)]
+    pub fn request_for_page<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
+        req: Request,
+        asker: &mut Asker,
+        clock: &dyn Clock,
+        steps: &mut Vec<Step>,
+        jar: Option<&mut dyn CookieStore>,
+    ) -> Result<(Response, Pinned), FetchError> {
+        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, Some(asker))?;
+        asker.expose(&mut resp);
+        Ok((resp, pinned))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn follow<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
         mut req: Request,
         clock: &dyn Clock,
         steps: &mut Vec<Step>,
         mut jar: Option<&mut dyn CookieStore>,
+        mut asker: Option<&mut Asker>,
     ) -> Result<(Response, Pinned), FetchError> {
         check_request(&req)?;
         // Offline, not even the name is looked up.
@@ -289,7 +329,27 @@ impl Connector {
         let mut pinned = door.open(url, clock.now_ms())?;
         loop {
             let mut hop = req.clone();
-            if let Some(j) = jar.as_deref()
+            if let Some(a) = asker.as_deref_mut() {
+                a.before(pinned.url(), &mut hop).map_err(FetchError::Cors)?;
+                // What one hop may no longer carry, no later one does.
+                req.headers.retain(|(k, _)| {
+                    !k.eq_ignore_ascii_case("authorization")
+                        || hop.headers.iter().any(|(h, _)| h == k)
+                });
+                if let Some(ask) = a.preflight(&hop) {
+                    door.count_request(clock.now_ms())?;
+                    let answer = self.send(door, &pinned, &ask, clock)?;
+                    steps.push(Step {
+                        method: ask.method.as_str(),
+                        url: redact_url(pinned.url()),
+                        status: answer.status,
+                    });
+                    a.check_preflight(&answer, &hop).map_err(FetchError::Cors)?;
+                }
+            }
+            let cookies = asker.as_deref().is_none_or(Asker::with_credentials);
+            if cookies
+                && let Some(j) = jar.as_deref()
                 && !hop
                     .headers
                     .iter()
@@ -299,7 +359,7 @@ impl Connector {
                 hop.headers.push(("Cookie".into(), h));
             }
             let resp = self.send(door, &pinned, &hop, clock)?;
-            if let Some(j) = jar.as_deref_mut() {
+            if cookies && let Some(j) = jar.as_deref_mut() {
                 let set: Vec<&str> = resp.header_all("set-cookie").collect();
                 if !set.is_empty() {
                     j.store(pinned.url(), &set, clock.now_ms());
@@ -310,6 +370,12 @@ impl Connector {
                 url: redact_url(pinned.url()),
                 status: resp.status,
             });
+            if let Some(a) = asker.as_deref() {
+                a.check(&resp).map_err(FetchError::Cors)?;
+                if a.mode() == Mode::Navigate {
+                    return Ok((resp, pinned));
+                }
+            }
             let Some(location) = redirect_target(&resp) else {
                 return Ok((resp, pinned));
             };
@@ -542,7 +608,7 @@ pub(crate) fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchEr
         out.push_str(v);
         out.push_str("\r\n");
     }
-    if req.method != Method::Get {
+    if !matches!(req.method, Method::Get | Method::Options) {
         out.push_str(&format!("Content-Length: {}\r\n", req.body.len()));
     }
     out.push_str("\r\n");

@@ -23,8 +23,10 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   needs a hook Boa does not give us yet. Close this when Boa has one, or when a real page needs it.
 - **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (works through the policy door, see `websocket-limits.md`; a host without sockets sees one that fails to open, with `error` then `close`), `EventSource`, workers and service
   workers do not.** Requests go through the policy door with the lane's cookie jar, text bodies only
-  (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is not enforced: the engine is the
-  test's browser, and the door's origin list is the boundary. Responses arrive with no network delay
+  (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is enforced as in a browser, preflights included, with these differences: a preflight is
+  asked every time, since there is no preflight cache; `Access-Control-Allow-Headers: *` never
+  covers `Authorization`, which is what the standard says and Chromium does not yet hold to; and
+  the jar has no `SameSite` (see `cookies-and-forms.md`). Responses arrive with no network delay
   in virtual time. Binary bodies, streaming reads (`ReadableStream` and friends throw when
   constructed) and `FormData` file parts are not there; `FormData`, `Blob` and `File` exist for text.
 - **Script files go through the door, but are GET only, no `integrity`, no `defer`/`async` ordering:**

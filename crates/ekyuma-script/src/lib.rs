@@ -711,6 +711,8 @@ impl ScriptRuntime {
             let code = match src {
                 Some(Ok(u)) => match net.fetch(FetchRequest {
                     destination: "script",
+                    mode: "no-cors",
+                    credentials: "include",
                     method: "GET".to_owned(),
                     url: u.to_string(),
                     headers: Vec::new(),
@@ -803,6 +805,8 @@ impl ScriptRuntime {
         let (key, source) = match src {
             Some(Ok(u)) => match net.fetch(FetchRequest {
                 destination: "script",
+                mode: "cors",
+                credentials: "same-origin",
                 method: "GET".to_owned(),
                 url: u.to_string(),
                 headers: Vec::new(),

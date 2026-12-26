@@ -41,6 +41,7 @@ impl Net for Canned {
                 body: body.clone(),
                 url: req.url,
                 redirected: false,
+                kind: "basic",
             }),
             None => Err("refused by the policy door".into()),
         }

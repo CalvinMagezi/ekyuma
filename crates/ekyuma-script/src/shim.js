@@ -1235,10 +1235,10 @@ class EventTarget {
     abort() { this.signal.aborted = true; for (const f of this.__l) { try { f(); } catch (_e) {} } }
   };
   const inflight = new Map();
-  function sendRequest(method, url, headers, body, done) {
+  function sendRequest(method, url, headers, body, mode, credentials, done) {
     const flat = [];
     for (const [k, v] of headers) flat.push(String(k), String(v));
-    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body));
+    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials));
     inflight.set(id, done);
   }
   g.fetch = (input, init) => new Promise((resolve, reject) => {
@@ -1254,7 +1254,11 @@ class EventTarget {
       if (typeof body === 'string' && !headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
       if (init.signal && init.signal.aborted) throw new Error('The operation was aborted');
       const redirect = String(init.redirect || (req && req.redirect) || 'follow');
-      sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs, redirected) => {
+      let mode = String(init.mode || (req && req.mode) || 'cors');
+      // As in a browser: changing anything about a page load makes it an ordinary request.
+      if (mode === 'navigate' && Object.keys(init).length) mode = 'same-origin';
+      const credentials = String(init.credentials || (req && req.credentials) || 'same-origin');
+      sendRequest(method, url, headers, body === undefined ? null : body, mode, credentials, (ok, status, text, finalUrl, hs, redirected, kind) => {
         if (!ok) { reject(new TypeError(text || 'network error')); return; }
         if (redirected && redirect === 'error') { reject(new TypeError('The request was redirected')); return; }
         // Unlike a browser's, this one says where it was sent: a worker that passes it on as its
@@ -1263,7 +1267,8 @@ class EventTarget {
         const r = moved
           ? new Response(null, { status: 302, headers: { location: finalUrl }, url: new g.URL(url, N('base')).href })
           : new Response(text, { status, headers: hs, url: finalUrl });
-        r.type = moved ? 'opaqueredirect' : 'basic';
+        const held = redirect === 'manual' && status >= 300 && status < 400;
+        r.type = moved || held ? 'opaqueredirect' : kind;
         r.redirected = redirected && !moved;
         resolve(r);
       });
@@ -1280,7 +1285,8 @@ class EventTarget {
     __ready() { const f = this.onreadystatechange; if (typeof f === 'function') { try { f.call(this); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(new Event('readystatechange')); }
     __fire(t) { const f = this['on' + t]; const ev = new Event(t); if (typeof f === 'function') { try { f.call(this, ev); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(ev); }
     send(body) {
-      sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, (ok, status, text, finalUrl, hs) => {
+      const credentials = this.withCredentials ? 'include' : 'same-origin';
+      sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, 'cors', credentials, (ok, status, text, finalUrl, hs) => {
         if (this.__aborted) return;
         if (!ok) { this.readyState = 4; this.__ready(); this.__fire('error'); this.__fire('loadend'); return; }
         this.status = status; this.statusText = ''; this.responseURL = finalUrl; this.__rh = hs;
@@ -1495,13 +1501,13 @@ class EventTarget {
   }
 
   const api = {
-      deliver(id, ok, status, text, finalUrl, flat, redirected) {
+      deliver(id, ok, status, text, finalUrl, flat, redirected, kind) {
         const done = inflight.get(id);
         inflight.delete(id);
         if (!done) return;
         const hs = new Headers();
         for (let i = 0; i + 1 < flat.length; i += 2) hs.append(flat[i], flat[i + 1]);
-        done(ok, status, text, finalUrl, hs, redirected === true);
+        done(ok, status, text, finalUrl, hs, redirected === true, kind);
       },
       wsEvent(id, kind, a, b) {
         const w = sockets.get(id);

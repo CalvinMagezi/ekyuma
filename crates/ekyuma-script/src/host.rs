@@ -634,10 +634,25 @@ fn dispatch(
             }
             let id = st.next_fetch;
             st.next_fetch += 1;
+            let mode = match text_clone(args, 5).as_str() {
+                "cors" => "cors",
+                "no-cors" => "no-cors",
+                "same-origin" => "same-origin",
+                "navigate" => "navigate",
+                _ => return Err(throw("that is not a request mode")),
+            };
+            let credentials = match text_clone(args, 6).as_str() {
+                "omit" => "omit",
+                "same-origin" => "same-origin",
+                "include" => "include",
+                _ => return Err(throw("that is not a credentials mode")),
+            };
             st.pending.push((
                 id,
                 FetchRequest {
                     destination: "",
+                    mode,
+                    credentials,
                     method,
                     url: url.to_string(),
                     headers,

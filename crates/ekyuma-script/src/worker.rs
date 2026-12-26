@@ -79,8 +79,10 @@ pub struct WorkerRequest {
     pub method: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
-    /// `navigate`, `cors` or `no-cors`.
+    /// `navigate`, `cors`, `no-cors` or `same-origin`.
     pub mode: &'static str,
+    /// `omit`, `same-origin` or `include`.
+    pub credentials: &'static str,
     pub destination: &'static str,
 }
 
@@ -396,6 +398,7 @@ impl Worker {
             request.body.as_deref().map_or(JsValue::null(), js_str),
             js_str(request.mode),
             js_str(request.destination),
+            js_str(request.credentials),
         ];
         let (done, report) = self.event("swFetch", args, client, online, 0, net);
         let answer = match done {

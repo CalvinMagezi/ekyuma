@@ -17,6 +17,10 @@ pub struct FetchRequest {
     pub body: Option<String>,
     /// What the answer is for, as a service worker is told: `script`, or empty for `fetch`.
     pub destination: &'static str,
+    /// `cors`, `no-cors`, `same-origin` or `navigate`, as `Request.mode`.
+    pub mode: &'static str,
+    /// `omit`, `same-origin` or `include`, as `Request.credentials`.
+    pub credentials: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +32,8 @@ pub struct FetchResponse {
     pub url: String,
     /// Whether a redirect led there.
     pub redirected: bool,
+    /// `basic`, `cors` or `opaque`, as `Response.type`. An opaque one carries nothing else.
+    pub kind: &'static str,
 }
 
 /// What a socket tells the page.
@@ -360,6 +366,7 @@ impl ScriptRuntime {
         });
         let max = if worker { MAX_WORKER_BODY } else { MAX_BODY };
         let redirected = result.as_ref().is_ok_and(|r| r.redirected);
+        let kind = result.as_ref().map_or("basic", |r| r.kind);
         let (ok, status, body, url, headers) = match result {
             Ok(r) if r.body.len() <= max => (true, r.status, r.body, r.url, r.headers),
             Ok(_) => (
@@ -384,6 +391,7 @@ impl ScriptRuntime {
             js_str(&url),
             headers.into(),
             JsValue::from(redirected),
+            js_str(kind),
         ];
         self.call_api("deliver", &args);
     }

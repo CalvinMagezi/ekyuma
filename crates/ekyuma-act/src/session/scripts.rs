@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use ekyuma_connect::{
-    Clock, Connector, CookieStore, FetchError, Method, Request, WebSocket, WsMessage,
-    upgrade_origin_url,
+    Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
+    WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{LoadError, NodeId, decode};
@@ -348,10 +348,7 @@ impl<R: Resolve> SessionNet<'_, R> {
         let mut headers = Vec::new();
         let mut carried = Carried::default();
         for (k, v) in &req.headers {
-            if k.eq_ignore_ascii_case("cookie")
-                || k.eq_ignore_ascii_case("host")
-                || k.eq_ignore_ascii_case("content-length")
-            {
+            if forbidden_header(k) {
                 continue;
             }
             headers.push((k.clone(), self.substitute(v, &target, false, &mut carried)?));
@@ -370,12 +367,19 @@ impl<R: Resolve> SessionNet<'_, R> {
             "DELETE" => Method::Delete,
             _ => return Err("an unsupported method".to_owned()),
         };
-        if method != Method::Get {
-            headers.push((
-                "Origin".into(),
-                origin_string(&Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?),
-            ));
-        }
+        let mode = match req.mode {
+            "no-cors" => Mode::NoCors,
+            "same-origin" => Mode::SameOrigin,
+            "navigate" => Mode::Navigate,
+            _ => Mode::Cors,
+        };
+        let credentials = match req.credentials {
+            "omit" => Credentials::Omit,
+            "include" => Credentials::Include,
+            _ => Credentials::SameOrigin,
+        };
+        let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
+        let mut asker = Asker::new(own, mode, credentials);
         if let Some(r) = referer(&self.page_url, &url) {
             headers.push(("Referer".into(), r));
         }
@@ -388,10 +392,11 @@ impl<R: Resolve> SessionNet<'_, R> {
         let shown = redact_url(&url);
         let mut steps = Vec::new();
         let before = self.door.link().sent_bytes();
-        let result = self.connector.request_with(
+        let result = self.connector.request_for_page(
             self.door,
             url.as_str(),
             request,
+            &mut asker,
             self.clock,
             &mut steps,
             Some(&mut *self.jar),
@@ -403,7 +408,10 @@ impl<R: Resolve> SessionNet<'_, R> {
         };
         *self.lost = lost.or(*self.lost);
         // A request the connection lost on its way out was not sent. One lost at a redirect was.
-        if carried.password && (left || lost.is_none()) {
+        // One the origin rules stopped before it was made (only a preflight, or nothing) was not.
+        let held_back = matches!(result, Err(FetchError::Cors(_)))
+            && steps.iter().all(|s| s.method == "OPTIONS");
+        if carried.password && !held_back && (left || lost.is_none()) {
             let status = result.as_ref().ok().map(|(resp, _)| resp.status);
             self.passwords_sent.push(status);
         }
@@ -420,12 +428,27 @@ impl<R: Resolve> SessionNet<'_, R> {
         match result {
             Ok((resp, pinned)) => {
                 let ct = resp.header("content-type").map(str::to_owned);
+                // A script tag runs what another origin sends. Nothing else gets to see it.
+                if asker.tainting() == Tainting::Opaque && req.destination != "script" {
+                    return Ok(FetchResponse {
+                        status: 0,
+                        headers: Vec::new(),
+                        body: String::new(),
+                        url: String::new(),
+                        redirected: false,
+                        kind: "opaque",
+                    });
+                }
                 Ok(FetchResponse {
                     status: resp.status,
                     headers: resp.headers.clone(),
                     body: decode(&resp.body, ct.as_deref()),
                     url: pinned.url().to_string(),
-                    redirected: steps.len() > 1,
+                    redirected: steps.iter().filter(|s| s.method != "OPTIONS").count() > 1,
+                    kind: match asker.tainting() {
+                        Tainting::Basic => "basic",
+                        _ => "cors",
+                    },
                 })
             }
             Err(e) => {
@@ -446,6 +469,7 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
     match e {
         FetchError::Refused(r) => Some(r.code()),
         FetchError::Link(d) => Some(d.code()),
+        FetchError::Cors(_) => Some("cors"),
         _ => None,
     }
 }
