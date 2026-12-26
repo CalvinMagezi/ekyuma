@@ -7,6 +7,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 ## Unreleased
 
 - An arrow function inside another arrow function keeps the `this` of the method around it. Before, code like `rows.map((r) => r.map((c) => this.draw(c)))` failed, or read `undefined` without an error.
+- A computed class method name, `class K { [key]() {} }`, reads `key` correctly.
 
 ## 0.1.11
 

@@ -1245,8 +1245,10 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
       out.push(new Old().got.join());
       const plain = { v: 3, m() { return (() => function () { return (() => (() => this)())(); })().call({ v: 4 }).v; } };
       out.push(plain.m());
+      function computed() { const n = 'made'; class K { [n]() {} static [(() => n + 'Too')()]() {} } return Object.getOwnPropertyNames(K.prototype)[1] + ' ' + ('madeToo' in K); }
+      out.push(computed());
       t.later().then((v) => { out.push(v); document.getElementById('a').textContent = out.join(' '); });
     </script>");
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 *");
+    assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
