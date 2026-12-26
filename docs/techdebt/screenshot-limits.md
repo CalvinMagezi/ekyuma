@@ -1,0 +1,33 @@
+# Screenshots are approximate
+
+`screenshot` draws with Blitz, which is beta. What that costs today:
+
+- **Blitz is pinned to `0.3.0-beta.6`.** Beta.8 needs `icu_normalizer` 2.4 and Boa 0.22 pins 2.3, so
+  the two cannot be linked into one program. Move up when a Boa release allows it.
+- **Fields.** A `placeholder` is drawn by putting it in the field as grey text, and a closed `select`
+  by showing only its chosen option, without the arrow. Checkboxes and radios look unlike a browser's.
+- **Fonts.** Only DejaVu Sans, Sans Mono and Serif. A page that names another font gets one of these
+  unless it serves the font itself, and scripts DejaVu lacks (Chinese, emoji) draw as boxes.
+- **What scripts paint** (`canvas`, sizes read from layout) is not there, and `video`, `iframe` and
+  WebGL draw as nothing.
+- **Scroll.** The picture is taken from the top; a page's own scrolled containers are not scrolled.
+- **Disguised secrets.** A secret a page echoes is replaced in text and attributes, and one broken
+  up by elements, gaps or zero-width marks refuses the picture. A server that draws it inside an
+  image, writes it with CSS `content` or reorders its letters with styles is not detected.
+- **Machine fonts in SVG.** Blitz's SVG path (`usvg`) loads the machine's fonts and has no way to be
+  given ours, so `<text>` inside an SVG can draw differently on two machines. Everything else uses
+  the compiled-in fonts. Fix upstream or vendor the one function before relying on byte-equal replay
+  of pages with SVG text.
+- **`noscript`** is never drawn.
+- **A hostile page can still end the lane.** Absurd boxes and SVG dash patterns on inline elements
+  are refused or removed, but a dash pattern inside an SVG image or a stylesheet, or a huge image,
+  can exhaust memory. The process dies and the host sees the lane end; drawing in a child process
+  would turn that into `render_failed`.
+- **Cookies** are sent only to the page's own origin when fetching what a picture needs, so images
+  behind a sign-in on another host are missing. Every picture fetches its resources again, against
+  the lane's request and byte budget.
+- **Cost.** The worker grows by about the size of a style and layout engine. A host that cannot pay
+  that builds `ekyuma-tool` without the `screenshot` feature.
+- **Time.** Drawing is bounded by the lane's CPU cap only, and images are decoded without a size
+  limit of our own: a hostile image can use the lane's memory up to its cap (Linux only, see
+  `lane-limits.md`).

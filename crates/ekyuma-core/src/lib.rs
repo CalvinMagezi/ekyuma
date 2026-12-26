@@ -58,6 +58,15 @@ impl Secret {
         out
     }
 
+    /// Whether `text` still shows the value once the gaps a page can put inside a word (spaces,
+    /// line breaks, zero-width marks) are closed. For text that is about to be seen as a picture,
+    /// where [`Secret::scrub`] cannot reach a value written that way. A value under six characters
+    /// is not looked for like this: it would turn up by chance in ordinary numbers.
+    pub fn shows_through(&self, text: &str) -> bool {
+        let value = closed_up(&self.value);
+        value.chars().count() >= 6 && closed_up(text).contains(&value)
+    }
+
     /// The text every outside surface shows instead of the value.
     pub fn redacted(&self) -> String {
         format!("[secret:{}]", self.name)
@@ -80,6 +89,18 @@ impl Serialize for Secret {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&self.redacted())
     }
+}
+
+/// `s` without whitespace or characters that draw as nothing.
+fn closed_up(s: &str) -> String {
+    s.chars()
+        .filter(|c| {
+            !(c.is_whitespace()
+                || matches!(c,
+                    '\u{ad}' | '\u{34f}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+                    | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
+        })
+        .collect()
 }
 
 fn percent_encode(s: &str) -> String {
@@ -184,6 +205,14 @@ mod tests {
             "plain [secret:login], encoded [secret:login], b64 [secret:login], end"
         );
         assert_eq!(Secret::new("e", "").scrub("abc"), "abc");
+    }
+
+    #[test]
+    fn a_value_written_with_gaps_shows_through() {
+        let s = Secret::new("p", "correct horse");
+        assert!(s.shows_through("cor\u{200b}rect\n  horse"));
+        assert!(!s.shows_through("correct house"));
+        assert!(!Secret::new("pin", "1234").shows_through("12 34"));
     }
 
     #[test]

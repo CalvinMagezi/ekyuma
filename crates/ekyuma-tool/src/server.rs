@@ -59,6 +59,9 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::UnknownOption => "unknown_option".to_owned(),
         ActError::SecretOrigin => "secret_origin".to_owned(),
         ActError::NoHistory => "no_history".to_owned(),
+        ActError::SecretVisible => "secret_visible".to_owned(),
+        ActError::BadSize => "bad_size".to_owned(),
+        ActError::RenderFailed => "render_failed".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -224,6 +227,11 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             ),
             Err(e) => act_error(id, &e),
         },
+        Op::Screenshot {
+            width,
+            height,
+            full_page,
+        } => screenshot(s, id, width, height, full_page),
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());
@@ -235,4 +243,40 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
         }
         Op::Init { .. } | Op::Close => unreachable!("handled above"),
     }
+}
+
+#[cfg(feature = "screenshot")]
+fn screenshot(
+    s: &mut Live,
+    id: &Value,
+    width: Option<u32>,
+    height: Option<u32>,
+    full_page: bool,
+) -> String {
+    use base64::Engine as _;
+
+    let defaults = ekyuma_act::ShotOptions::default();
+    let options = ekyuma_act::ShotOptions {
+        width: width.unwrap_or(defaults.width),
+        height: height.unwrap_or(defaults.height),
+        full_page,
+    };
+    match s.screenshot(options) {
+        Ok(shot) => ok(
+            id,
+            json!({
+                "png": base64::engine::general_purpose::STANDARD.encode(&shot.png),
+                "width": shot.width,
+                "height": shot.height,
+                "missing": shot.missing,
+                "cut": shot.cut,
+            }),
+        ),
+        Err(e) => act_error(id, &e),
+    }
+}
+
+#[cfg(not(feature = "screenshot"))]
+fn screenshot(_: &mut Live, id: &Value, _: Option<u32>, _: Option<u32>, _: bool) -> String {
+    err(id, "unsupported", "this build cannot draw pictures")
 }

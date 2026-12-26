@@ -4,6 +4,16 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.6
+
+Pictures on request.
+
+- New op `screenshot` (`{"op":"screenshot","width":390,"height":844,"full_page":false}`) answers with a PNG in base64, plus its size, how many resources were missing and whether a tall page was cut at 8,000 pixels. Default window 1280 by 800.
+- New crate `ekyuma-render`: the page is styled, laid out and painted by Blitz and Vello on the CPU, with stylesheets, images and web fonts fetched through the policy door. Page text is set in compiled-in fonts, so it draws the same on every machine (SVG text is the exception).
+- A picture is drawn from a copy of the page with the form as the agent left it, password fields and profile secrets masked, known secrets replaced in text and attributes, and `noscript` left out. If a secret is broken up where it cannot be replaced, the answer is `secret_visible` and no picture is made.
+- The `screenshot` feature of `ekyuma-tool` is on by default. A host that builds without it gets `unsupported` for the op and a much smaller worker.
+- The snapshot still decides visibility from attributes only. Known limits: `docs/techdebt/screenshot-limits.md`.
+
 ## 0.1.5
 
 Found by sending a chat message in HQ's web app: the Send button never turned on.

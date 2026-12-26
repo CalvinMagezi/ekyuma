@@ -270,3 +270,29 @@ fn flags_are_checked() {
         .unwrap();
     assert!(String::from_utf8_lossy(&v.stdout).starts_with("ekyuma "));
 }
+
+#[cfg(feature = "screenshot")]
+#[test]
+fn a_screenshot_is_a_png_of_the_asked_size_and_a_bad_size_is_refused() {
+    use base64::Engine as _;
+    let base = format!("http://127.0.0.1:{}", ekyuma_fixtures::start());
+    let mut w = Worker::start(&[]);
+    w.call(json!({"id": 1, "op": "init", "policy": {"scope": "listed", "allow_private": [base]}}));
+    let early = w.call(json!({"id": 2, "op": "screenshot"}));
+    assert_eq!(early["error"]["code"], "no_page", "{early}");
+    w.call(json!({"id": 3, "op": "open", "url": format!("{base}/login")}));
+    let shot = w.call(json!({"id": 4, "op": "screenshot", "width": 390, "height": 600}));
+    let png = base64::engine::general_purpose::STANDARD
+        .decode(
+            shot["result"]["png"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{shot}")),
+        )
+        .unwrap();
+    assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    assert_eq!(png[16..24], [0, 0, 1, 134, 0, 0, 2, 88]);
+    assert_eq!(shot["result"]["missing"], 0);
+    let bad = w.call(json!({"id": 5, "op": "screenshot", "width": 5}));
+    assert_eq!(bad["error"]["code"], "bad_size", "{bad}");
+    w.finish();
+}

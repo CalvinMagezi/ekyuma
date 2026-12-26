@@ -6,7 +6,7 @@ Ekyuma is not a browser for people. It does not try to replace Chrome or Safari,
 extensions or sync. It is an engine that an agent (or a test runner) can load a page into, read as
 structure instead of pixels, act on with typed actions, record exactly, replay exactly, and fork.
 
-Status: day zero. Nothing renders yet. See [docs/ROADMAP.md](docs/ROADMAP.md) for the stages and the
+Status: early. It reads and acts on pages, runs their scripts with gaps, and draws screenshots approximately. See [docs/ROADMAP.md](docs/ROADMAP.md) for the stages and the
 gate each one must pass, and [docs/DESIGN.md](docs/DESIGN.md) for why it is built this way.
 
 ## What makes it different

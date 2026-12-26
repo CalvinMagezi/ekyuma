@@ -72,6 +72,12 @@ pub enum ActError {
     /// The profile does not list the origin the secret was about to be typed or sent on.
     SecretOrigin,
     NoHistory,
+    /// A secret is spread across the page's text where it cannot be blanked, so no picture is made.
+    SecretVisible,
+    /// A picture was asked for with a width or height outside the limits.
+    BadSize,
+    /// The drawing engine could not draw this page.
+    RenderFailed,
 }
 
 impl fmt::Display for ActError {
@@ -90,13 +96,20 @@ impl fmt::Display for ActError {
                 f.write_str("the profile does not allow its secrets on this origin")
             }
             ActError::NoHistory => f.write_str("nothing to go back to"),
+            ActError::SecretVisible => {
+                f.write_str("the page shows a secret that cannot be blanked, so no picture is made")
+            }
+            ActError::BadSize => f.write_str("the width or height is outside the limits"),
+            ActError::RenderFailed => f.write_str("this page could not be drawn"),
         }
     }
 }
 
 impl std::error::Error for ActError {}
 
+mod picture;
 mod scripts;
+pub use picture::Picture;
 pub use scripts::WaitOutcome;
 
 pub struct Session<R: Resolve> {
