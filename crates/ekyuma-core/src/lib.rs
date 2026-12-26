@@ -11,6 +11,9 @@
 use serde::{Serialize, Serializer};
 use std::fmt;
 
+mod scrub;
+pub use scrub::scrub_all;
+
 /// A labelled secret. The value is reachable only through [`Secret::expose`], whose name makes
 /// every use easy to find in review. `Debug`, `Display` and `Serialize` all print the label.
 pub struct Secret {
@@ -36,26 +39,10 @@ impl Secret {
         &self.value
     }
 
-    /// `text` with every copy of the value replaced by the label, in the plain, percent-encoded and
-    /// base64 spellings a page might echo it in. The value itself never leaves this method. An empty
-    /// secret scrubs nothing.
+    /// `text` with every copy of the value replaced by the label, in the spellings a page might echo
+    /// it in. An empty secret scrubs nothing. A run with more than one secret uses [`scrub_all`].
     pub fn scrub(&self, text: &str) -> String {
-        if self.value.is_empty() {
-            return text.to_owned();
-        }
-        let label = self.redacted();
-        let mut spellings = vec![
-            self.value.clone(),
-            percent_encode(&self.value),
-            base64(self.value.as_bytes()),
-        ];
-        spellings.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        spellings.dedup();
-        let mut out = text.to_owned();
-        for sp in spellings {
-            out = out.replace(&sp, &label);
-        }
-        out
+        String::from_utf8_lossy(&scrub_all(&[self], text.as_bytes())).into_owned()
     }
 
     /// Whether `text` still shows the value once the gaps a page can put inside a word (spaces,
@@ -101,36 +88,6 @@ fn closed_up(s: &str) -> String {
                     | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}' | '\u{feff}'))
         })
         .collect()
-}
-
-fn percent_encode(s: &str) -> String {
-    let mut out = String::new();
-    for b in s.bytes() {
-        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::new();
-    for chunk in bytes.chunks(3) {
-        let n = (u32::from(chunk[0]) << 16)
-            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            if i <= chunk.len() {
-                out.push(T[((n >> (18 - 6 * i)) & 63) as usize] as char);
-            } else {
-                out.push('=');
-            }
-        }
-    }
-    out
 }
 
 /// One thing that happened in a page. Kept small on purpose: more kinds are added as the

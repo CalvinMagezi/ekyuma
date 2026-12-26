@@ -1,7 +1,7 @@
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use ekyuma_net::{Door, LinkDown, Network, Origin, Pinned, Refusal, Resolve, redact_url};
@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::clock::Clock;
 use crate::http::{self, HttpError};
+use crate::tape::{Exchange, Tape};
 use crate::tls;
 use crate::unpack::unpack;
 
@@ -206,6 +207,7 @@ impl<R: Resolve> Read for Metered<'_, R> {
 
 pub struct Connector {
     tls: Arc<ClientConfig>,
+    tape: Option<Arc<Mutex<Tape>>>,
 }
 
 impl Connector {
@@ -218,7 +220,20 @@ impl Connector {
     pub fn with_extra_roots(extra: &[CertificateDer<'static>]) -> Result<Self, FetchError> {
         Ok(Self {
             tls: tls::config(extra).map_err(FetchError::Tls)?,
+            tape: None,
         })
+    }
+
+    /// Record what this connector is answered, or answer from a recording. The caller keeps the
+    /// handle, to take what was recorded.
+    pub fn with_tape(mut self, tape: Arc<Mutex<Tape>>) -> Self {
+        self.tape = Some(tape);
+        self
+    }
+
+    fn tape(&self) -> Option<MutexGuard<'_, Tape>> {
+        let tape = self.tape.as_ref()?;
+        Some(tape.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Fetch a URL, following redirects one hop at a time, each hop checked by the door again.
@@ -331,6 +346,10 @@ impl Connector {
         pinned: &Pinned,
         timeout: Duration,
     ) -> Result<(TcpStream, Box<dyn Conn>), FetchError> {
+        // Every socket is opened here, so a played run cannot reach the network by any road.
+        if self.tape().is_some_and(|t| t.playing()) {
+            return Err(FetchError::Protocol("a replayed run opens no connection"));
+        }
         let tcp = TcpStream::connect_timeout(&pinned.addr(), timeout)
             .map_err(|e| FetchError::Connect(e.kind()))?;
         tcp.set_read_timeout(Some(timeout)).ok();
@@ -365,8 +384,23 @@ impl Connector {
         }
         let timeout = Duration::from_millis(left);
         door.link_mut().begin()?;
-        let (_tcp, mut stream) = self.dial(pinned, timeout)?;
         let url = pinned.url();
+        if let Some(mut tape) = self.tape().filter(|t| t.playing()) {
+            // Counted as sent and received, so budgets and a login's tries go as they did.
+            let request = build_request(url, req)?;
+            door.link_mut().sent(request.len() as u64);
+            let e = tape
+                .answer(req.method.as_str(), url.as_str())
+                .ok_or(FetchError::Protocol("the recording has no answer to this"))?;
+            door.add_bytes(e.wire, clock.now_ms())?;
+            door.add_unpacked(e.unpacked)?;
+            return Ok(Response {
+                status: e.status,
+                headers: e.headers,
+                body: e.body,
+            });
+        }
+        let (_tcp, mut stream) = self.dial(pinned, timeout)?;
 
         let request = build_request(url, req)?;
         stream
@@ -374,6 +408,7 @@ impl Connector {
             .and_then(|_| stream.flush())
             .map_err(|e| map_io(e, None))?;
         door.link_mut().sent(request.len() as u64);
+        let before = door.link().bytes();
 
         let mut reader = BufReader::new(Metered {
             inner: stream,
@@ -384,7 +419,20 @@ impl Connector {
         let result = read_response(&mut reader, req.method);
         match result {
             Ok(mut resp) => {
-                unpack(reader.into_inner().door, &mut resp)?;
+                let door = reader.into_inner().door;
+                let wire = door.link().bytes().saturating_sub(before);
+                let unpacked = unpack(door, &mut resp)?;
+                if let Some(mut tape) = self.tape() {
+                    tape.keep(Exchange {
+                        method: req.method.as_str().to_owned(),
+                        url: url.to_string(),
+                        status: resp.status,
+                        headers: resp.headers.clone(),
+                        body: resp.body.clone(),
+                        wire,
+                        unpacked,
+                    });
+                }
                 Ok(resp)
             }
             Err(e) => {

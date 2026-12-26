@@ -7,6 +7,8 @@ use ekyuma_dom::{EditError, NodeId, NodeKind};
 
 use url::Url;
 
+use crate::worker::PageCall;
+
 use crate::{
     FetchRequest, HistoryOp, MAX_CONSOLE, MAX_ERRORS, STATE, State, Units, clip, clip_error,
 };
@@ -64,6 +66,10 @@ fn ids(list: Vec<NodeId>, ctx: &mut Context) -> JsResult<JsValue> {
 
 pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = text(args, 0, ctx)?;
+    // Workers and caches read their own arguments and borrow the state themselves.
+    if let Some(answer) = service(&op, args, ctx) {
+        return answer;
+    }
     // Strings are converted before the state is borrowed: converting may run page code.
     let s1 = if args.len() > 2
         && !matches!(
@@ -166,6 +172,8 @@ fn units(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Units> {
 
 /// The longest address a page may give itself. History keeps them.
 const MAX_ADDRESS: usize = 64 * 1024;
+/// The most service worker calls a page may have waiting.
+const MAX_HOST_CALLS: usize = 100;
 
 /// `to`, resolved against `base`, if a page at `from` may show it as its own address without
 /// loading it.
@@ -178,6 +186,98 @@ fn own_address(from: &Url, base: &Url, to: &str) -> Option<Url> {
         && url.username() == from.username()
         && url.password() == from.password();
     (same && matches!(url.scheme(), "http" | "https")).then_some(url)
+}
+
+fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsValue>> {
+    let with =
+        |f: &dyn Fn(&mut crate::State) -> JsValue| STATE.with(|s| s.borrow_mut().as_mut().map(f));
+    let answer = match op {
+        "cache" => {
+            let store = STATE.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .and_then(|st| st.cfg.service.caches.clone())
+            });
+            return Some(match store {
+                Some(store) => {
+                    let own = STATE.with(|s| s.borrow().as_ref().map(|st| st.url.origin()))?;
+                    crate::cache::op(&store, &own, args, ctx)
+                }
+                None => Err(throw("SecurityError: caches are only for secure pages")),
+            });
+        }
+        "sw" => return Some(crate::worker::op(args, ctx)),
+        "secure" => with(&|st| JsValue::from(st.cfg.service.caches.is_some())),
+        "controller" => with(&|st| {
+            st.cfg
+                .service
+                .controller
+                .as_deref()
+                .map_or(JsValue::null(), string)
+        }),
+        "workers" => {
+            let known = STATE.with(|s| {
+                s.borrow()
+                    .as_ref()
+                    .map(|st| st.cfg.service.known.clone())
+                    .unwrap_or_default()
+            });
+            let flat: Vec<JsValue> = known
+                .iter()
+                .flat_map(|k| {
+                    let waiting = JsValue::from(k.waiting);
+                    [string(&k.script), string(&k.scope), waiting]
+                })
+                .collect();
+            Some(JsArray::from_iter(flat, ctx).into())
+        }
+        "hostcall" => {
+            let (kind, a, b) = (
+                text_clone(args, 1),
+                text_clone(args, 2),
+                text_clone(args, 3),
+            );
+            let call = match kind.as_str() {
+                "register" => PageCall::Register {
+                    script: a,
+                    scope: b,
+                },
+                "unregister" => PageCall::Unregister { scope: a },
+                "update" => PageCall::Update { scope: a },
+                "post" => {
+                    if a.len() > crate::net::MAX_BODY {
+                        return Some(Err(throw("the message is larger than 1 MB")));
+                    }
+                    // `a7 https://...`: the active or waiting worker, the port, and the scope.
+                    let (to, scope) = b.split_once(' ').unwrap_or_default();
+                    let (kind, port) = to.split_at(to.len().min(1));
+                    PageCall::Post {
+                        scope: scope.to_owned(),
+                        waiting: kind == "w",
+                        port: port.parse().unwrap_or(0),
+                        data: a,
+                    }
+                }
+                _ => return Some(Err(throw("no such call"))),
+            };
+            let id = STATE.with(|s| {
+                let mut b = s.borrow_mut();
+                let st = b.as_mut()?;
+                if st.host_calls.len() >= MAX_HOST_CALLS {
+                    return None;
+                }
+                st.next_host_call += 1;
+                st.host_calls.push((st.next_host_call, call));
+                Some(st.next_host_call)
+            });
+            return Some(match id {
+                Some(id) => Ok(JsValue::from(f64::from(id))),
+                None => Err(throw("too many service worker calls at once")),
+            });
+        }
+        _ => return None,
+    };
+    Some(answer.ok_or_else(|| throw("no page")))
 }
 
 fn flat_pairs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
@@ -537,6 +637,7 @@ fn dispatch(
             st.pending.push((
                 id,
                 FetchRequest {
+                    destination: "",
                     method,
                     url: url.to_string(),
                     headers,

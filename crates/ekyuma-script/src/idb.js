@@ -1249,6 +1249,8 @@
   Object.defineProperty(g, 'indexedDB', { configurable: true, enumerable: true, value: new IDBFactory() });
   // The same copy the database takes, for pages that ask for it by name.
   g.structuredClone = (v) => decode(encode(v));
+  // And as text, for messages between a page and its worker.
+  Object.defineProperty(g, '__clone', { configurable: true, value: { toText, fromText } });
 
   const web = api.dumpStorage;
   api.dumpStorage = (kind) => (kind === 'idb' ? dump() : web(kind));

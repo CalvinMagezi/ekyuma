@@ -21,6 +21,8 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/ekyuma-fixtures/src/lib.rs",
     "crates/ekyuma-tool/tests/protocol.rs",
     "crates/ekyuma-tool/tests/replay.rs",
+    // A scripted local app to record a run against.
+    "crates/ekyuma-tool/tests/tape.rs",
 ];
 
 const API_TOKENS: &[&str] = &[

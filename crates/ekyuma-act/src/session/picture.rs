@@ -137,6 +137,9 @@ impl<R: Resolve> Session<R> {
     /// has no `SameSite` rules and a picture of another site's signed-in image is not wanted.
     #[cfg(feature = "screenshot")]
     pub(super) fn resource(&mut self, url: &str) -> Option<Vec<u8>> {
+        if let Some(answer) = self.worker_resource(url) {
+            return answer;
+        }
         let own = self
             .page
             .as_ref()

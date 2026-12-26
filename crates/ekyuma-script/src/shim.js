@@ -1119,21 +1119,61 @@ class EventTarget {
   class Response {
     constructor(body, init) {
       init = init || {};
-      this.__body = body == null ? '' : String(body);
+      // Bytes are read back as the text they came from: bodies here are text.
+      this.__body = body == null ? '' : body && body.__t !== undefined ? body.__t
+        : body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new g.TextDecoder().decode(body) : String(body);
       this.status = init.status === undefined ? 200 : init.status;
+      if (this.status !== 0 && !(this.status >= 101 && this.status <= 599)) throw new RangeError('A response status is between 200 and 599');
       this.statusText = init.statusText || '';
       this.ok = this.status >= 200 && this.status < 300;
       this.headers = new Headers(init.headers);
       this.url = init.url || '';
       this.redirected = false;
-      this.type = 'basic';
+      this.type = 'default';
       this.bodyUsed = false;
     }
-    text() { this.bodyUsed = true; return Promise.resolve(this.__body); }
-    json() { this.bodyUsed = true; try { return Promise.resolve(JSON.parse(this.__body)); } catch (e) { return Promise.reject(e); } }
-    clone() { return new Response(this.__body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url }); }
-    arrayBuffer() { return Promise.reject(new TypeError('binary bodies are not supported')); }
-    blob() { return Promise.reject(new TypeError('binary bodies are not supported')); }
+    // Enough of a stream for code that reads one: the whole body in one piece.
+    get body() {
+      if (this.__body === '') return null;
+      const whole = this.__body;
+      let done = false;
+      return {
+        __t: whole,
+        getReader: () => ({
+          read: () => {
+            this.bodyUsed = true;
+            if (done) return Promise.resolve({ done: true, value: undefined });
+            done = true;
+            return Promise.resolve({ done: false, value: new g.TextEncoder().encode(whole) });
+          },
+          cancel: () => Promise.resolve(),
+          releaseLock() {},
+        }),
+      };
+    }
+    // A body is read once, as in a browser: a worker that forgets to `clone` fails here too.
+    text() {
+      if (this.bodyUsed) return Promise.reject(new TypeError('The body was already used'));
+      this.bodyUsed = true;
+      return Promise.resolve(this.__body);
+    }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+    arrayBuffer() { return this.text().then((t) => new g.TextEncoder().encode(t).buffer); }
+    blob() { return this.text().then((t) => new g.Blob([t], { type: this.headers.get('content-type') || '' })); }
+    clone() {
+      if (this.bodyUsed) throw new TypeError('A used response cannot be cloned');
+      const r = new Response(this.__body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
+      r.type = this.type;
+      r.redirected = this.redirected;
+      return r;
+    }
+    static json(data, init) {
+      const r = new Response(JSON.stringify(data), init);
+      if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json');
+      return r;
+    }
+    static error() { const r = new Response(null, { status: 0 }); r.type = 'error'; return r; }
+    static redirect(url, status) { return new Response(null, { status: status || 302, headers: { location: new g.URL(url, N('base')).href } }); }
   }
   class URLSearchParams {
     constructor(init) {
@@ -1174,11 +1214,21 @@ class EventTarget {
   g.Request = class Request {
     constructor(input, init) {
       init = init || {};
-      this.url = typeof input === 'object' && input !== null && 'url' in input ? input.url : String(input);
-      this.method = String(init.method || (input && input.method) || 'GET').toUpperCase();
-      this.headers = new Headers(init.headers || (input && input.headers));
-      this.body = init.body === undefined ? (input && input.body) : init.body;
+      const from = typeof input === 'object' && input !== null && 'url' in input ? input : null;
+      this.url = from ? from.url : new URL(String(input), N('base')).href;
+      this.method = String(init.method || (from && from.method) || 'GET').toUpperCase();
+      this.headers = new Headers(init.headers || (from && from.headers));
+      this.body = init.body === undefined ? from && from.body : init.body;
+      for (const [name, usual] of [['mode', 'cors'], ['destination', ''], ['credentials', 'same-origin'], ['cache', 'default'], ['redirect', 'follow'], ['referrer', 'about:client'], ['integrity', '']]) {
+        this[name] = init[name] !== undefined ? init[name] : from && from[name] !== undefined ? from[name] : usual;
+      }
+      this.signal = init.signal || (from && from.signal) || { aborted: false, addEventListener() {}, removeEventListener() {} };
     }
+    // A worker reads the body of a request it is asked about.
+    text() { return Promise.resolve(this.body === undefined || this.body === null ? '' : String(this.body)); }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+    arrayBuffer() { return this.text().then((t) => new g.TextEncoder().encode(t).buffer); }
+    clone() { return new Request(this); }
   };
   g.AbortController = class AbortController {
     constructor() { const l = []; this.signal = { aborted: false, addEventListener: (_t, f) => l.push(f), removeEventListener() {}, throwIfAborted() { if (this.aborted) throw new Error('aborted'); } }; this.__l = l; }
@@ -1203,9 +1253,18 @@ class EventTarget {
       else if (body !== undefined && body !== null && typeof body !== 'string') { throw new TypeError('only text request bodies are supported'); }
       if (typeof body === 'string' && !headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
       if (init.signal && init.signal.aborted) throw new Error('The operation was aborted');
-      sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs) => {
+      const redirect = String(init.redirect || (req && req.redirect) || 'follow');
+      sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs, redirected) => {
         if (!ok) { reject(new TypeError(text || 'network error')); return; }
-        const r = new Response(text, { status, headers: hs, url: finalUrl });
+        if (redirected && redirect === 'error') { reject(new TypeError('The request was redirected')); return; }
+        // Unlike a browser's, this one says where it was sent: a worker that passes it on as its
+        // answer sends the page there.
+        const moved = redirected && redirect === 'manual';
+        const r = moved
+          ? new Response(null, { status: 302, headers: { location: finalUrl }, url: new g.URL(url, N('base')).href })
+          : new Response(text, { status, headers: hs, url: finalUrl });
+        r.type = moved ? 'opaqueredirect' : 'basic';
+        r.redirected = redirected && !moved;
         resolve(r);
       });
     } catch (e) { reject(e); }
@@ -1436,13 +1495,13 @@ class EventTarget {
   }
 
   const api = {
-      deliver(id, ok, status, text, finalUrl, flat) {
+      deliver(id, ok, status, text, finalUrl, flat, redirected) {
         const done = inflight.get(id);
         inflight.delete(id);
         if (!done) return;
         const hs = new Headers();
         for (let i = 0; i + 1 < flat.length; i += 2) hs.append(flat[i], flat[i + 1]);
-        done(ok, status, text, finalUrl, hs);
+        done(ok, status, text, finalUrl, hs, redirected === true);
       },
       wsEvent(id, kind, a, b) {
         const w = sockets.get(id);
@@ -1476,6 +1535,11 @@ class EventTarget {
         return fired;
       },
       pending() { return timers.length; },
+      nextDue() {
+        let due = -1;
+        for (let i = 0; i < timers.length; i++) if (due < 0 || timers[i].at < due) due = timers[i].at;
+        return due < 0 ? -1 : Math.max(0, due - now);
+      },
       click(id) {
         const el = wrap(id);
         const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
@@ -1530,8 +1594,25 @@ class EventTarget {
     api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
   }
   Object.defineProperty(g, '__ek', { value: api });
-  // What idb.js, run straight after this file, needs from the host. It takes this and removes it
-  // before any page script runs.
+  g.isSecureContext = ek('secure');
+  // What the files run straight after this one need from the host. Each takes what it needs, and
+  // the last removes these before any page script runs.
+  Object.defineProperty(g, '__hostBridge', {
+    configurable: true,
+    value: {
+      cached: ek('secure'),
+      cache: (...a) => ek('cache', ...a),
+      call: (kind, a, b) => ek('hostcall', kind, a === undefined ? '' : String(a), b === undefined ? '' : String(b)),
+      sw: (...a) => ek('sw', ...a),
+      known: () => ek('workers'),
+      controller: () => ek('controller'),
+      scope: () => ek('sw', 'scope'),
+      script: () => ek('sw', 'script'),
+      client: () => ek('sw', 'client'),
+      base: () => ek('base'),
+      error: (m) => { ek('error', m); },
+    },
+  });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,
     value: {
