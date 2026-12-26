@@ -47,6 +47,7 @@
     const [, , , status, statusText, headers, body, url] = row;
     const r = new Response(body, { status, statusText, headers: headersOf(headers) });
     r.url = url;
+    r.type = url ? 'basic' : 'default';
     return r;
   }
   const quota = (f) => {

@@ -30,8 +30,8 @@ fn file(content_type: &str, body: &str) -> String {
     )
 }
 
-const INDEX: &str = r#"<!doctype html><title>Farm book</title><h1>Farm book</h1>
-<p id=sw>starting</p><p id=app></p><p id=api></p><script src="/app.js"></script>"#;
+const INDEX: &str = r#"<!doctype html><title>Farm book</title><link rel=stylesheet href="/app.css"><h1>Farm book</h1>
+<p class=unused>a menu that is closed</p><p id=sw>starting</p><p id=app></p><p id=api></p><script src="/app.js"></script>"#;
 
 const APP_JS: &str = r#"
 const say = (id, text) => { document.querySelector(id).textContent = text; };
@@ -45,7 +45,7 @@ sw.register('/sw.js').catch((e) => say('#sw', 'refused: ' + e.message));
 
 /// The shell from the cache first; the figures from the network, or the last copy of them.
 const SW_JS: &str = r#"
-const SHELL = ['/', '/app.js'];
+const SHELL = ['/', '/app.js', '/app.css'];
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open('shell-v1').then((c) => c.addAll(SHELL)));
 });
@@ -71,6 +71,7 @@ self.addEventListener('fetch', (e) => {
 fn farm(r: &Req) -> String {
     match r.path.as_str() {
         "/app.js" => file("text/javascript", APP_JS),
+        "/app.css" => file("text/css", ".unused { display: none }"),
         "/sw.js" => file("text/javascript", SW_JS),
         "/api/milk" => file("text/plain", "42 litres"),
         _ => page(INDEX),
@@ -99,6 +100,11 @@ fn an_app_with_a_service_worker_opens_again_with_no_connection() {
     assert_eq!(outcome.status, Some(200));
     let text = look(&mut s);
     assert!(text.contains("app running at /herd"), "{text}");
+    #[cfg(feature = "screenshot")]
+    assert!(
+        text.contains("styled") && !text.contains("could not be had"),
+        "{text}"
+    );
     assert!(text.contains("milk 42 litres"), "{text}");
     assert!(text.contains("controlled"), "{text}");
     assert_eq!(paths(&log).len(), asked, "nothing left the run");

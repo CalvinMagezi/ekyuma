@@ -567,6 +567,53 @@ impl<R: Resolve> Session<R> {
         }
     }
 
+    /// A stylesheet or other file of the page's from its worker, if it takes the request. Only text
+    /// comes through a worker whole, so anything else is left to the network.
+    #[cfg(feature = "screenshot")]
+    pub(super) fn worker_resource(&mut self, url: &str) -> Option<Option<Vec<u8>>> {
+        let url = Url::parse(url).ok()?;
+        if !self.scripts_enabled || !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let answer = {
+            let mut net = self.net();
+            let client = net.page_url.to_string();
+            net.ask(
+                &WorkerRequest {
+                    url: without_fragment(&url),
+                    method: "GET".to_owned(),
+                    headers: vec![("Accept".to_owned(), "text/css,*/*;q=0.1".to_owned())],
+                    body: None,
+                    mode: "no-cors",
+                    destination: "style",
+                },
+                Some(&client),
+            )
+        };
+        self.log_workers();
+        match answer? {
+            Answer::Network => None,
+            Answer::Failed(_) => Some(None),
+            Answer::Response {
+                status,
+                headers,
+                body,
+                ..
+            } => {
+                let text = headers.iter().any(|(k, v)| {
+                    let v = v.to_ascii_lowercase();
+                    k.eq_ignore_ascii_case("content-type")
+                        && (v.starts_with("text/") || v.contains("svg"))
+                });
+                if !(200..300).contains(&status) {
+                    Some(None)
+                } else {
+                    text.then(|| Some(body.into_bytes()))
+                }
+            }
+        }
+    }
+
     pub(super) fn log_workers(&mut self) {
         for (level, text) in self.workers.take_console() {
             self.console(&level, &text);

@@ -1127,7 +1127,7 @@ class EventTarget {
       this.headers = new Headers(init.headers);
       this.url = init.url || '';
       this.redirected = false;
-      this.type = 'basic';
+      this.type = 'default';
       this.bodyUsed = false;
     }
     // Enough of a stream for code that reads one: the whole body in one piece.
@@ -1255,6 +1255,7 @@ class EventTarget {
       sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs) => {
         if (!ok) { reject(new TypeError(text || 'network error')); return; }
         const r = new Response(text, { status, headers: hs, url: finalUrl });
+        r.type = 'basic';
         resolve(r);
       });
     } catch (e) { reject(e); }
@@ -1584,6 +1585,7 @@ class EventTarget {
     api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
   }
   Object.defineProperty(g, '__ek', { value: api });
+  g.isSecureContext = ek('secure');
   // What the files run straight after this one need from the host. Each takes what it needs, and
   // the last removes these before any page script runs.
   Object.defineProperty(g, '__hostBridge', {

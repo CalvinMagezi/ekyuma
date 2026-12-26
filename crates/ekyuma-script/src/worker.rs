@@ -14,6 +14,8 @@ use crate::{Config, Net, Report, STATE, ScriptError, ScriptRuntime, State};
 
 /// The most virtual time a worker is given to answer one event.
 const MAX_WAIT_MS: u32 = 30_000;
+/// The most times its timers are waited for in one event.
+const MAX_WAIT_ROUNDS: u32 = 500;
 /// The largest reply a worker may read, so that it can cache an app's files.
 pub(crate) const MAX_WORKER_BODY: usize = 8 * 1024 * 1024;
 /// The most messages one event may post.
@@ -302,6 +304,7 @@ impl Worker {
                 })
             };
             let mut spent = 0;
+            let mut rounds = 0;
             let done = loop {
                 rt.pump(net);
                 if let Some(done) = taken() {
@@ -310,7 +313,9 @@ impl Worker {
                 let Some(due) = rt.next_due() else {
                     break None;
                 };
-                if spent >= MAX_WAIT_MS {
+                // A worker whose timer is always due would otherwise take thousands of turns.
+                rounds += 1;
+                if spent >= MAX_WAIT_MS || rounds > MAX_WAIT_ROUNDS {
                     break None;
                 }
                 let step = due.clamp(1, MAX_WAIT_MS - spent);
