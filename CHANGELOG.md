@@ -4,6 +4,12 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## Unreleased
+
+- Pages built with Alpine, htmx and Stimulus work. `MutationObserver` reports changes to the page. Before, it accepted a watcher and never told it anything.
+- `<template>` has `content`, and copies keep what is inside it. `createDocumentFragment` gives a real fragment. Before, Alpine's lists and conditions stayed empty.
+- One request object no longer hears another's events, `[name=value i]` selectors work, and htmx's attribute lookup is answered.
+
 ## 0.1.9
 
 Single-page apps, and less data.
@@ -12,9 +18,6 @@ Single-page apps, and less data.
 - Single-page apps can move between their screens. `history.pushState`, `replaceState`, `back`, `forward` and `go` work, as do hash links and `location.hash`, with `popstate` and `hashchange`. Before, the calls did nothing and a hash link was ignored.
 - `back` moves within a loaded page without loading it again, so it works offline. It now returns to the form after one was sent, and a jump to a `#section` is a step of its own, as in any browser.
 - `<base href>` is honoured: links, forms, scripts and requests resolve from it, as in any browser. Apps built with Angular name one.
-- Pages built with Alpine, htmx and Stimulus work. `MutationObserver` reports changes to the page. Before, it accepted a watcher and never told it anything.
-- `<template>` has `content`, and copies keep what is inside it. `createDocumentFragment` gives a real fragment. Before, Alpine's lists and conditions stayed empty.
-- One request object no longer hears another's events, `[name=value i]` selectors work, and htmx's attribute lookup is answered.
 
 ## 0.1.8
 
