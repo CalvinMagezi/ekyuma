@@ -9,6 +9,7 @@ pub struct Budget {
     deadline_ms: u64,
     requests: u32,
     bytes: u64,
+    unpacked: u64,
 }
 
 impl Budget {
@@ -19,6 +20,7 @@ impl Budget {
             deadline_ms: now_ms.saturating_add(max_millis),
             requests: 0,
             bytes: 0,
+            unpacked: 0,
         }
     }
 
@@ -41,6 +43,21 @@ impl Budget {
         }
         self.bytes = self.bytes.saturating_add(n);
         if self.bytes > self.max_bytes {
+            return Err(Refusal::ByteBudget);
+        }
+        Ok(())
+    }
+
+    /// How much more compressed bodies may unpack to. A run takes in no more page data than its
+    /// byte budget, however it was sent, so a small reply cannot fill the machine.
+    pub fn unpacked_room(&self) -> u64 {
+        self.max_bytes.saturating_sub(self.unpacked)
+    }
+
+    /// Count what compressed bodies unpacked to.
+    pub fn add_unpacked(&mut self, n: u64) -> Result<(), Refusal> {
+        self.unpacked = self.unpacked.saturating_add(n);
+        if self.unpacked > self.max_bytes {
             return Err(Refusal::ByteBudget);
         }
         Ok(())

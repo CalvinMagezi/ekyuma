@@ -840,6 +840,7 @@ name = "ekyuma-connect"
 version = "0.1.8"
 dependencies = [
  "ekyuma-net",
+ "flate2",
  "httparse",
  "rcgen",
  "rustls",

@@ -115,6 +115,11 @@ impl<R: Resolve> Door<R> {
         self.budget.add_bytes(n, now_ms)
     }
 
+    /// Count what a compressed body unpacked to. It costs the connection nothing.
+    pub fn add_unpacked(&mut self, n: u64) -> Result<(), Refusal> {
+        self.budget.add_unpacked(n)
+    }
+
     fn approve(&mut self, raw: &str, now_ms: u64) -> Result<Pinned, Refusal> {
         let target = self.policy.check_url(raw)?;
         let pinned = self.pin(target)?;
