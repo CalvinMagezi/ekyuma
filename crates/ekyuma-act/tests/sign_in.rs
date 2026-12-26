@@ -414,3 +414,106 @@ document.querySelector('#f').addEventListener('submit', e => { e.preventDefault(
     assert_eq!(theirs.len(), 1);
     assert!(!theirs[0].headers.contains_key("x-login"));
 }
+
+#[test]
+fn the_login_is_judged_by_its_own_answer_not_a_trackers() {
+    let page_with = r#"<div id=r><form><input name=email type=email><input id=p type=password><button>Sign in</button></form></div><script>
+document.querySelector('form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  await fetch('/track', { method: 'POST', body: 'clicked' });
+  const reply = await fetch('/session', { method: 'POST', body: document.querySelector('#p').value });
+  document.querySelector('#r').innerHTML = reply.ok ? '<h1>Dashboard</h1>' : '<p>Wrong password.</p>';
+});
+</script>"#;
+    for (track, login, want) in [
+        ("404 Not Found", "200 OK", SignInOutcome::SignedIn),
+        ("200 OK", "401 Unauthorized", SignInOutcome::Refused),
+    ] {
+        let (port, _) = app(move |r: &Req| match r.path.as_str() {
+            "/track" => status(track, ""),
+            "/session" => status(login, ""),
+            _ => page(page_with),
+        });
+        let mut s = with_login(port, true);
+        assert_eq!(
+            s.sign_in(None, None).unwrap().outcome,
+            want,
+            "{track} {login}"
+        );
+    }
+}
+
+#[test]
+fn a_form_that_clicks_again_a_moment_later_is_sent() {
+    let (port, log) = app(|r: &Req| match r.method.as_str() {
+        "POST" => page("<h1>Welcome</h1>"),
+        _ => page(
+            r#"<form action=/s method=post><input name=email type=email><input type=password name=p><button id=b>Sign in</button></form><script>
+let ok = false;
+document.querySelector('form').addEventListener('submit', (e) => {
+  if (ok) return;
+  e.preventDefault();
+  setTimeout(() => { ok = true; document.querySelector('#b').click(); }, 50);
+});
+</script>"#,
+        ),
+    });
+    let mut s = with_login(port, true);
+    assert_eq!(
+        s.sign_in(None, None).unwrap().outcome,
+        SignInOutcome::SignedIn
+    );
+    assert_eq!(posts(&log), 1);
+}
+
+#[test]
+fn a_page_that_sends_as_you_type_cannot_get_past_the_limit() {
+    let (port, log) = app(|r: &Req| match r.method.as_str() {
+        "POST" => page("<input type=password>"),
+        _ => page(
+            r#"<form action=/s method=post><input name=email type=email><input type=password name=p></form><script>
+document.querySelector('[type=password]').addEventListener('input', () => document.querySelector('form').submit());
+</script>"#,
+        ),
+    });
+    let mut s = with_login(port, true);
+    let url = format!("http://127.0.0.1:{port}/");
+    for _ in 0..3 {
+        assert!(s.sign_in(None, Some(&url)).is_err());
+    }
+    assert!(matches!(
+        s.sign_in(None, Some(&url)),
+        Err(ActError::TooManyTries)
+    ));
+    assert_eq!(posts(&log), 3);
+}
+
+#[test]
+fn a_tab_that_says_log_in_is_not_the_button() {
+    let (port, _) = app(|r: &Req| match r.method.as_str() {
+        "POST" => page("<h1>Welcome</h1>"),
+        _ => page(
+            r#"<form action=/s method=post><button type=button>Log in</button><input name=email><input type=password name=p><input type=submit value="Let me in"></form>"#,
+        ),
+    });
+    let mut s = with_login(port, false);
+    assert_eq!(
+        s.sign_in(None, None).unwrap().outcome,
+        SignInOutcome::SignedIn
+    );
+}
+
+#[test]
+fn forms_that_click_each_other_are_cut_off() {
+    let forms: String = (0..10)
+        .map(|i| format!("<form id=f{i}><input name=email type=email><input type=password><button id=b{i}>Sign in</button></form>"))
+        .collect();
+    let body = format!(
+        "{forms}<script>document.querySelectorAll('form').forEach((f) => f.addEventListener('submit', (e) => {{ e.preventDefault(); console.log('submitted'); for (let i = 0; i < 10; i++) if (f.id !== 'f' + i) document.querySelector('#b' + i).click(); }}));</script>"
+    );
+    let (port, _) = app(move |_: &Req| page(&body));
+    let mut s = with_login(port, true);
+    assert!(s.sign_in(None, None).is_err());
+    let heard = format!("{:?}", s.events()).matches("submitted").count();
+    assert!(heard <= 40, "{heard}");
+}

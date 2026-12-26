@@ -308,7 +308,7 @@ class EventTarget {
     set innerText(v) { this.textContent = v; }
     matches(s) { return N('matches', this.__id, String(s)); }
     closest(s) { return wrap(N('closest', this.__id, String(s))); }
-    click() { if (this.disabled) return; if (!api.click(this.__id)) N('defaultclick', this.__id); }
+    click() { if (this.disabled) return; if (!api.click(this.__id) && !resends(this)) N('defaultclick', this.__id); }
     focus() {}
     blur() {}
     scrollIntoView() {}
@@ -588,7 +588,7 @@ class EventTarget {
       def(form, 'encType', { get() { return this.getAttribute('enctype') || 'application/x-www-form-urlencoded'; } });
       def(form, 'checkValidity', { value() { return true; } });
       def(form, 'reportValidity', { value() { return true; } });
-      def(form, 'requestSubmit', { value(submitter) { const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (this.dispatchEvent(ev) !== false && !ev.defaultPrevented) this.submit(); } });
+      def(form, 'requestSubmit', { value(submitter) { if (firing.has(this.__id)) return; const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (!tell(this, ev)) this.submit(); } });
       def(form, 'reset', { value() { for (const f of this.elements) { if (f.localName === 'input' && (f.type === 'checkbox' || f.type === 'radio')) f.checked = f.hasAttribute('checked'); else if (f.localName === 'input' || f.localName === 'textarea') f.value = f.defaultValue; } } });
     }
 
@@ -996,6 +996,24 @@ class EventTarget {
   // Deterministic Math.random: the seed is a run input.
   Math.random = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
 
+  // Forms whose `submit` listeners are running. As in a browser, such a form is not sent again from
+  // inside one; a timer or a promise that runs later is free to.
+  const firing = new Set();
+  function tell(form, ev) {
+    firing.add(form.__id);
+    try { form.dispatchEvent(ev); } finally { firing.delete(form.__id); }
+    return ev.defaultPrevented;
+  }
+  function resends(el) {
+    const type = (el.getAttribute('type') || '').toLowerCase();
+    const sends = el.localName === 'button' ? type !== 'button' && type !== 'reset'
+      : el.localName === 'input' && (type === 'submit' || type === 'image');
+    if (!sends) return false;
+    const own = el.getAttribute('form');
+    const form = own ? document.getElementById(own) : el.closest('form');
+    return !!form && firing.has(form.__id);
+  }
+
   const api = {
       deliver(id, ok, status, text, finalUrl, flat) {
         const done = inflight.get(id);
@@ -1050,8 +1068,7 @@ class EventTarget {
         const ev = new Event('submit', { bubbles: true, cancelable: true });
         ev.isTrusted = true;
         if (submitter >= 0) ev.submitter = wrap(submitter);
-        el.dispatchEvent(ev);
-        return ev.defaultPrevented;
+        return tell(el, ev);
       },
       fireInput(id) {
         const el = wrap(id);

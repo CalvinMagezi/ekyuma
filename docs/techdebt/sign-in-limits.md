@@ -11,3 +11,6 @@
 - Without scripts, a form drawn by the page is not there, and the answer is `no_form`.
 - It reads English button words ("Sign in", "Log in").
 - It does not press "Continue with Google" and the like, type one-time codes or pass robot checks.
+- One action follows at most 16 clicks a page's script asks for. A page that needs more stops short.
+- A page that sends the password while it is being typed counts as a try and answers `page_moved` if
+  that leaves the page, even when the site let it in.

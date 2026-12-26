@@ -168,9 +168,10 @@ pub struct Session<R: Resolve> {
     chain: u8,
     /// How often each profile's password was sent without getting in.
     tried: HashMap<String, u8>,
-    /// Forms whose `submit` listeners are running, by document, so they cannot send themselves
-    /// again from inside one.
-    submitting: Vec<(u32, NodeId)>,
+    /// The status each request that carried a password was answered with, if it was answered.
+    passwords_sent: Vec<Option<u16>>,
+    /// Clicks page scripts may still have followed for the current action.
+    clicks_left: u8,
 }
 
 impl<R: Resolve> Session<R> {
@@ -193,7 +194,8 @@ impl<R: Resolve> Session<R> {
             sockets: HashMap::new(),
             chain: 0,
             tried: HashMap::new(),
-            submitting: Vec::new(),
+            passwords_sent: Vec::new(),
+            clicks_left: 0,
         }
     }
 
@@ -648,7 +650,7 @@ impl<R: Resolve> Session<R> {
         // The only place a secret's value is read: after both the page and the destination are
         // checked against the profile's origins, straight into the encoder.
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
-        let mut only_to: Option<Vec<Origin>> = None;
+        let mut carried = Carried::default();
         for f in &fields {
             match &f.value {
                 FieldValue::Text(t) => {
@@ -659,7 +661,7 @@ impl<R: Resolve> Session<R> {
                     if !p.allows(&page_origin) || !p.allows(&target_origin) {
                         return Err(ActError::SecretOrigin);
                     }
-                    narrow(&mut only_to, p);
+                    carried.add(p, label);
                     let s = p.secret(label).ok_or(ActError::UnknownSecret)?;
                     ser.append_pair(&f.name, s.expose());
                 }
@@ -676,7 +678,7 @@ impl<R: Resolve> Session<R> {
                     "application/x-www-form-urlencoded".into(),
                 )],
                 body: encoded.into_bytes(),
-                only_to: only_to.unwrap_or_default(),
+                only_to: carried.only_to.unwrap_or_default(),
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));
@@ -688,15 +690,30 @@ impl<R: Resolve> Session<R> {
             req.headers.push(("Referer".into(), r));
         }
         let url = target.to_string();
-        self.navigate(&url, req, !post)
+        let answer = self.navigate(&url, req, !post);
+        if carried.password {
+            let status = answer.as_ref().ok().and_then(|o| o.status);
+            self.passwords_sent.push(status);
+        }
+        answer
     }
 }
 
-/// Keep in `only_to` what every profile whose secret is being sent allows.
-fn narrow(only_to: &mut Option<Vec<Origin>>, p: &Profile) {
-    match only_to {
-        Some(list) => list.retain(|o| p.allows(o)),
-        None => *only_to = Some(p.origins().to_vec()),
+/// What one request carries of a login.
+#[derive(Default)]
+struct Carried {
+    /// The origins every profile whose secret is in the request allows.
+    only_to: Option<Vec<Origin>>,
+    password: bool,
+}
+
+impl Carried {
+    fn add(&mut self, p: &Profile, label: &str) {
+        match &mut self.only_to {
+            Some(list) => list.retain(|o| p.allows(o)),
+            None => self.only_to = Some(p.origins().to_vec()),
+        }
+        self.password |= label == "pass";
     }
 }
 

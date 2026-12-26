@@ -4,7 +4,6 @@
 //!
 //! Visibility is what a snapshot uses, from attributes alone: a form a stylesheet hides still counts.
 
-use ekyuma_core::Event;
 use ekyuma_dom::{Document, NodeId};
 use ekyuma_net::{Origin, display_url};
 use ekyuma_snapshot::{is_placed, is_shown};
@@ -369,17 +368,16 @@ impl<R: Resolve> Session<R> {
                     .filter(pressable)
                     .collect();
                 let find = |want: &dyn Fn(NodeId) -> bool| {
-                    buttons
-                        .iter()
-                        .copied()
-                        .filter(|b| usable(b))
-                        .find(|b| want(*b))
+                    let mut usable = buttons.iter().copied().filter(|b| usable(b));
+                    usable.find(|b| want(*b))
                 };
-                let button = find(&|b| says_sign_in(&words(doc, b)))
-                    .or_else(|| find(&|b| goes_on(&words(doc, b))))
-                    .or_else(|| {
-                        find(&|b| form::is_submit_control(doc, b) && !toggle(&words(doc, b)))
-                    });
+                let submits = |b: NodeId| form::is_submit_control(doc, b);
+                // A button that submits comes first: a plain one saying "Log in" is often a tab.
+                let button = find(&|b| submits(b) && says_sign_in(&words(doc, b)))
+                    .or_else(|| find(&|b| submits(b) && goes_on(&words(doc, b))))
+                    .or_else(|| find(&|b| submits(b) && !toggle(&words(doc, b))))
+                    .or_else(|| find(&|b| says_sign_in(&words(doc, b))))
+                    .or_else(|| find(&|b| goes_on(&words(doc, b))));
                 // Enter sends a form with no button of its own. One whose buttons we cannot tell
                 // apart is the page's to send, so it is not posted behind its back.
                 let blocked = buttons.iter().any(|b| {
@@ -445,41 +443,41 @@ impl<R: Resolve> Session<R> {
         }
         self.allowed_here(name)?;
         let password = self.password_box()?.ok_or(ActError::NoPasswordBox)?;
+        // Counted before it is typed, as typing alone can make a page send it. Only an attempt on
+        // which no request carried the password is given back.
+        let before = self.tried.get(name).copied().unwrap_or(0);
+        self.tried.insert(name.to_owned(), before + 1);
+        let mark = self.passwords_sent.len();
+        let outcome = self.type_and_send(name, password, mark);
+        if self.passwords_sent.len() == mark {
+            self.tried.insert(name.to_owned(), before);
+            // A code or a robot check can be asked for before anything is sent.
+            if matches!(
+                outcome,
+                Ok(SignInOutcome::SignedIn | SignInOutcome::Refused)
+            ) {
+                return Err(ActError::NotSent);
+            }
+        }
+        outcome
+    }
+
+    fn type_and_send(
+        &mut self,
+        name: &str,
+        password: NodeId,
+        mark: usize,
+    ) -> Result<SignInOutcome, ActError> {
         self.enter(password, name, "pass")?;
         // Typing can redraw the box.
         let password = self.password_box()?.unwrap_or(password);
-        // Counted before it is sent, so no answer and no failure gets a try for free.
-        let before = self.tried.get(name).copied().unwrap_or(0);
-        self.tried.insert(name.to_owned(), before + 1);
-        let mark = self.log.events().len();
         let epoch = self.epoch;
         self.send(password)?;
-        let outcome = self.answer(password, epoch, mark)?;
-        let asked = self.log.events()[mark..]
-            .iter()
-            .any(|e| matches!(e, Event::Request { .. }));
-        if !asked && self.sockets.is_empty() {
-            self.tried.insert(name.to_owned(), before);
-            return Err(ActError::NotSent);
-        }
-        Ok(outcome)
+        self.answer(password, epoch, mark)
     }
 
-    /// The status the login itself was answered with: the first request that was not a `GET`.
-    fn posted_status(&self, mark: usize) -> Option<u16> {
-        let mut events = self.log.events()[mark..].iter();
-        let url = events.find_map(|e| match e {
-            Event::Request { method, url } if method != "GET" => Some(url),
-            _ => None,
-        })?;
-        events.find_map(|e| match e {
-            Event::Response { url: u, status } if u == url => Some(*status),
-            _ => None,
-        })
-    }
-
-    /// `password` is the box that was filled, on the document numbered `epoch`. `mark` is where
-    /// the event log stood before the form was sent.
+    /// `password` is the box that was filled, on the document numbered `epoch`. `mark` is how many
+    /// requests had carried a password before this attempt.
     fn answer(
         &mut self,
         password: NodeId,
@@ -504,7 +502,10 @@ impl<R: Resolve> Session<R> {
                 Some(p) if self.epoch != epoch => p.status,
                 _ => 0,
             };
-            let failed = page_status >= 400 || self.posted_status(mark).is_some_and(|s| s >= 400);
+            let failed = page_status >= 400
+                || self.passwords_sent[mark..]
+                    .iter()
+                    .any(|s| s.is_some_and(|s| s >= 400));
             if !asks && failed {
                 return Ok(SignInOutcome::Refused);
             }
