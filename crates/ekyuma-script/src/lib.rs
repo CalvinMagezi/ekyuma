@@ -28,6 +28,7 @@ use ekyuma_dom::{Document, ElementBox, NodeId};
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
+const IDB: &str = include_str!("idb.js");
 
 /// Limits on what one run may record, so a page cannot grow the log without bound.
 const MAX_CONSOLE: usize = 200;
@@ -84,6 +85,18 @@ impl std::fmt::Debug for Layout {
 /// little for each pair. The page's own quota is 5 million characters, about 10 million bytes.
 const MAX_STORE: usize = 16 * 1024 * 1024;
 
+/// The most an origin's IndexedDB is carried as. The page is held to less (8M characters), so what
+/// it stored is never dropped here unless it got round that.
+const MAX_IDB: usize = 24 * 1024 * 1024;
+
+/// The most pairs held while they are handed over, whichever store they are for.
+pub(crate) const MAX_KEPT: usize = MAX_IDB;
+
+/// Database tasks run after one call into the page, and in one page's whole life. A page that asks
+/// for more from each answer is stopped, not waited for.
+const MAX_TASKS_PER_CALL: usize = 20_000;
+const MAX_TASKS: usize = if cfg!(test) { 3_000 } else { 100_000 };
+
 /// What one pair counts for against [`MAX_STORE`].
 fn pair_size(k: &[u16], v: &[u16]) -> usize {
     (k.len() + v.len()) * 2 + 64
@@ -109,6 +122,8 @@ pub type Units = Vec<u16>;
 pub struct Storage {
     pub local: Vec<(Units, Units)>,
     pub session: Vec<(Units, Units)>,
+    /// IndexedDB, in the form `idb.js` writes and reads.
+    pub idb: Vec<(Units, Units)>,
 }
 
 impl Storage {
@@ -117,6 +132,7 @@ impl Storage {
         self.local
             .iter()
             .chain(&self.session)
+            .chain(&self.idb)
             .map(|(k, v)| pair_size(k, v))
             .sum()
     }
@@ -126,9 +142,10 @@ impl fmt::Debug for Storage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "Storage {{ local: {}, session: {} }}",
+            "Storage {{ local: {}, session: {}, idb: {} }}",
             self.local.len(),
-            self.session.len()
+            self.session.len(),
+            self.idb.len()
         )
     }
 }
@@ -282,6 +299,8 @@ pub(crate) struct State {
     /// Storage pairs the shim is handing over, and their size, counted past the cap.
     pub kept: Vec<(Units, Units)>,
     pub kept_bytes: usize,
+    /// The page's database has a task waiting.
+    pub tasks_due: bool,
     /// Goes up when a box is ticked or a field written, which layout can see.
     pub fields: u64,
     /// The last layout, and what it was of: the tree, the fields and the sheets.
@@ -394,6 +413,8 @@ pub struct ScriptRuntime {
     executed: HashSet<u32>,
     modules: std::rc::Rc<modules::PageModules>,
     hooks: std::rc::Rc<hooks::RejectionTracker>,
+    /// Database tasks run so far, against [`MAX_TASKS`].
+    tasks_run: usize,
 }
 
 fn clip(s: &str) -> String {
@@ -431,6 +452,7 @@ impl ScriptRuntime {
                 now_ms: 0,
                 kept: Vec::new(),
                 kept_bytes: 0,
+                tasks_due: false,
                 fields: 0,
                 boxes: HashMap::new(),
                 boxes_of: None,
@@ -461,6 +483,7 @@ impl ScriptRuntime {
             executed: HashSet::new(),
             modules,
             hooks,
+            tasks_run: 0,
         };
         let setup = rt
             .ctx
@@ -473,6 +496,7 @@ impl ScriptRuntime {
             .and_then(|()| {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(IDB)))
                     .map(|_| ())
                     .map_err(|e| e.to_string())
             });
@@ -562,28 +586,46 @@ impl ScriptRuntime {
         let out = match self.ctx.eval(Source::from_bytes(code)) {
             Ok(v) => Some(v),
             Err(e) => {
-                let m = clip_error(&e.to_string());
-                STATE.with(|s| {
-                    let mut b = s.borrow_mut();
-                    let r = &mut b.as_mut().expect("state").report;
-                    if r.errors.len() < MAX_ERRORS {
-                        r.errors.push(m);
-                    }
-                });
+                self.note_error(&clip_error(&e.to_string()));
                 None
             }
         };
-        if let Err(e) = self.ctx.run_jobs() {
-            let m = clip_error(&e.to_string());
-            STATE.with(|s| {
-                let mut b = s.borrow_mut();
-                let r = &mut b.as_mut().expect("state").report;
-                if r.errors.len() < MAX_ERRORS {
-                    r.errors.push(m);
-                }
-            });
-        }
+        self.run_jobs();
+        self.run_tasks();
         out
+    }
+
+    fn run_jobs(&mut self) {
+        if let Err(e) = self.ctx.run_jobs() {
+            self.note_error(&clip_error(&e.to_string()));
+        }
+    }
+
+    /// The database's tasks, one at a time with the promise jobs drained after each, as a browser
+    /// does, so a transaction is still usable after an `await` on one of its requests.
+    fn run_tasks(&mut self) {
+        for _ in 0..MAX_TASKS_PER_CALL {
+            let due = STATE.with(|s| {
+                s.borrow_mut()
+                    .as_mut()
+                    .is_some_and(|b| std::mem::take(&mut b.tasks_due))
+            });
+            if !due {
+                return;
+            }
+            if self.tasks_run >= MAX_TASKS {
+                if self.tasks_run == MAX_TASKS {
+                    self.tasks_run += 1;
+                    self.note_error("IndexedDB: the page asked for more work than a page may");
+                }
+                return;
+            }
+            self.tasks_run += 1;
+            if let Err(e) = self.ctx.eval(Source::from_bytes("__ek.task()")) {
+                self.note_error(&clip_error(&e.to_string()));
+            }
+            self.run_jobs();
+        }
     }
 
     fn next_script(&self) -> Option<NodeId> {
@@ -887,15 +929,16 @@ impl ScriptRuntime {
     /// What the page leaves stored, for the next page of its origin. A store past the cap comes
     /// out empty: old values would be worse than none, as a token the page removed would be back.
     pub fn storage(&mut self) -> Storage {
-        let mut read = |kind: &str| {
+        let mut read = |kind: &str, cap: usize| {
             take_kept();
             self.eval(&format!("__ek.dumpStorage('{kind}')"));
             let (kept, size) = take_kept();
-            if size <= MAX_STORE { kept } else { Vec::new() }
+            if size <= cap { kept } else { Vec::new() }
         };
         Storage {
-            local: read("local"),
-            session: read("session"),
+            local: read("local", MAX_STORE),
+            session: read("session", MAX_STORE),
+            idb: read("idb", MAX_IDB),
         }
     }
 
@@ -914,9 +957,14 @@ impl ScriptRuntime {
 
     /// Whether timers are waiting.
     pub fn timers_pending(&mut self) -> bool {
-        self.eval("__ek.pending()")
+        let timers = self
+            .eval("__ek.pending()")
             .and_then(|v| v.as_number())
-            .is_some_and(|n| n > 0.0)
+            .is_some_and(|n| n > 0.0);
+        // Database work left over from a long run is waiting too.
+        timers
+            || (self.tasks_run < MAX_TASKS
+                && STATE.with(|s| s.borrow().as_ref().is_some_and(|b| b.tasks_due)))
     }
 
     /// Run timers until none are due within `budget_ms` of virtual time, in steps, so a page that

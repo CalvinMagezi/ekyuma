@@ -1224,3 +1224,5 @@ fn a_page_that_measures_for_ever_stops_being_laid_out() {
     assert_eq!(text_of(&rt, "o"), "500,0");
     assert!(report.unsupported.iter().any(|w| w.contains("layout")));
 }
+
+mod idb;
