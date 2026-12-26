@@ -1226,3 +1226,31 @@ fn a_page_that_measures_for_ever_stops_being_laid_out() {
 }
 
 mod idb;
+
+#[test]
+fn an_arrow_in_an_arrow_keeps_the_methods_this() {
+    let (rt, report) = run("<p id=a></p><script>
+      const out = [];
+      class Base { kind() { return 'base'; } }
+      class Table extends Base {
+        constructor() { super(); this.mark = '*'; }
+        kind() { return 'table'; }
+        nested() { return [[1, 2]].map((row) => row.map((c) => this.mark + c)).join(); }
+        deeper() { return [1].map((a) => [a].map((b) => [b].map(() => this.mark))).join(); }
+        through() { const run = (pick) => () => pick([1]); return run((r) => r.map(() => this.mark))().join(); }
+        above() { return [1].map(() => [1].map(() => super.kind())).join(); }
+        later() { return (async () => [1].map(async () => (await null, this.mark))[0])(); }
+      }
+      const t = new Table();
+      out.push(t.nested(), t.deeper(), t.through(), t.above());
+      function Old() { this.v = 2; this.got = (() => [1].map(() => this.v))(); }
+      out.push(new Old().got.join());
+      const plain = { v: 3, m() { return (() => function () { return (() => (() => this)())(); })().call({ v: 4 }).v; } };
+      out.push(plain.m());
+      function computed() { const n = 'made'; class K { [n]() {} static [(() => n + 'Too')()]() {} } return Object.getOwnPropertyNames(K.prototype)[1] + ' ' + ('madeToo' in K); }
+      out.push(computed());
+      t.later().then((v) => { out.push(v); document.getElementById('a').textContent = out.join(' '); });
+    </script>");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
+}

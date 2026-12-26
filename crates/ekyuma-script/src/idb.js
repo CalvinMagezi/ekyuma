@@ -925,12 +925,7 @@
     __value(e) { return fromText(find(this.objectStore.__store, e.p).s); }
     get(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? this.__value(r[0]) : undefined), 1); }
     getKey(query) { this.__check(); return this.__read(toRange(query), (r) => (r.length ? outKey(r[0].p) : undefined), 1); }
-    // Not `this` inside an arrow inside an arrow: the engine loses it there.
-    getAll(query, count) {
-      this.__check();
-      const value = (e) => this.__value(e);
-      return this.__read(toRange(query, true), (r) => r.map(value), count);
-    }
+    getAll(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.map((e) => this.__value(e)), count); }
     getAllKeys(query, count) { this.__check(); return this.__read(toRange(query, true), (r) => r.map((e) => outKey(e.p)), count); }
     count(query) { this.__check(); return this.__read(toRange(query, true), (r) => r.length); }
     openCursor(query, direction) { return openCursor(this, this.objectStore, this.__idx, query, direction, true); }
