@@ -206,7 +206,11 @@ fn load(
             };
             // A linked sheet is said the way the engine reads it, as the page's own are.
             let bytes = bytes.map(|b| match std::str::from_utf8(&b) {
-                Ok(css) if css.contains("@container") || css.contains(":defined") => {
+                // A picture in SVG comes this way too, and its words are not a stylesheet.
+                Ok(css)
+                    if !css.trim_start().starts_with('<')
+                        && (css.contains("@container") || css.contains(":defined")) =>
+                {
                     prepare::readable(css).into_bytes()
                 }
                 _ => b,

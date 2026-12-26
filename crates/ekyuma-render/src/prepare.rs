@@ -35,11 +35,29 @@ fn as_media(rest: &str) -> Option<String> {
         return None;
     }
     let mut query = prelude.trim();
-    if !query.starts_with('(') && !query.starts_with("not ") {
-        let name = query.find(|c: char| c.is_whitespace() || c == '(')?;
-        query = query[name..].trim_start();
+    if !starts_query(query) {
+        let end = query.find(|c: char| c.is_whitespace() || c == '(')?;
+        let (name, after) = query.split_at(end);
+        // Anything else is not a name, and this was not a rule.
+        if !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+        {
+            return None;
+        }
+        query = after.trim_start();
     }
-    (query.starts_with('(') || query.starts_with("not ")).then(|| format!("@media {query}{{{body}"))
+    // The window's inline direction is across.
+    let query = query.replace("inline-size", "width");
+    starts_query(&query).then(|| format!("@media {query}{{{body}"))
+}
+
+fn starts_query(query: &str) -> bool {
+    let negated = query
+        .get(..3)
+        .is_some_and(|word| word.eq_ignore_ascii_case("not"))
+        && query[3..].starts_with(|c: char| c.is_whitespace() || c == '(');
+    query.starts_with('(') || negated
 }
 
 pub(crate) fn html(document: &Document) -> String {
@@ -150,6 +168,23 @@ mod tests {
                 "@media not (min-width: 1px){a{}}",
             ),
             ("p:defined{}", "p:not(ek-undefined){}"),
+            (
+                "@container not\n(min-width: 1px){a{}}",
+                "@media not\n(min-width: 1px){a{}}",
+            ),
+            (
+                "@container (min-inline-size: 2px){a{}}",
+                "@media (min-width: 2px){a{}}",
+            ),
+            // Not a rule at all.
+            (
+                "/*! @container */.x:not(.y){}",
+                "/*! @container */.x:not(.y){}",
+            ),
+            (
+                ".\\@container .menu:not(.open){}",
+                ".\\@container .menu:not(.open){}",
+            ),
             // Nothing to ask the window: left as written.
             ("@container card{a{}}", "@container card{a{}}"),
             ("@containerish (x){}", "@containerish (x){}"),
