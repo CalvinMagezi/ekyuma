@@ -4,7 +4,9 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
-## Unreleased
+## 0.1.10
+
+Pages that build and lay themselves out as apps do.
 
 - Pages laid out by container queries are read and drawn with their wide layout: a sidebar is no longer missing from a picture or marked `hidden`. The window stands in for the container.
 - A snapshot marks `hidden` what the page's stylesheets hide: closed menus and pop-ups, the other screen size's navigation. Before, only the `hidden` attribute and inline styles counted, so a Tailwind or Bootstrap app looked as if everything were on screen at once. The stylesheets are now fetched for a snapshot, and count toward the run's data.
