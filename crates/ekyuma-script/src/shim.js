@@ -4,8 +4,14 @@
 (function (g) {
   'use strict';
   const ek = g.__ek;
+  const applyOf = Reflect.apply;
   delete g.__ek;
-  const N = (op, ...a) => ek(op, ...a);
+  // Change watching. Everything a script does to the tree goes through `N`, so the records are
+  // made here, and only once a page is watching.
+  const observers = [];
+  let watching = false;
+  const CHANGES = { __proto__: null, append: 1, insert: 1, detach: 1, setattr: 1, rmattr: 1, setdata: 1, settext: 1, setinner: 1 };
+  const N = (op, ...a) => (watching && CHANGES[op] ? mutate(op, a) : ek(op, ...a));
   const cache = new Map();
   const listeners = new Map();
   let now = 0;
@@ -31,7 +37,7 @@ class EventTarget {
       if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
       const once = !!(opts && typeof opts === 'object' && opts.once);
-      const key = this === g ? -2 : this.__id;
+      const key = handlerKey(this);
       let byType = listeners.get(key);
       if (!byType) listeners.set(key, (byType = new Map()));
       let list = byType.get(type);
@@ -40,7 +46,7 @@ class EventTarget {
     }
     removeEventListener(type, fn, opts) {
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
-      const byType = listeners.get(this === g ? -2 : this.__id);
+      const byType = listeners.get(handlerKey(this));
       const list = byType && byType.get(type);
       if (list) {
         const i = list.findIndex((l) => l.fn === fn && l.capture === capture);
@@ -66,7 +72,9 @@ class EventTarget {
   // decide whether an event exists at all. They run after the listeners of the same node.
   const handlers = new Map();
   const HANDLER_EVENTS = ['input', 'beforeinput', 'change', 'click', 'dblclick', 'auxclick', 'contextmenu', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'focusin', 'focusout', 'submit', 'reset', 'select', 'invalid', 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'pointerdown', 'pointerup', 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel', 'touchstart', 'touchend', 'touchmove', 'touchcancel', 'wheel', 'scroll', 'copy', 'cut', 'paste', 'drag', 'dragstart', 'dragend', 'dragenter', 'dragleave', 'dragover', 'drop', 'animationstart', 'animationend', 'animationiteration', 'transitionend', 'compositionstart', 'compositionupdate', 'compositionend', 'toggle', 'resize', 'selectionchange', 'hashchange', 'popstate', 'beforeunload', 'unload', 'pagehide', 'pageshow', 'visibilitychange', 'online', 'offline', 'storage'];
-  function handlerKey(t) { return t === g ? -2 : t.__id; }
+  // What a target's listeners are filed under: a node by its number, anything else by itself. A
+  // socket has a number too, and one XHR must not hear another's events.
+  function handlerKey(t) { return t === g ? -2 : t instanceof Node ? t.__id : t; }
   for (const t of HANDLER_EVENTS) {
     const accessor = {
       configurable: true,
@@ -85,7 +93,7 @@ class EventTarget {
 
   function fire(node, ev, capturePhase) {
     ev.currentTarget = node;
-    const key = node === g ? -2 : node.__id;
+    const key = handlerKey(node);
     const byType = listeners.get(key);
     const list = byType && byType.get(ev.type);
     if (list) {
@@ -292,7 +300,7 @@ class EventTarget {
     hasAttributes() { return this.attributes.length > 0; }
     insertAdjacentHTML(pos, html) {
       const t = document.createElement('template'); t.innerHTML = String(html);
-      const kids = t.childNodes;
+      const kids = t.content.childNodes;
       if (pos === 'beforeend') for (const k of kids) this.appendChild(k);
       else if (pos === 'afterbegin') { const f = this.firstChild; for (const k of kids) this.insertBefore(k, f); }
       else if (pos === 'beforebegin') { const p = this.parentNode; if (p) for (const k of kids) p.insertBefore(k, this); }
@@ -365,7 +373,7 @@ class EventTarget {
     createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t; } }; }
     createTextNode(s) { return wrap(N('textnode', String(s))); }
     createComment(s) { return wrap(N('commentnode', String(s))); }
-    createDocumentFragment() { return this.createElement('template'); }
+    createDocumentFragment() { return wrap(N('fragment')); }
     getElementById(i) { return wrap(N('byid', String(i))); }
     createEvent(t) { return new Event(''); }
     hasFocus() { return true; }
@@ -376,7 +384,7 @@ class EventTarget {
     let w = cache.get(id);
     if (!w) {
       const t = N('type', id);
-      const P = t === 1 ? (TAG_CLASS[N('tag', id)] || HTMLElement) : t === 3 ? Text : t === 8 ? Comment : t === 9 ? Document : Node;
+      const P = t === 1 ? (TAG_CLASS[N('tag', id)] || HTMLElement) : t === 3 ? Text : t === 8 ? Comment : t === 9 ? Document : t === 11 ? DocumentFragment : Node;
       w = Object.create(P.prototype);
       Object.defineProperty(w, '__id', { value: id });
       cache.set(id, w);
@@ -384,6 +392,133 @@ class EventTarget {
     return w;
   }
 
+  // What one change did, seen from before and after it.
+  const kidsOf = (id) => { const out = []; for (let c = ek('first', id); c >= 0; c = ek('next', c)) out.push(c); return out; };
+  function mutate(op, a) {
+    const records = [];
+    const record = (type, target, more) => records.push({ type, target, added: [], removed: [], prev: -1, next: -1, name: null, old: null, ...more });
+    const taken = (node) => {
+      const parent = ek('parent', node);
+      if (parent >= 0) record('childList', parent, { removed: [node], prev: ek('prev', node), next: ek('next', node) });
+    };
+    const id = a[0];
+    let result;
+    if (op === 'append' || op === 'insert') {
+      const child = a[1];
+      const ref = op === 'insert' ? a[2] : -1;
+      const fragment = ek('type', child) === 11;
+      const moved = fragment ? kidsOf(child) : [child];
+      const parentBefore = ek('parent', child);
+      const prevBefore = ek('prev', child);
+      const nextBefore = ek('next', child);
+      result = ek(op, ...a);
+      if (ref === child) return result;
+      if (fragment) { if (moved.length) record('childList', child, { removed: moved }); }
+      else if (parentBefore >= 0) record('childList', parentBefore, { removed: [child], prev: prevBefore, next: nextBefore });
+      if (moved.length) record('childList', id, { added: moved, prev: ek('prev', moved[0]), next: ek('next', moved[moved.length - 1]) });
+    } else if (op === 'detach') {
+      taken(id);
+      result = ek(op, ...a);
+    } else if (op === 'setattr' || op === 'rmattr') {
+      const name = String(a[1]).toLowerCase();
+      const old = ek('attr', id, name);
+      result = ek(op, ...a);
+      if (op === 'setattr' || old !== null) record('attributes', id, { name, old });
+    } else {
+      const type = ek('type', id);
+      if (type === 3 || type === 8) {
+        const old = ek('data', id);
+        result = ek(op, ...a);
+        record('characterData', id, { old });
+      } else {
+        const target = op === 'setinner' && ek('content', id) >= 0 ? ek('content', id) : id;
+        const removed = kidsOf(target);
+        result = ek(op, ...a);
+        const added = kidsOf(target);
+        if (removed.length || added.length) record('childList', target, { added, removed });
+      }
+    }
+    for (const r of records) offer(r);
+    return result;
+  }
+
+  const thenOf = Function.prototype.call.bind(Promise.prototype.then);
+  const settled = Promise.resolve();
+  // How many times watchers have been told since the host last asked for anything. A watcher that
+  // changes what it watches would otherwise never let go.
+  let rounds = 0;
+  let delivering = false;
+  const MAX_ROUNDS = 1000;
+  const MAX_RECORDS = 100000;
+  const nodeList = (ids) => { const list = ids.map(wrap); list.item = (i) => list[i] || null; return list; };
+
+  function offer(r) {
+    for (let i = 0; i < observers.length; i++) {
+      const mo = observers[i];
+      let wanted = false;
+      let old = false;
+      for (let at = r.target, direct = true; at >= 0; at = ek('parent', at), direct = false) {
+        const options = mo.__targets.get(at);
+        if (!options || (!direct && !options.subtree)) continue;
+        if (!options[r.type]) continue;
+        if (r.type === 'attributes' && options.attributeFilter && !options.attributeFilter.includes(r.name)) continue;
+        wanted = true;
+        if (r.type === 'attributes' ? options.attributeOldValue : r.type === 'characterData' && options.characterDataOldValue) old = true;
+      }
+      if (!wanted || mo.__records.length >= MAX_RECORDS) continue;
+      mo.__records.push({
+        type: r.type, target: wrap(r.target), addedNodes: nodeList(r.added), removedNodes: nodeList(r.removed),
+        previousSibling: wrap(r.prev), nextSibling: wrap(r.next), attributeName: r.name, attributeNamespace: null,
+        oldValue: old ? r.old : null,
+      });
+      if (!delivering) { delivering = true; thenOf(settled, deliver); }
+    }
+  }
+
+  function deliver() {
+    delivering = false;
+    if (++rounds > MAX_ROUNDS) {
+      for (const mo of observers) mo.__records.length = 0;
+      if (rounds === MAX_ROUNDS + 1) ek('error', 'a change watcher kept changing what it watches; it was not told again');
+      return;
+    }
+    for (const mo of observers.slice()) {
+      const records = mo.__records.splice(0);
+      if (!records.length) continue;
+      try { mo.__callback.call(mo, records, mo); } catch (e) { ek('error', String(e && e.message || e)); }
+    }
+  }
+
+  class MutationObserver {
+    constructor(callback) {
+      if (typeof callback !== 'function') throw new TypeError('MutationObserver needs a function');
+      this.__callback = callback;
+      this.__targets = new Map();
+      this.__records = [];
+    }
+    observe(target, options) {
+      if (!target || typeof target.__id !== 'number') throw new TypeError('MutationObserver can only watch a node');
+      const o = Object.assign({}, options);
+      if (o.attributes === undefined && (o.attributeFilter || o.attributeOldValue !== undefined)) o.attributes = true;
+      if (o.characterData === undefined && o.characterDataOldValue !== undefined) o.characterData = true;
+      if (!o.childList && !o.attributes && !o.characterData) throw new TypeError('MutationObserver was given nothing to watch for');
+      if (o.attributeFilter) o.attributeFilter = Array.from(o.attributeFilter, (n) => String(n).toLowerCase());
+      this.__targets.set(target.__id, o);
+      if (!observers.includes(this)) observers.push(this);
+      watching = true;
+    }
+    disconnect() {
+      this.__targets.clear();
+      this.__records.length = 0;
+      const i = observers.indexOf(this);
+      if (i >= 0) observers.splice(i, 1);
+      watching = observers.length > 0;
+    }
+    takeRecords() { return this.__records.splice(0); }
+  }
+
+  // What is inside a `<template>` is a fragment of its own, not the element's children.
+  const contentOf = { get() { return wrap(N('content', this.__id)); }, configurable: true };
   const TAG_CLASS = {};
   const tagClasses = {};
   for (const [cls, tags] of Object.entries({
@@ -398,8 +533,11 @@ class EventTarget {
     tagClasses[cls] = C;
     for (const t of tags.split(' ')) TAG_CLASS[t] = C;
   }
+  Object.defineProperty(tagClasses.HTMLTemplateElement.prototype, 'content', contentOf);
   class SVGElement extends Element {}
-  class DocumentFragment extends Node {}
+  class DocumentFragment extends Node {
+    getElementById(i) { return this.querySelectorAll('[id]').find((e) => e.id === String(i)) || null; }
+  }
   class PointerEvent extends MouseEvent {}
   class DOMException extends Error {
     constructor(m, n) { super(m); this.name = n || 'Error'; this.code = 0; }
@@ -562,7 +700,23 @@ class EventTarget {
   g.scrollTo = g.scroll = g.scrollBy = g.focus = g.blur = () => {};
   g.getComputedStyle = () => ({ getPropertyValue: () => '', display: '', visibility: '' });
   g.matchMedia = (q) => ({ matches: false, media: String(q), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
-  g.MutationObserver = class { observe() {} disconnect() {} takeRecords() { return []; } };
+  g.MutationObserver = MutationObserver;
+  g.WebKitMutationObserver = MutationObserver;
+  // Only the one shape of question htmx asks: elements with an attribute starting with a prefix.
+  g.XPathEvaluator = class XPathEvaluator {
+    createExpression(expression) {
+      const text = String(expression);
+      const prefixes = [...text.matchAll(/starts-with\(name\(\),\s*["']([^"']+)["']\)/g)].map((m) => m[1]);
+      if (!text.startsWith('.//*') || !prefixes.length) throw new g.DOMException('XPath is not supported here', 'NotSupportedError');
+      return {
+        evaluate(context) {
+          const found = context.querySelectorAll('*').filter((e) => e.getAttributeNames().some((n) => prefixes.some((p) => n.startsWith(p))));
+          let i = 0;
+          return { iterateNext: () => found[i++] || null };
+        },
+      };
+    }
+  };
   // No layout: nothing resizes, and everything counts as inside the viewport (a page that renders
   // rows only once they are "visible" would otherwise render none).
   g.ResizeObserver = class ResizeObserver { constructor(cb) { this.cb = cb; } observe() {} unobserve() {} disconnect() {} };
@@ -880,7 +1034,7 @@ class EventTarget {
     } catch (e) { reject(e); }
   });
   g.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
-    constructor() { super(); this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''; this.responseURL = ''; this.responseType = ''; this.__h = new Headers(); this.__rh = new Headers(); this.timeout = 0; this.withCredentials = false; }
+    constructor() { super(); this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''; this.responseURL = ''; this.responseType = ''; this.__h = new Headers(); this.__rh = new Headers(); this.upload = new EventTarget(); this.timeout = 0; this.withCredentials = false; }
     open(method, url, async) { if (async === false) throw new Error('synchronous requests are not supported'); this.__m = String(method).toUpperCase(); this.__u = String(url); this.readyState = 1; this.__ready(); }
     setRequestHeader(k, v) { this.__h.append(k, v); }
     getResponseHeader(k) { return this.__rh.get(k); }
@@ -1191,5 +1345,10 @@ class EventTarget {
       // `ek` itself: spreading arguments would go through the page's array iterator.
       dumpStorage(kind) { eachOf(stores[kind], (v, k) => { ek('keep', k, v); }); },
   };
+  // Not spread: that would go through the page's array iterator.
+  for (const key of Object.keys(api)) {
+    const call = api[key];
+    api[key] = function () { rounds = 0; return applyOf(call, api, arguments); };
+  }
   Object.defineProperty(g, '__ek', { value: api });
 })(globalThis);

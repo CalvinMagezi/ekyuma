@@ -142,11 +142,25 @@ impl Document {
         } else {
             None
         };
-        self.push(NodeKind::Element(Element {
+        self.push_element(Element {
             name,
             attrs: Vec::new(),
             template_contents,
-        }))
+        })
+    }
+
+    fn push_element(&mut self, element: Element) -> Result<NodeId, EditError> {
+        let contents = element.template_contents;
+        let id = self.push(NodeKind::Element(element))?;
+        if let Some(c) = contents {
+            self.nodes[c.0 as usize].host = Some(id);
+        }
+        Ok(id)
+    }
+
+    /// A new, empty `DocumentFragment`.
+    pub fn create_fragment(&mut self) -> Result<NodeId, EditError> {
+        self.push(NodeKind::Document)
     }
 
     pub fn create_text(&mut self, text: &str) -> Result<NodeId, EditError> {
@@ -200,7 +214,8 @@ impl Document {
             if a == child {
                 return Err(EditError::Cycle);
             }
-            at = self.nodes[a.0 as usize].parent;
+            let node = &self.nodes[a.0 as usize];
+            at = node.parent.or(node.host);
         }
         if self.depth_of(parent) + 1 + self.height_of(child) > MAX_DEPTH {
             return Err(EditError::TooDeep);
@@ -210,6 +225,9 @@ impl Document {
 
     /// Put `child` last under `parent`, moving it if it is already somewhere.
     pub fn append_child(&mut self, parent: NodeId, child: NodeId) -> Result<(), EditError> {
+        if self.is_fragment(child) {
+            return self.insert_fragment(parent, child, None);
+        }
         self.check_insert(parent, child)?;
         append(&mut self.nodes, parent, child);
         Ok(())
@@ -231,8 +249,32 @@ impl Document {
         if reference == child {
             return Ok(());
         }
+        if self.is_fragment(child) {
+            return self.insert_fragment(parent, child, Some(reference));
+        }
         self.check_insert(parent, child)?;
         insert_before(&mut self.nodes, reference, child);
+        Ok(())
+    }
+
+    /// Inserting a fragment moves what is in it, all or nothing.
+    fn insert_fragment(
+        &mut self,
+        parent: NodeId,
+        fragment: NodeId,
+        reference: Option<NodeId>,
+    ) -> Result<(), EditError> {
+        self.check_insert(parent, fragment)?;
+        let kids: Vec<NodeId> = self.children(fragment).collect();
+        for k in &kids {
+            self.check_insert(parent, *k)?;
+        }
+        for k in kids {
+            match reference {
+                Some(r) => insert_before(&mut self.nodes, r, k),
+                None => append(&mut self.nodes, parent, k),
+            }
+        }
         Ok(())
     }
 
@@ -304,30 +346,37 @@ impl Document {
 
     /// Copy a node, and its subtree when `deep`. The copy has no parent.
     pub fn clone_node(&mut self, id: NodeId, deep: bool) -> Result<NodeId, EditError> {
-        let kind = self.nodes[id.0 as usize].kind.clone();
-        let kind = match kind {
-            NodeKind::Element(mut e) => {
-                if e.template_contents.is_some() {
-                    e.template_contents = Some(self.push(NodeKind::Document)?);
-                }
-                NodeKind::Element(e)
-            }
-            k => k,
-        };
-        let copy = self.push(kind)?;
+        let (top, contents) = self.copy_one(id)?;
         if deep {
-            let mut stack = vec![(id, copy)];
+            let mut stack = vec![(id, top)];
+            stack.extend(contents);
             while let Some((from, to)) = stack.pop() {
                 let kids: Vec<NodeId> = self.children(from).collect();
                 for k in kids {
-                    let kind = self.nodes[k.0 as usize].kind.clone();
-                    let kc = self.push(kind)?;
+                    let (kc, contents) = self.copy_one(k)?;
                     append(&mut self.nodes, to, kc);
                     stack.push((k, kc));
+                    stack.extend(contents);
                 }
             }
         }
-        Ok(copy)
+        Ok(top)
+    }
+
+    /// A copy of one node, with the template contents still to be filled from and to.
+    fn copy_one(&mut self, id: NodeId) -> Result<(NodeId, Option<(NodeId, NodeId)>), EditError> {
+        match self.nodes[id.0 as usize].kind.clone() {
+            NodeKind::Element(mut e) => {
+                let mut contents = None;
+                if let Some(from) = e.template_contents {
+                    let to = self.push(NodeKind::Document)?;
+                    e.template_contents = Some(to);
+                    contents = Some((from, to));
+                }
+                Ok((self.push_element(e)?, contents))
+            }
+            kind => Ok((self.push(kind)?, None)),
+        }
     }
 
     /// `innerHTML = ...`: parse `html` as a fragment in the context of this element and replace
@@ -340,6 +389,7 @@ impl Document {
             return Err(EditError::TooDeep);
         }
         let context = el.name.clone();
+        let into = el.template_contents.unwrap_or(id);
         let parsed =
             parse_fragment(new_sink(), Default::default(), context, Vec::new(), false).one(html);
         // The fragment parser puts everything under one `html` element child of the document.
@@ -347,56 +397,67 @@ impl Document {
             .children(parsed.root())
             .find(|c| parsed.element(*c).is_some())
         else {
-            self.clear_children(id);
+            self.clear_children(into);
             return Ok(());
         };
         if self.nodes.len() + parsed.nodes.len() > MAX_NODES {
             return Err(EditError::TooManyNodes);
         }
         let kids: Vec<NodeId> = parsed.children(root).collect();
-        if self.depth_of(id) + 1 + kids.iter().map(|k| parsed.height_of(*k)).max().unwrap_or(0)
+        if self.depth_of(into) + 1 + kids.iter().map(|k| parsed.height_of(*k)).max().unwrap_or(0)
             > MAX_DEPTH
         {
             return Err(EditError::TooDeep);
         }
-        self.clear_children(id);
+        self.clear_children(into);
         for k in kids {
             let copy = self.graft(&parsed, k)?;
-            append(&mut self.nodes, id, copy);
+            append(&mut self.nodes, into, copy);
         }
         Ok(())
     }
 
     /// Copy a subtree out of another document into this one, unattached.
     fn graft(&mut self, from: &Document, root: NodeId) -> Result<NodeId, EditError> {
-        let top = self.graft_one(from, root)?;
+        let (top, contents) = self.graft_one(from, root)?;
         let mut stack = vec![(root, top)];
+        stack.extend(contents);
         while let Some((src, dst)) = stack.pop() {
             for k in from.children(src) {
-                let kc = self.graft_one(from, k)?;
+                let (kc, contents) = self.graft_one(from, k)?;
                 append(&mut self.nodes, dst, kc);
                 stack.push((k, kc));
+                stack.extend(contents);
             }
         }
         Ok(top)
     }
 
-    fn graft_one(&mut self, from: &Document, id: NodeId) -> Result<NodeId, EditError> {
-        let kind = match &from.nodes[id.0 as usize].kind {
+    fn graft_one(
+        &mut self,
+        from: &Document,
+        id: NodeId,
+    ) -> Result<(NodeId, Option<(NodeId, NodeId)>), EditError> {
+        match &from.nodes[id.0 as usize].kind {
             NodeKind::Element(e) => {
+                let mut contents = None;
                 let template_contents = match e.template_contents {
-                    Some(_) => Some(self.push(NodeKind::Document)?),
+                    Some(src) => {
+                        let dst = self.push(NodeKind::Document)?;
+                        contents = Some((src, dst));
+                        Some(dst)
+                    }
                     None => None,
                 };
-                NodeKind::Element(Element {
+                let element = Element {
                     name: e.name.clone(),
                     attrs: e.attrs.clone(),
                     template_contents,
-                })
+                };
+                Ok((self.push_element(element)?, contents))
             }
-            k => k.clone(),
-        };
-        self.push(kind)
+            k => Ok((self.push(k.clone())?, None)),
+        }
     }
 
     /// The HTML of the children of `id`, as `innerHTML` returns it.
@@ -405,7 +466,7 @@ impl Document {
         let raw = self
             .element(id)
             .is_some_and(|e| RAW_TEXT.contains(&e.tag()));
-        for c in self.children(id) {
+        for c in self.children(self.template_contents(id).unwrap_or(id)) {
             self.serialize(c, raw, &mut out);
         }
         out
@@ -473,7 +534,8 @@ impl Document {
                             stack.push(Step::Close(n));
                             let raw_kids = e.namespace() == crate::dom::Namespace::Html
                                 && RAW_TEXT.contains(&e.tag());
-                            let kids: Vec<_> = self.children(n).collect();
+                            let inside = e.template_contents.unwrap_or(n);
+                            let kids: Vec<_> = self.children(inside).collect();
                             stack.extend(kids.into_iter().rev().map(|k| Step::Open(k, raw_kids)));
                         }
                     }

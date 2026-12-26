@@ -31,10 +31,15 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   show a copied placeholder as `[secret]`.
 - **`document.cookie` is empty and ignores writes.** The jar belongs to the session.
 - **No layout.** `getBoundingClientRect`, `offsetWidth` and friends return zeros; `getComputedStyle`
-  returns empty values. `ResizeObserver` and `MutationObserver` are inert, and `IntersectionObserver`
+  returns empty values. `ResizeObserver` is inert, and `IntersectionObserver`
   reports every target as fully in view once (there is nothing to scroll into view). Scroll
   positions are remembered and nothing else about them is real. A `<link>` a script adds (stylesheet,
   preload, modulepreload) answers with `load` at once, because a bundler's preload helper waits for it.
+- **`MutationObserver`** tells of what scripts change, not of what the session types into a field.
+  A node taken out is no longer watched through the subtree it left. After 1000 rounds in one call
+  from the session, a watcher that keeps changing what it watches is not told again.
+- **`XPathEvaluator`** answers one shape of question, the one htmx asks (elements with an attribute
+  starting with a prefix), and refuses any other. There is no `document.evaluate`.
 - **`innerHTML` scripts never run** (as in a browser); scripts added with `createElement` do.
 - **One runtime per thread** (the document sits in thread-local state because Boa's native functions
   are plain function pointers and this workspace forbids `unsafe`). One lane is one process, so this

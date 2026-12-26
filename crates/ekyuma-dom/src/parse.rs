@@ -96,11 +96,15 @@ impl TreeSink for Sink {
             .into_iter()
             .map(|a| (a.name.local.to_string(), a.value.to_string()))
             .collect();
-        self.add(NodeKind::Element(Element {
+        let element = self.add(NodeKind::Element(Element {
             name,
             attrs,
             template_contents,
-        }))
+        }));
+        if let Some(contents) = template_contents {
+            self.nodes.borrow_mut()[contents.0 as usize].host = Some(element);
+        }
+        element
     }
 
     fn create_comment(&self, text: StrTendril) -> NodeId {
