@@ -7,8 +7,11 @@ acted on, so a wrong answer never takes a control away. What the mark gets wrong
 - **Not marked, though a person cannot see it:** `opacity: 0`, a size of zero, clipping, things moved
   off the screen or covered by others. Real boxes are the fix.
 - **Marked, though a browser would show it:** anything revealed by an animation or a transition, by
-  `:hover`, `:focus` or `:target`, by `:has()` (the engine drops the whole rule), by a container
-  query, or by a preference such as reduced motion.
+  `:hover`, `:focus` or `:target`, by `:has()` (the engine drops the whole rule), or by a preference
+  such as reduced motion.
+- **Container queries are asked of the window.** The engine answers none, so each is read as a media
+  query. That is right for the container that holds a whole app, and can be wrong either way for a
+  narrow panel inside one. A query by name alone, or about style or scrolling, is not applied.
 - **The window is always 1280 by 800**, as `window.innerWidth` is. A `screenshot` of another width can
   show a different menu from the one the snapshot marks.
 - Styles a script writes into a sheet (`insertRule`) are not seen. Some styling libraries do that.

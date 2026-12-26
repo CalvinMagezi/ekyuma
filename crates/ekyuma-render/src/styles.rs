@@ -8,6 +8,7 @@ use ekyuma_dom::{Document, NodeId};
 use style::computed_values::visibility::T as Visibility;
 use url::Url;
 
+use crate::prepare::readable;
 use crate::{Options, RenderError, load, on_big_stack};
 
 /// Ties an element of the engine's copy back to the element it was made from.
@@ -71,7 +72,7 @@ pub fn unseen_by_style(
                             None => Some(css),
                         };
                         match said {
-                            Some(css) if copy.set_text_content(id, &all_defined(&css)).is_ok() => {}
+                            Some(css) if copy.set_text_content(id, &readable(&css)).is_ok() => {}
                             _ => copy.detach(id),
                         }
                     }
@@ -145,10 +146,7 @@ pub fn unseen_by_style(
                     missing.insert(url.to_owned());
                 }
             }
-            got.map(|sheet| match std::str::from_utf8(&sheet) {
-                Ok(css) if css.contains(":defined") => all_defined(css).into_bytes(),
-                _ => sheet,
-            })
+            got
         };
         let (doc, _) = load(&html, base_url, Options::default(), &[], &mut only_sheets);
         Ok(Some(Unseen {
@@ -204,12 +202,6 @@ fn medium(document: &Document, id: NodeId) -> Option<Option<String>> {
         || medium.eq_ignore_ascii_case("all")
         || medium.eq_ignore_ascii_case("screen");
     Some((!plain).then(|| medium.to_owned()))
-}
-
-/// The engine calls no element defined, so `:not(:defined)`, which pages use to hide a custom
-/// element until its script has run, would match every element there is. Here all of them are.
-fn all_defined(css: &str) -> String {
-    css.replace(":defined", ":not(ek-undefined)")
 }
 
 /// A `<style>` for one medium, said the way the engine reads it. `None` when its braces do not

@@ -6,6 +6,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 ## Unreleased
 
+- Pages laid out by container queries are read and drawn with their wide layout: a sidebar is no longer missing from a picture or marked `hidden`. The window stands in for the container.
 - A snapshot marks `hidden` what the page's stylesheets hide: closed menus and pop-ups, the other screen size's navigation. Before, only the `hidden` attribute and inline styles counted, so a Tailwind or Bootstrap app looked as if everything were on screen at once. The stylesheets are now fetched for a snapshot, and count toward the run's data.
 - Pages built with Alpine, htmx and Stimulus work. `MutationObserver` reports changes to the page. Before, it accepted a watcher and never told it anything.
 - `<template>` has `content`, and copies keep what is inside it. `createDocumentFragment` gives a real fragment. Before, Alpine's lists and conditions stayed empty.

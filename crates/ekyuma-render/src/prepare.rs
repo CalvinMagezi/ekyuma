@@ -6,8 +6,53 @@ use ekyuma_dom::Document;
 /// Grey, like a browser's field hint.
 const HINT_STYLE: &str = "color:#757575";
 
+/// A stylesheet as the engine can follow it. It answers no container query and calls no element
+/// defined, so a page that lays itself out by the first, or hides custom elements until they are
+/// ready by the second, would be drawn without its sidebar, or blank.
+///
+/// A container is taken to be as wide as the window, which is so for the one that holds an app, and
+/// every element is taken to be defined.
+pub(crate) fn readable(css: &str) -> String {
+    let css = css.replace(":defined", ":not(ek-undefined)");
+    let mut parts = css.split("@container");
+    let mut out = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        match as_media(part) {
+            Some(query) => out.push_str(&query),
+            None => {
+                out.push_str("@container");
+                out.push_str(part);
+            }
+        }
+    }
+    out
+}
+
+/// What follows `@container`, as a media query: the container's name is dropped.
+fn as_media(rest: &str) -> Option<String> {
+    let (prelude, body) = rest.split_once('{')?;
+    if !rest.starts_with(|c: char| c.is_whitespace() || c == '(') || prelude.contains([';', '}']) {
+        return None;
+    }
+    let mut query = prelude.trim();
+    if !query.starts_with('(') && !query.starts_with("not ") {
+        let name = query.find(|c: char| c.is_whitespace() || c == '(')?;
+        query = query[name..].trim_start();
+    }
+    (query.starts_with('(') || query.starts_with("not ")).then(|| format!("@media {query}{{{body}"))
+}
+
 pub(crate) fn html(document: &Document) -> String {
     let mut doc = document.clone();
+
+    for id in doc.elements_by_tag("style") {
+        let css = doc.text_content(id);
+        let said = readable(&css);
+        // Only fails on a page already at the node limit, which then keeps its styles as written.
+        if said != css {
+            let _ = doc.set_text_content(id, &said);
+        }
+    }
 
     for id in doc.descendants(doc.root()) {
         // The drawing engine reads `noscript` as markup, where nothing else here has looked.
@@ -83,4 +128,37 @@ pub(crate) fn html(document: &Document) -> String {
     }
 
     doc.outer_html(doc.root())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::readable;
+
+    #[test]
+    fn container_queries_are_asked_of_the_window() {
+        for (written, read) in [
+            (
+                "@container app (min-width:768px){a{}}",
+                "@media (min-width:768px){a{}}",
+            ),
+            (
+                "@container(width >= 40rem){a{}}",
+                "@media (width >= 40rem){a{}}",
+            ),
+            (
+                "@container side not (min-width: 1px) {a{}}",
+                "@media not (min-width: 1px){a{}}",
+            ),
+            ("p:defined{}", "p:not(ek-undefined){}"),
+            // Nothing to ask the window: left as written.
+            ("@container card{a{}}", "@container card{a{}}"),
+            ("@containerish (x){}", "@containerish (x){}"),
+            (
+                "a::after{content:'@container'}",
+                "a::after{content:'@container'}",
+            ),
+        ] {
+            assert_eq!(readable(written), read);
+        }
+    }
 }
