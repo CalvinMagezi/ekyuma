@@ -11,8 +11,10 @@ structural, and `docs/ROADMAP.md` for what the current stage is and what its gat
 
 - Anyone should be able to clone, build and run this. No hardcoded personal paths, hostnames, tokens or
   names in code, docs, tests or fixtures; use `example.com` and `<owner>/<repo>`.
-- **The bar is: it works when run, and the gates are clean.** `cargo fmt --all --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` pass before a PR.
+- **The bar is: it works when run, and the gates are clean.** `./scripts/check.sh` passes before a PR.
+- **A push here is publication.** Run `./scripts/install-hooks.sh` once in every clone (hooks do not load
+  by themselves in cloud project threads). Never skip a hook and never force push. See `CONTRIBUTING.md`.
+  Do not commit photos, databases, logs or other binary files.
 - Work on a branch and open a pull request. Small, focused changes, with tests for new behaviour.
 - A shortcut you knowingly leave is one new file in `docs/techdebt/<slug>.md`, never a comment that
   says "later".

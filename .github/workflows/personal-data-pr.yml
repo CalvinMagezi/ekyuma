@@ -4,12 +4,20 @@ name: Personal-data scan (pull requests)
 # handing it to whatever code the pull request changes (this repository is public), so this workflow
 # runs from main after a CI run starts on a pull request from this repository. It never executes
 # anything from the pull request: the scan script and baseline come from main, the pull request's
-# files are only read as text, and the result is posted as a commit status. To make it block
-# auto-merge, add the status `Personal-data scan (private denylist, PR)` to the required checks of main.
+# files are only read as text, and the result is posted as a commit status. It reads every commit the
+# pull request adds, not only the files as they end up: a squash merge copies the commit messages to
+# main, and GitHub keeps the commits themselves. It reads the pull request's title, description and
+# branch name as well. To make it block a merge, the status
+# `Personal-data scan (private denylist, PR)` is a required check of main.
 on:
   workflow_run:
     workflows: ["CI"]
     types: [requested]
+
+# Only the newest commit of a branch needs its scan: its status is the one the gate waits for.
+concurrency:
+  group: personal-data-pr-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
 
 permissions: {}
 
@@ -22,6 +30,7 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read # checkout only
+      pull-requests: read # the title and the description
       statuses: write # the one status this workflow posts
     env:
       HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
@@ -46,12 +55,14 @@ jobs:
         with:
           ref: ${{ env.HEAD_SHA }}
           path: pr
+          fetch-depth: 0 # every commit the pull request adds is read
           persist-credentials: false
 
       - name: Scan
         id: scan
         env:
           PERSONAL_DENYLIST: ${{ secrets.PERSONAL_DENYLIST }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set +e
           if [ "$ACTOR" = "dependabot[bot]" ]; then
@@ -64,19 +75,36 @@ jobs:
             echo "text=The private denylist secret is empty, so nothing was checked" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          # The allow list and the baseline are main's, so a pull request cannot widen what is skipped.
-          cp trusted/.personal-data-allow pr/.personal-data-allow
+          # The title, the description and the branch name, as text in a file.
+          words="$RUNNER_TEMP/pull-request.txt"
+          for wait in 0 5 15; do
+            sleep "$wait"
+            gh api --method GET "repos/$REPO/pulls" -f state=open -f head="${REPO%%/*}:$HEAD_BRANCH" \
+              --jq '.[] | .title, .body // ""' > "$words" && [ -s "$words" ] && break
+          done
+          printf '%s\n' "$HEAD_BRANCH" >> "$words"
+          # The allow list, the baseline and the scripts are main's, so a pull request cannot widen
+          # what is skipped. A link the pull request put there is replaced, not followed.
+          cp --remove-destination trusted/.personal-data-allow pr/.personal-data-allow
           cd pr
-          PERSONAL_BASELINE="$GITHUB_WORKSPACE/trusted/scripts/personal-data-baseline.txt" \
-            bash "$GITHUB_WORKSPACE/trusted/scripts/personal-data-scan.sh" > "$RUNNER_TEMP/scan.log" 2>&1
-          rc=$?
-          grep -v 'null byte' "$RUNNER_TEMP/scan.log" | grep -E '^(personal data in|personal-data-scan)' || true
-          if [ "$rc" -eq 0 ]; then
+          export PERSONAL_BASELINE="$GITHUB_WORKSPACE/trusted/scripts/personal-data-baseline.txt"
+          scan="$GITHUB_WORKSPACE/trusted/scripts/personal-data-scan.sh"
+          where=""
+          check() { # what it is, then the scan's arguments
+            bash "$scan" "${@:2}" > "$RUNNER_TEMP/scan.log" 2>&1 || where="$where${where:+, }$1"
+            grep -E '^(personal data in|personal-data-scan|file type not|photo says|author or)' "$RUNNER_TEMP/scan.log" || true
+          }
+          check "files"
+          # gitleaks (ci.yml) looks for keys in the same commits, with its own list of made-up ones.
+          KEY_SHAPES=0 check "commits" --commits "$HEAD_SHA --not origin/main"
+          check "title, description or branch name" --text "$words"
+          if [ -n "$where" ]; then
+            echo "To fix commits: rewrite them on this branch and push it again. A description is read again on the next push."
+            echo "state=failure" >> "$GITHUB_OUTPUT"
+            echo "text=Personal data in the pull request's $where, see the run log" >> "$GITHUB_OUTPUT"
+          else
             echo "state=success" >> "$GITHUB_OUTPUT"
             echo "text=No personal data found" >> "$GITHUB_OUTPUT"
-          else
-            echo "state=failure" >> "$GITHUB_OUTPUT"
-            echo "text=Personal data in the pull request files, see the run log" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Post the result

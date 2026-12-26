@@ -11,17 +11,37 @@ a clearer error for a page the engine cannot handle.
 
 ## Guards that keep personal data out
 
-CI refuses a change that carries personal data, and these run on every pull request:
+This repository is public, so a push is publication. Install the hooks once in every clone:
 
-- `scripts/personal-data-scan.sh` checks tracked files against `scripts/personal-data-baseline.txt`
-  (home paths, email addresses, private-network host names). Run it before you push. The owner also
-  keeps a private denylist of names and hosts as a repository secret; it is checked on every pull
-  request from `personal-data-pr.yml` and on every push to `main`. Output names files and lines,
-  never the matched text.
-- `scripts/ci/commit-identity-check.sh` fails a commit whose author or committer address is not a
-  GitHub or Anthropic no-reply address. Set one with `git config user.email` before you commit.
-- gitleaks scans new commits for keys and tokens.
-- actionlint and zizmor lint the workflows; actions are pinned to a commit.
+```sh
+./scripts/install-hooks.sh
+```
 
-Use `example.com` and `<owner>/<repo>` in docs, tests and fixtures. The conformance ratchet
+| When | What it reads |
+|------|---------------|
+| commit | what is staged: personal data, keys, refused file types. Staged Rust files are formatted |
+| commit message | the message |
+| push | every commit about to leave: message, author address, file names, every added line |
+| pull request | every commit it adds, its title, description and branch name, against the private list |
+| push to `main` | every tracked file, against the private list |
+
+The patterns are home folder paths, email addresses, phone numbers, private-network and Mac host names
+(`scripts/personal-data-baseline.txt`) and the shapes of common keys (`scripts/secret-shapes.txt`).
+Databases, logs, key files, `.env` files and photos that say where or on what they were taken are
+refused outright. gitleaks reads the new commits in CI as well. Output names files and lines, never
+what was found.
+
+Names of people and companies cannot live in a public file. Put your own list, one extended regex per
+line, in `~/.config/ekyuma/denylist` (or point `EKYUMA_DENYLIST` at it). The owner's list is a
+repository secret, so only the two CI checks see it. A fork's pull request is not scanned against it.
+
+Commit with a GitHub no-reply address (`git config user.email`). Use `example.com` and
+`<owner>/<repo>` in docs, tests and fixtures. A made-up key in a test carries `gitleaks:allow` on its
+line.
+
+## What CI checks
+
+`./scripts/check.sh` runs the local part. CI adds compile checks for macOS and 64-bit Android (both on
+Linux, so no merge waits for a Mac runner), `cargo audit` and `cargo deny`, actionlint, zizmor and the
+repository's own workflow rules. `CI gate` passes only when every job did. The conformance ratchet
 (`scripts/ci/ratchet-check.sh`) fails a change that removes a line from `conformance/ratchet/passing.txt`.

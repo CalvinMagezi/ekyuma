@@ -60,4 +60,5 @@ Chromium lane until the script stages land (see `ROADMAP.md`); the `e2e` tool al
 
 - Add the `PERSONAL_DENYLIST` repository secret and require the `CI gate` and
   `Personal-data scan (private denylist, PR)` checks on `main`.
-- Protect `v*` tags, and turn on secret scanning with push protection.
+- Protect `v*` tags with a ruleset (restrict updates and deletions), and turn on secret scanning with push
+  protection.
