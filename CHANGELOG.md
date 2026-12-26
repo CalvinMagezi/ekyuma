@@ -6,6 +6,8 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 ## Unreleased
 
+- A login a page writes back with its marks changed (as HTML, as JSON, or as a form sends it) is blanked too, and one secret inside another no longer leaves part of itself showing.
+- A run can be recorded and played again with no network: `ekyuma --record FILE`, then `--replay FILE`. The file holds the answers the run got, without cookie values or your logins. It is private: it has what the pages showed.
 - An arrow function inside another arrow function keeps the `this` of the method around it. Before, code like `rows.map((r) => r.map((c) => this.draw(c)))` failed, or read `undefined` without an error.
 - A computed class method name, `class K { [key]() {} }`, reads `key` correctly.
 - Apps with a service worker can be opened again with no connection. Service workers and the Cache API work as they do in a browser for the parts an offline app uses: install and update, `skipWaiting`, `clients.claim`, answering requests and page loads, and messages between the page and the worker.

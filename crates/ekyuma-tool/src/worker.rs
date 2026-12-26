@@ -1,17 +1,29 @@
 //! The worker's entry point, shared by the `ekyuma` binary and by a host that runs the worker as a
 //! subcommand of its own binary (so there is nothing separate to install).
 
-use crate::{Limits, serve};
+use crate::{Limits, TapeFile, serve_taped};
 use std::io::{BufReader, stdin, stdout};
+use std::path::Path;
 
 enum Parsed {
-    Run { cpu: Option<u64>, mem: Option<u64> },
+    Run {
+        cpu: Option<u64>,
+        mem: Option<u64>,
+        tape: Option<(bool, String)>,
+    },
     Version,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
-    let (mut cpu, mut mem) = (None, None);
+    let (mut cpu, mut mem, mut tape) = (None, None, None);
     while let Some(a) = args.next() {
+        if a == "--record" || a == "--replay" {
+            let path = args.next().ok_or_else(|| format!("{a} needs a file"))?;
+            if tape.replace((a == "--record", path)).is_some() {
+                return Err("one of --record or --replay, once".to_owned());
+            }
+            continue;
+        }
         let mut number = || {
             args.next()
                 .and_then(|v| v.parse::<u64>().ok())
@@ -24,7 +36,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    Ok(Parsed::Run { cpu, mem })
+    Ok(Parsed::Run { cpu, mem, tape })
 }
 
 /// Caps the process itself, so a lane that goes wrong stops instead of taking the machine with it.
@@ -48,16 +60,16 @@ fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
 }
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
-/// `[--max-cpu-secs N] [--max-memory-mb N]` or `--version`. Exit code 2 means bad arguments or a
+/// `[--max-cpu-secs N] [--max-memory-mb N] [--record FILE | --replay FILE]` or `--version`. Exit code 2 means bad arguments or a
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
 /// code instead of exiting, so a host decides how to leave its own process.
 pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
-    let (cpu, mem) = match parse_args(args) {
+    let (cpu, mem, tape) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        Ok(Parsed::Run { cpu, mem }) => (cpu, mem),
+        Ok(Parsed::Run { cpu, mem, tape }) => (cpu, mem, tape),
         Err(m) => {
             eprintln!("ekyuma: {m}");
             return 2;
@@ -67,10 +79,23 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         eprintln!("ekyuma: {m}");
         return 2;
     }
-    match serve(
+    let tape = match tape {
+        Some((true, path)) => TapeFile::record(Path::new(&path)).map(Some),
+        Some((false, path)) => TapeFile::replay(Path::new(&path)).map(Some),
+        None => Ok(None),
+    };
+    let tape = match tape {
+        Ok(tape) => tape,
+        Err(m) => {
+            eprintln!("ekyuma: {m}");
+            return 2;
+        }
+    };
+    match serve_taped(
         BufReader::new(stdin().lock()),
         stdout().lock(),
         Limits::default(),
+        tape,
     ) {
         Ok(()) => 0,
         Err(_) => 1,

@@ -23,6 +23,12 @@ gate each one must pass, and [docs/DESIGN.md](docs/DESIGN.md) for why it is buil
 - **Honest.** A truthful user agent, no fingerprint spoofing, no bot-challenge evasion, no telemetry.
   Pages it cannot handle are reported as unsupported, not faked.
 
+## Record and replay
+
+`ekyuma --record run.jsonl` keeps what a run is answered, and `ekyuma --replay run.jsonl` runs the same
+requests against it with no network. What the file holds and leaves out is in
+[docs/techdebt/replay-limits.md](docs/techdebt/replay-limits.md).
+
 ## What it is built on
 
 Mature pure-Rust crates where they exist (html5ever, Stylo, Taffy, Parley, Vello through Blitz, Boa for

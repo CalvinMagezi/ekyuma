@@ -11,6 +11,7 @@ mod clock;
 mod connector;
 mod http;
 mod system_resolver;
+mod tape;
 mod tls;
 mod unpack;
 mod ws;
@@ -18,6 +19,7 @@ mod ws;
 pub use clock::{Clock, FixedClock, MonotonicClock};
 pub use connector::{Connector, CookieStore, FetchError, Method, Request, Response, Step};
 pub use system_resolver::SystemResolver;
+pub use tape::{Exchange, Tape};
 pub use ws::{
     MAX_MESSAGE as WS_MAX_MESSAGE, Message as WsMessage, WebSocket, accept_key as ws_accept_key,
     upgrade_origin_url,

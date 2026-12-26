@@ -9,8 +9,10 @@
 
 mod protocol;
 mod server;
+mod tape;
 mod worker;
 
 pub use protocol::{PROTOCOL, Request, hello_line};
-pub use server::{Limits, serve};
+pub use server::{Limits, serve, serve_taped};
+pub use tape::TapeFile;
 pub use worker::run_worker;

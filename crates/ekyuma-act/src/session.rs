@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
-use ekyuma_core::{Event, EventLog};
+use ekyuma_core::{Event, EventLog, Secret, scrub_all};
 use ekyuma_dom::{LoadError, NodeId, Page, load_request};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
@@ -313,12 +313,9 @@ impl<R: Resolve> Session<R> {
 
     /// `text` with every known secret blanked out. For anything a caller will read.
     pub fn scrub(&self, text: &str) -> String {
-        let scrubbed = self
-            .profiles
-            .values()
-            .flat_map(Profile::secrets)
-            .fold(text.to_owned(), |t, s| s.scrub(&t));
-        scripts::hide_placeholders(&scrubbed)
+        let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
+        let scrubbed = scrub_all(&secrets, text.as_bytes());
+        scripts::hide_placeholders(&String::from_utf8_lossy(&scrubbed))
     }
 
     fn overrides(&self) -> Overrides {

@@ -11,14 +11,15 @@ use crate::connector::{FetchError, Response};
 const MAGIC: &[u8] = &[0x1f, 0x8b];
 
 /// Unpack `resp` in place. The bytes on the wire were counted as they arrived; what they unpack to is
-/// held to the run's byte budget too, and no more than that is ever built.
+/// held to the run's byte budget too, and no more than that is ever built. Says how many bytes that
+/// was, none for a body that was not compressed.
 pub(crate) fn unpack<R: Resolve>(
     door: &mut Door<R>,
     resp: &mut Response,
-) -> Result<(), FetchError> {
+) -> Result<u64, FetchError> {
     // A redirect, a 204 or a 304 may name any encoding and send nothing.
     if resp.body.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     // Every header line of the name counts, so a second one cannot slip compressed bytes through.
     let mut codings = resp
@@ -29,7 +30,7 @@ pub(crate) fn unpack<R: Resolve>(
         .map(str::trim)
         .filter(|c| !c.is_empty() && !c.eq_ignore_ascii_case("identity"));
     let Some(coding) = codings.next() else {
-        return Ok(());
+        return Ok(0);
     };
     let gzip = coding.eq_ignore_ascii_case("gzip") || coding.eq_ignore_ascii_case("x-gzip");
     if !gzip || codings.next().is_some() {
@@ -43,8 +44,9 @@ pub(crate) fn unpack<R: Resolve>(
     // Charged whether or not it ends well: the work was done either way.
     door.add_unpacked(out.len() as u64)?;
     read.map_err(|_| FetchError::Protocol("a broken gzip body"))?;
+    let unpacked = out.len() as u64;
     resp.body = out;
-    Ok(())
+    Ok(unpacked)
 }
 
 /// Unpack one gzip member after another into `out`, up to `limit` bytes. Anything after the last
