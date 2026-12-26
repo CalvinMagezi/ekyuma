@@ -4,6 +4,10 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## Unreleased
+
+- Scripts can ask what size the screen is: `matchMedia` answers for a 1280 by 800 desktop. Before, every query was false, so an app chose its narrow layout.
+
 ## 0.1.10
 
 Pages that build and lay themselves out as apps do.

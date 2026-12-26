@@ -713,11 +713,128 @@ class EventTarget {
     go(n) { N('go', Number(n) || 0); },
   };
   g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: N('online'), cookieEnabled: false, webdriver: false };
+  // The window is one desktop screen that never changes, so a media query has one answer for the
+  // whole run. An answer is true, false, or null for a question not known here, which never matches,
+  // negated or not.
+  const MEDIA_SIZES = { width: 1280, height: 800, 'device-width': 1280, 'device-height': 800, resolution: 1, '-webkit-device-pixel-ratio': 1, 'aspect-ratio': 1.6, 'device-aspect-ratio': 1.6, color: 8, 'color-index': 0, monochrome: 0, grid: 0 };
+  const MEDIA_WORDS = { orientation: 'landscape', 'prefers-color-scheme': 'light', 'prefers-reduced-motion': 'no-preference', 'prefers-reduced-transparency': 'no-preference', 'prefers-contrast': 'no-preference', 'forced-colors': 'none', pointer: 'fine', 'any-pointer': 'fine', hover: 'hover', 'any-hover': 'hover', 'display-mode': 'browser', update: 'fast', scripting: 'enabled', 'color-gamut': 'srgb', 'dynamic-range': 'standard', 'overflow-block': 'scroll', 'overflow-inline': 'scroll' };
+  // How many CSS pixels one of each length is, and how many dots per pixel one of each resolution.
+  const MEDIA_LENGTHS = { px: 1, em: 16, rem: 16, ch: 8, ex: 8, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, vw: 12.8, vh: 8, vmin: 8, vmax: 12.8 };
+  const MEDIA_DENSITIES = { dppx: 1, x: 1, dpi: 1 / 96, dpcm: 2.54 / 96 };
+  const known = (table, name) => Object.prototype.hasOwnProperty.call(table, name);
+  // NaN for a value the feature does not take: a length needs its unit, a count must have none.
+  function mediaNumber(name, value) {
+    const ratio = name.endsWith('aspect-ratio') && /^(\d*\.?\d+)\s*\/\s*(\d*\.?\d+)$/.exec(value);
+    if (ratio) return Number(ratio[1]) / Number(ratio[2]);
+    const m = /^([+-]?(?:\d*\.)?\d+(?:e[+-]?\d+)?)([a-z]*)$/.exec(value);
+    if (!m) return NaN;
+    const n = Number(m[1]), unit = m[2];
+    const units = name.endsWith('width') || name.endsWith('height') ? MEDIA_LENGTHS : name === 'resolution' ? MEDIA_DENSITIES : null;
+    if (!units) return unit ? NaN : n;
+    if (known(units, unit)) return n * units[unit];
+    return !unit && n === 0 ? 0 : NaN;
+  }
+  function mediaCompare(name, op, value) {
+    if (!known(MEDIA_SIZES, name)) return null;
+    const have = MEDIA_SIZES[name], want = mediaNumber(name, value);
+    if (Number.isNaN(want)) return null;
+    return op === '>=' ? have >= want : op === '<=' ? have <= want : op === '>' ? have > want : op === '<' ? have < want : have === want;
+  }
+  function mediaFeature(text) {
+    const colon = text.indexOf(':');
+    if (colon >= 0) {
+      let name = text.slice(0, colon).trim();
+      const value = text.slice(colon + 1).trim();
+      const bound = /^(-webkit-)?(min|max)-(.*)$/.exec(name);
+      if (bound) return mediaCompare((bound[1] || '') + bound[3], bound[2] === 'min' ? '>=' : '<=', value);
+      if (known(MEDIA_SIZES, name)) return mediaCompare(name, '=', value);
+      return known(MEDIA_WORDS, name) ? MEDIA_WORDS[name] === value : null;
+    }
+    const parts = text.split(/\s*(<=|>=|<|>|=)\s*/);
+    if (parts.length === 1) {
+      const name = parts[0];
+      if (known(MEDIA_SIZES, name)) return MEDIA_SIZES[name] !== 0;
+      return known(MEDIA_WORDS, name) ? MEDIA_WORDS[name] !== 'none' && MEDIA_WORDS[name] !== 'no-preference' : null;
+    }
+    // Ranges: `width >= 40em`, `40em <= width`, `400px < width <= 700px`.
+    const flip = { '<': '>', '>': '<', '<=': '>=', '>=': '<=', '=': '=' };
+    if (parts.length === 3) {
+      return known(MEDIA_SIZES, parts[0]) ? mediaCompare(parts[0], parts[1], parts[2]) : mediaCompare(parts[2], flip[parts[1]], parts[0]);
+    }
+    if (parts.length !== 5 || parts[1][0] !== parts[3][0] || parts[1] === '=') return null;
+    return mediaAll([mediaCompare(parts[2], flip[parts[1]], parts[0]), mediaCompare(parts[2], parts[3], parts[4])]);
+  }
+  const mediaAll = (list) => (list.includes(false) ? false : list.includes(null) ? null : true);
+  const mediaAny = (list) => (list.includes(true) ? true : list.includes(null) ? null : false);
+  const mediaNot = (answer) => (answer === null ? null : !answer);
+  // Words and bracketed groups, a group without its own brackets.
+  function mediaTokens(text) {
+    const tokens = [];
+    let depth = 0, held = '';
+    const word = () => { for (const w of held.split(/\s+/)) if (w) tokens.push({ word: w }); held = ''; };
+    for (const c of text) {
+      // `and(` is a function to CSS, not the word and a group.
+      if (c === '(') { if (depth === 0) { if (/[^\s)]$/.test(held)) return null; word(); } else held += c; depth += 1; }
+      else if (c === ')') { depth -= 1; if (depth < 0) return null; if (depth === 0) { tokens.push({ group: held.trim() }); held = ''; } else held += c; }
+      else held += c;
+    }
+    if (depth !== 0) return null;
+    word();
+    return tokens;
+  }
+  // `(a) and (b)`, `(a) or (b)`, `not (a)`: never `and` and `or` side by side.
+  function mediaCondition(tokens, deep) {
+    if (!tokens || !tokens.length || deep > 8) return null;
+    const one = (t) => {
+      if (!t || t.group === undefined) return null;
+      return t.group.startsWith('(') || t.group.startsWith('not ') ? mediaCondition(mediaTokens(t.group), deep + 1) : mediaFeature(t.group);
+    };
+    if (tokens[0].word === 'not') return tokens.length === 2 ? mediaNot(one(tokens[1])) : null;
+    const joiner = tokens.length > 1 ? tokens[1].word : 'and';
+    if (joiner !== 'and' && joiner !== 'or') return null;
+    const answers = [];
+    for (let i = 0; i < tokens.length; i += 2) {
+      if (i && tokens[i - 1].word !== joiner) return null;
+      answers.push(one(tokens[i]));
+    }
+    return joiner === 'and' ? mediaAll(answers) : mediaAny(answers);
+  }
+  function mediaQuery(text) {
+    const tokens = mediaTokens(text);
+    if (!tokens) return null;
+    let at = 0, negate = false;
+    if (tokens[at] && (tokens[at].word === 'not' || tokens[at].word === 'only') && tokens[at + 1] && tokens[at + 1].word !== undefined) {
+      negate = tokens[at].word === 'not';
+      at += 1;
+    }
+    if (!tokens[at] || tokens[at].word === undefined || tokens[at].word === 'not') return mediaCondition(tokens.slice(at), 0);
+    if (['and', 'or', 'only', 'layer'].includes(tokens[at].word)) return null;
+    const type = tokens[at].word === 'screen' || tokens[at].word === 'all';
+    const rest = tokens.slice(at + 1);
+    let answer = type;
+    // After a media type only `and` may follow.
+    if (rest.length) answer = rest[0].word === 'and' && !rest.some((t) => t.word === 'or') ? mediaAll([type, mediaCondition(rest.slice(1), 0)]) : null;
+    return negate ? mediaNot(answer) : answer;
+  }
+  class MediaQueryList {
+    constructor(media) {
+      this.media = String(media);
+      const text = this.media.slice(0, 1000).replace(/\/\*[\s\S]*?\*\//g, ' ').toLowerCase().trim();
+      // A comma means "or". An empty query matches.
+      this.matches = !text || text.split(',').some((q) => mediaQuery(q.trim()) === true);
+      this.onchange = null;
+    }
+    addEventListener() {}
+    removeEventListener() {}
+    addListener() {}
+    removeListener() {}
+  }
   g.screen = { width: 1280, height: 800, availWidth: 1280, availHeight: 800, colorDepth: 24 };
   g.innerWidth = 1280; g.innerHeight = 800; g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
   g.scrollTo = g.scroll = g.scrollBy = g.focus = g.blur = () => {};
   g.getComputedStyle = () => ({ getPropertyValue: () => '', display: '', visibility: '' });
-  g.matchMedia = (q) => ({ matches: false, media: String(q), addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
+  g.MediaQueryList = MediaQueryList;
+  g.matchMedia = (q) => new MediaQueryList(q);
   g.MutationObserver = MutationObserver;
   g.WebKitMutationObserver = MutationObserver;
   // Only the one shape of question htmx asks: elements with an attribute starting with a prefix.
