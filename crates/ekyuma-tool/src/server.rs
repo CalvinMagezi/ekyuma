@@ -86,6 +86,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::TooManyTries => "too_many_tries".to_owned(),
         ActError::PageMoved => "page_moved".to_owned(),
         ActError::NotSent => "not_sent".to_owned(),
+        ActError::Worker(_) => "service_worker".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())

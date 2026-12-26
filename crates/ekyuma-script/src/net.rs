@@ -2,6 +2,7 @@
 //! no sockets; the host's implementation of [`Net`] is where the policy door, the cookie jar and the
 //! secret rules apply.
 
+use crate::worker::{MAX_WORKER_BODY, PageCall, PageEvent};
 use crate::{STATE, ScriptRuntime, clip, clip_error};
 use boa_engine::{JsString, JsValue, js_string};
 
@@ -74,6 +75,17 @@ pub trait Net {
     fn ws_any_open(&self) -> bool {
         false
     }
+
+    /// The page asked something of service workers. `Err` is what its promise is refused with.
+    fn worker_call(&mut self, call: PageCall) -> Result<(), String> {
+        let _ = call;
+        Err("Service workers are not available here".to_owned())
+    }
+
+    /// What workers have to tell the page since last asked.
+    fn worker_events(&mut self) -> Vec<PageEvent> {
+        Vec::new()
+    }
 }
 
 /// A socket call a page made, waiting for the host.
@@ -112,10 +124,18 @@ impl ScriptRuntime {
                 .with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").pending));
             let sockets =
                 STATE.with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").ws_ops));
+            let calls = STATE
+                .with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").host_calls));
             let mut heard = false;
             for op in sockets {
                 heard |= self.run_ws_op(op, net);
             }
+            for (id, call) in calls {
+                let result = net.worker_call(call);
+                self.worker_answer(id, result);
+                heard = true;
+            }
+            heard |= self.worker_news(net);
             if batch.is_empty() && !heard {
                 return;
             }
@@ -129,6 +149,64 @@ impl ScriptRuntime {
             }
         }
         self.note_error("a page kept making requests; the runtime stopped answering");
+    }
+
+    fn worker_answer(&mut self, id: u32, result: Result<(), String>) {
+        let (ok, message) = match result {
+            Ok(()) => (true, String::new()),
+            Err(e) => (false, clip(&e)),
+        };
+        let args = [
+            JsValue::from(f64::from(id)),
+            JsValue::from(ok),
+            js_str(&message),
+        ];
+        self.call_api("workerAnswer", &args);
+    }
+
+    /// Tell the page what its worker did. Returns whether there was anything.
+    fn worker_news(&mut self, net: &mut dyn Net) -> bool {
+        let events = net.worker_events();
+        let empty = String::new();
+        for event in &events {
+            let (kind, a, b) = match event {
+                PageEvent::Controller(Some((script, scope))) => ("controller", script, scope),
+                PageEvent::Controller(None) => ("controller", &empty, &empty),
+                PageEvent::Waiting { script, scope } => ("waiting", script, scope),
+                PageEvent::Activated { script, scope } => ("activated", script, scope),
+                PageEvent::Message(data) => ("message", data, &empty),
+            };
+            self.call_api("workerEvent", &[js_str(kind), js_str(a), js_str(b)]);
+        }
+        !events.is_empty()
+    }
+
+    /// Call `__ek[name](...args)`, noting what it throws.
+    pub(crate) fn call_api(&mut self, name: &str, args: &[JsValue]) {
+        let call = (|| {
+            let api = self
+                .ctx
+                .global_object()
+                .get(js_string!("__ek"), &mut self.ctx)?;
+            let api = api.as_object().ok_or_else(|| {
+                boa_engine::JsError::from(boa_engine::JsNativeError::typ().with_message("no api"))
+            })?;
+            let f = api.get(JsString::from(name), &mut self.ctx)?;
+            // A page that is not secure has nothing to hear about workers.
+            match f.as_callable() {
+                Some(f) => f.call(&JsValue::from(api.clone()), args, &mut self.ctx),
+                None => Ok(JsValue::undefined()),
+            }
+        })();
+        if let Err(e) = call {
+            self.note_error(&clip_error(&e.to_string()));
+        }
+    }
+
+    /// Tell the page what has happened beside it: its worker did something.
+    pub fn catch_up(&mut self, net: &mut dyn Net) -> crate::Report {
+        self.pump(net);
+        self.take_report()
     }
 
     /// Do one socket call the page made and tell the page what came of it. Returns whether the page
@@ -230,34 +308,19 @@ impl ScriptRuntime {
                 JsValue::undefined(),
             ],
         };
-        let call = (|| {
-            let api = self
-                .ctx
-                .global_object()
-                .get(js_string!("__ek"), &mut self.ctx)?;
-            let api = api.as_object().ok_or_else(|| {
-                boa_engine::JsError::from(boa_engine::JsNativeError::typ().with_message("no api"))
-            })?;
-            let f = api.get(js_string!("wsEvent"), &mut self.ctx)?;
-            let f = f.as_callable().ok_or_else(|| {
-                boa_engine::JsError::from(
-                    boa_engine::JsNativeError::typ().with_message("no wsEvent"),
-                )
-            })?;
-            f.call(&JsValue::from(api.clone()), &args, &mut self.ctx)
-        })();
-        if let Err(e) = call {
-            self.note_error(&clip_error(&e.to_string()));
-        }
+        self.call_api("wsEvent", &args);
     }
 
     fn deliver(&mut self, id: u32, result: Result<FetchResponse, String>) {
+        // A worker reads an app's whole files to keep them.
+        let worker = STATE.with(|s| s.borrow().as_ref().is_some_and(|b| b.worker.is_some()));
+        let max = if worker { MAX_WORKER_BODY } else { MAX_BODY };
         let (ok, status, body, url, headers) = match result {
-            Ok(r) if r.body.len() <= MAX_BODY => (true, r.status, r.body, r.url, r.headers),
+            Ok(r) if r.body.len() <= max => (true, r.status, r.body, r.url, r.headers),
             Ok(_) => (
                 false,
                 0,
-                "the response is larger than 1 MB".to_owned(),
+                format!("the response is larger than {} MB", max / (1024 * 1024)),
                 String::new(),
                 Vec::new(),
             ),
@@ -276,28 +339,10 @@ impl ScriptRuntime {
             js_str(&url),
             headers.into(),
         ];
-        let call = (|| {
-            let api = self
-                .ctx
-                .global_object()
-                .get(js_string!("__ek"), &mut self.ctx)?;
-            let api = api.as_object().ok_or_else(|| {
-                boa_engine::JsError::from(boa_engine::JsNativeError::typ().with_message("no api"))
-            })?;
-            let f = api.get(js_string!("deliver"), &mut self.ctx)?;
-            let f = f.as_callable().ok_or_else(|| {
-                boa_engine::JsError::from(
-                    boa_engine::JsNativeError::typ().with_message("no deliver"),
-                )
-            })?;
-            f.call(&JsValue::from(api.clone()), &args, &mut self.ctx)
-        })();
-        if let Err(e) = call {
-            self.note_error(&clip_error(&e.to_string()));
-        }
+        self.call_api("deliver", &args);
     }
 }
 
-fn js_str(s: &str) -> JsValue {
+pub(crate) fn js_str(s: &str) -> JsValue {
     JsValue::from(JsString::from(s))
 }

@@ -1,0 +1,424 @@
+//! Service workers. A worker is a runtime of its own with no document (`sw.js`), alive beside the
+//! page's and asked about the page's requests. The host decides when; this runs it.
+//!
+//! One runtime owns the thread's [`STATE`] at a time, so a worker keeps its own state aside and
+//! puts it there for as long as it runs.
+
+use boa_engine::object::builtins::JsArray;
+use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue};
+use url::Url;
+
+use crate::cache::CacheHandle;
+use crate::net::js_str;
+use crate::{Config, Net, Report, STATE, ScriptError, ScriptRuntime, State};
+
+/// The most virtual time a worker is given to answer one event.
+const MAX_WAIT_MS: u32 = 30_000;
+/// The largest reply a worker may read, so that it can cache an app's files.
+pub(crate) const MAX_WORKER_BODY: usize = 8 * 1024 * 1024;
+/// The most messages one event may post.
+const MAX_POSTS: usize = 100;
+
+/// What a page asks the host to do about workers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageCall {
+    Register {
+        script: String,
+        scope: String,
+    },
+    /// `registration.update()`: fetch the script again.
+    Update {
+        scope: String,
+    },
+    Unregister {
+        scope: String,
+    },
+    /// `postMessage` to a worker of the registration at `scope`, the waiting one when `waiting`.
+    /// `data` is a structured clone as text.
+    Post {
+        scope: String,
+        waiting: bool,
+        data: String,
+    },
+}
+
+/// What the host tells a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageEvent {
+    /// The registration that now controls the page, as `(script, scope)`.
+    Controller(Option<(String, String)>),
+    /// A newer worker of a registration installed and is waiting.
+    Waiting {
+        script: String,
+        scope: String,
+    },
+    /// A worker of a registration became the active one.
+    Activated {
+        script: String,
+        scope: String,
+    },
+    Message(String),
+}
+
+/// A request put to a worker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerRequest {
+    pub url: String,
+    pub method: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+    /// `navigate`, `cors` or `no-cors`.
+    pub mode: &'static str,
+    pub destination: &'static str,
+}
+
+/// What the worker said to a request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Answer {
+    /// It left the request alone.
+    Network,
+    Response {
+        url: String,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: String,
+    },
+    Failed(String),
+}
+
+/// What a runtime knows of service workers and their caches. The host keeps all of it: a runtime
+/// lives only as long as its page or its worker.
+#[derive(Debug, Clone, Default)]
+pub struct Service {
+    /// The origin's Cache Storage. `None` for an origin that is not secure, which has neither caches
+    /// nor workers.
+    pub caches: Option<CacheHandle>,
+    /// The origin's registrations.
+    pub known: Vec<Known>,
+    /// The scope of the registration that controls this page.
+    pub controller: Option<String>,
+    /// Set when the runtime is a worker rather than a page.
+    pub worker: Option<WorkerId>,
+}
+
+/// A registration a page is told of.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Known {
+    pub script: String,
+    pub scope: String,
+    /// A newer worker has installed and is waiting to take over.
+    pub waiting: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkerId {
+    pub script: String,
+    pub scope: String,
+}
+
+/// Which worker a runtime is, and what it has said so far.
+#[derive(Debug, Clone, Default)]
+pub struct WorkerState {
+    pub scope: String,
+    pub script: String,
+    /// The page's address, when there is a page.
+    pub(crate) client: Option<String>,
+    pub(crate) posts: Vec<String>,
+    pub(crate) skip: bool,
+    pub(crate) claim: bool,
+    pub(crate) done: Option<(u32, Done)>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum Done {
+    Ok,
+    Failed(String),
+    Answer(Answer),
+}
+
+fn text(args: &[JsValue], i: usize) -> String {
+    args.get(i)
+        .and_then(JsValue::as_string)
+        .map(|s| s.to_std_string_lossy())
+        .unwrap_or_default()
+}
+
+fn pairs(args: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<Vec<(String, String)>> {
+    let Some(obj) = args.get(i).and_then(JsValue::as_object) else {
+        return Ok(Vec::new());
+    };
+    let array = JsArray::from_object(obj)?;
+    let len = array.length(ctx)?.min(400);
+    let mut flat = Vec::new();
+    for n in 0..len {
+        let v = array.get(n, ctx)?;
+        flat.push(
+            v.as_string()
+                .map(|s| s.to_std_string_lossy())
+                .unwrap_or_default(),
+        );
+    }
+    Ok(flat
+        .chunks_exact(2)
+        .map(|p| (p[0].clone(), p[1].clone()))
+        .collect())
+}
+
+/// `__ek('sw', verb, ...)`, for a worker runtime only.
+pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let verb = text(args, 1);
+    // Arrays are read before the state is borrowed.
+    let headers = if verb == "done" && text(args, 3) == "response" {
+        pairs(args, 7, ctx)?
+    } else {
+        Vec::new()
+    };
+    STATE.with(|s| {
+        let mut b = s.borrow_mut();
+        let st = b.as_mut().expect("state");
+        let Some(worker) = st.worker.as_mut() else {
+            return Err(JsNativeError::typ().with_message("not a worker").into());
+        };
+        let string = |s: &str| Ok(JsValue::from(JsString::from(s)));
+        match verb.as_str() {
+            "scope" => string(&worker.scope),
+            "script" => string(&worker.script),
+            "client" => string(worker.client.as_deref().unwrap_or("")),
+            "skip" => {
+                worker.skip = true;
+                Ok(JsValue::undefined())
+            }
+            "claim" => {
+                worker.claim = true;
+                Ok(JsValue::undefined())
+            }
+            "post" => {
+                if worker.posts.len() < MAX_POSTS {
+                    worker.posts.push(text(args, 2));
+                }
+                Ok(JsValue::undefined())
+            }
+            "done" => {
+                let id = args.get(2).and_then(JsValue::as_number).unwrap_or(0.0) as u32;
+                let done = match text(args, 3).as_str() {
+                    "ok" => Done::Ok,
+                    "network" => Done::Answer(Answer::Network),
+                    "response" => Done::Answer(Answer::Response {
+                        url: text(args, 4),
+                        status: args.get(5).and_then(JsValue::as_number).unwrap_or(200.0) as u16,
+                        headers,
+                        body: text(args, 8),
+                    }),
+                    _ => Done::Failed(crate::clip(&text(args, 4))),
+                };
+                worker.done = Some((id, done));
+                Ok(JsValue::undefined())
+            }
+            _ => Ok(JsValue::undefined()),
+        }
+    })
+}
+
+/// A running service worker.
+pub struct Worker {
+    rt: Option<ScriptRuntime>,
+    parked: Option<State>,
+    next: u32,
+}
+
+fn swap(with: Option<State>) -> Option<State> {
+    STATE.with(|s| std::mem::replace(&mut *s.borrow_mut(), with))
+}
+
+impl Worker {
+    /// Start the worker at `script` with `source`. `config.service.worker` says which one it is.
+    pub fn start(
+        script: Url,
+        source: &str,
+        mut config: Config,
+        net: &mut dyn Net,
+    ) -> Result<(Self, Report), ScriptError> {
+        config.layout = None;
+        let page = swap(None);
+        let built = ekyuma_dom::parse_html("")
+            .map_err(|e| ScriptError::Shim(e.to_string()))
+            .and_then(|doc| ScriptRuntime::new(doc, script, config));
+        let rt = match built {
+            Ok(rt) => rt,
+            Err(e) => {
+                swap(page);
+                return Err(e);
+            }
+        };
+        let mut worker = Self {
+            rt: Some(rt),
+            parked: swap(page),
+            next: 0,
+        };
+        let report = worker.run(|rt| {
+            rt.eval(source);
+            rt.pump(net);
+            rt.take_report()
+        });
+        Ok((worker, report))
+    }
+
+    /// Run `f` with this worker's state in place of the page's.
+    fn run<T>(&mut self, f: impl FnOnce(&mut ScriptRuntime) -> T) -> T {
+        let page = swap(self.parked.take());
+        let out = f(self.rt.as_mut().expect("a worker has its runtime"));
+        self.parked = swap(page);
+        out
+    }
+
+    /// Call `__ek[name](id, ...args)` and run the worker until it says it is done with it, or has
+    /// nothing left that could finish it.
+    fn event(
+        &mut self,
+        name: &str,
+        args: Vec<JsValue>,
+        client: Option<&str>,
+        online: bool,
+        net: &mut dyn Net,
+    ) -> (Option<Done>, Report) {
+        self.next += 1;
+        let id = self.next;
+        self.run(|rt| {
+            STATE.with(|s| {
+                if let Some(w) = s.borrow_mut().as_mut().and_then(|s| s.worker.as_mut()) {
+                    w.client = client.map(str::to_owned);
+                    w.done = None;
+                }
+            });
+            let mut report = rt.set_online(online, net);
+            let mut all = vec![JsValue::from(f64::from(id))];
+            all.extend(args);
+            rt.call_api(name, &all);
+            let taken = || {
+                STATE.with(|s| {
+                    let mut b = s.borrow_mut();
+                    let w = b.as_mut().and_then(|s| s.worker.as_mut())?;
+                    w.done.take_if(|(at, _)| *at == id).map(|(_, d)| d)
+                })
+            };
+            let mut spent = 0;
+            let done = loop {
+                rt.pump(net);
+                if let Some(done) = taken() {
+                    break Some(done);
+                }
+                let Some(due) = rt.next_due() else {
+                    break None;
+                };
+                if spent >= MAX_WAIT_MS {
+                    break None;
+                }
+                let step = due.clamp(1, MAX_WAIT_MS - spent);
+                report.merge(rt.advance(step, net));
+                spent += step;
+            };
+            report.merge(rt.take_report());
+            (done, report)
+        })
+    }
+
+    fn lifecycle(&mut self, kind: &str, net: &mut dyn Net) -> (Result<(), String>, Report) {
+        let (done, report) = self.event("swLifecycle", vec![js_str(kind)], None, true, net);
+        let out = match done {
+            Some(Done::Ok) => Ok(()),
+            Some(Done::Failed(why)) => Err(why),
+            _ => Err(format!("{kind} never finished")),
+        };
+        (out, report)
+    }
+
+    pub fn install(&mut self, net: &mut dyn Net) -> (Result<(), String>, Report) {
+        self.lifecycle("install", net)
+    }
+
+    pub fn activate(&mut self, net: &mut dyn Net) -> (Result<(), String>, Report) {
+        self.lifecycle("activate", net)
+    }
+
+    /// Put one request to the worker's `fetch` handlers.
+    pub fn fetch(
+        &mut self,
+        request: &WorkerRequest,
+        client: Option<&str>,
+        online: bool,
+        net: &mut dyn Net,
+    ) -> (Answer, Report) {
+        let flat: Vec<JsValue> = request
+            .headers
+            .iter()
+            .flat_map(|(k, v)| [js_str(k), js_str(v)])
+            .collect();
+        let flat = self.run(|rt| rt.array(flat));
+        let args = vec![
+            js_str(&request.url),
+            js_str(&request.method),
+            flat,
+            request.body.as_deref().map_or(JsValue::null(), js_str),
+            js_str(request.mode),
+            js_str(request.destination),
+        ];
+        let (done, report) = self.event("swFetch", args, client, online, net);
+        let answer = match done {
+            Some(Done::Answer(a)) => a,
+            Some(Done::Failed(why)) => Answer::Failed(why),
+            _ => Answer::Failed("the worker never answered".to_owned()),
+        };
+        (answer, report)
+    }
+
+    /// Deliver a page's `postMessage`.
+    pub fn message(
+        &mut self,
+        data: &str,
+        client: Option<&str>,
+        online: bool,
+        net: &mut dyn Net,
+    ) -> Report {
+        self.run(|rt| {
+            STATE.with(|s| {
+                if let Some(w) = s.borrow_mut().as_mut().and_then(|s| s.worker.as_mut()) {
+                    w.client = client.map(str::to_owned);
+                }
+            });
+            let mut report = rt.set_online(online, net);
+            rt.call_api("swMessage", &[js_str(data)]);
+            rt.pump(net);
+            report.merge(rt.take_report());
+            report
+        })
+    }
+
+    fn state<T>(&mut self, f: impl FnOnce(&mut WorkerState) -> T) -> Option<T> {
+        self.parked.as_mut()?.worker.as_mut().map(f)
+    }
+
+    /// What the worker posted to the page since last asked.
+    pub fn take_posts(&mut self) -> Vec<String> {
+        self.state(|w| std::mem::take(&mut w.posts))
+            .unwrap_or_default()
+    }
+
+    /// Whether the worker asked not to wait, and to take the open page.
+    pub fn wants_to_skip_waiting(&mut self) -> bool {
+        self.state(|w| w.skip).unwrap_or_default()
+    }
+
+    pub fn take_claim(&mut self) -> bool {
+        self.state(|w| std::mem::take(&mut w.claim))
+            .unwrap_or_default()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let page = swap(self.parked.take());
+        // Dropping a runtime clears the state, which is this worker's own here.
+        drop(self.rt.take());
+        swap(page);
+    }
+}

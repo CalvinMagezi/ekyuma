@@ -1119,8 +1119,9 @@ class EventTarget {
   class Response {
     constructor(body, init) {
       init = init || {};
-      this.__body = body == null ? '' : String(body);
+      this.__body = body == null ? '' : body && body.__t !== undefined ? body.__t : String(body);
       this.status = init.status === undefined ? 200 : init.status;
+      if (this.status !== 0 && !(this.status >= 101 && this.status <= 599)) throw new RangeError('A response status is between 200 and 599');
       this.statusText = init.statusText || '';
       this.ok = this.status >= 200 && this.status < 300;
       this.headers = new Headers(init.headers);
@@ -1129,9 +1130,47 @@ class EventTarget {
       this.type = 'basic';
       this.bodyUsed = false;
     }
-    text() { this.bodyUsed = true; return Promise.resolve(this.__body); }
-    json() { this.bodyUsed = true; try { return Promise.resolve(JSON.parse(this.__body)); } catch (e) { return Promise.reject(e); } }
-    clone() { return new Response(this.__body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url }); }
+    // Enough of a stream for code that reads one: the whole body in one piece.
+    get body() {
+      if (this.__body === '') return null;
+      const whole = this.__body;
+      let done = false;
+      return {
+        __t: whole,
+        getReader: () => ({
+          read: () => {
+            this.bodyUsed = true;
+            if (done) return Promise.resolve({ done: true, value: undefined });
+            done = true;
+            return Promise.resolve({ done: false, value: new g.TextEncoder().encode(whole) });
+          },
+          cancel: () => Promise.resolve(),
+          releaseLock() {},
+        }),
+      };
+    }
+    // A body is read once, as in a browser: a worker that forgets to `clone` fails here too.
+    text() {
+      if (this.bodyUsed) return Promise.reject(new TypeError('The body was already used'));
+      this.bodyUsed = true;
+      return Promise.resolve(this.__body);
+    }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+    arrayBuffer() { return this.text().then((t) => new g.TextEncoder().encode(t).buffer); }
+    blob() { return this.text().then((t) => new g.Blob([t], { type: this.headers.get('content-type') || '' })); }
+    clone() {
+      if (this.bodyUsed) throw new TypeError('A used response cannot be cloned');
+      const r = new Response(this.__body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
+      r.type = this.type;
+      return r;
+    }
+    static json(data, init) {
+      const r = new Response(JSON.stringify(data), init);
+      if (!r.headers.has('content-type')) r.headers.set('content-type', 'application/json');
+      return r;
+    }
+    static error() { const r = new Response(null, { status: 0 }); r.type = 'error'; return r; }
+    static redirect(url, status) { return new Response(null, { status: status || 302, headers: { location: new g.URL(url, N('base')).href } }); }
     arrayBuffer() { return Promise.reject(new TypeError('binary bodies are not supported')); }
     blob() { return Promise.reject(new TypeError('binary bodies are not supported')); }
   }
@@ -1174,11 +1213,21 @@ class EventTarget {
   g.Request = class Request {
     constructor(input, init) {
       init = init || {};
-      this.url = typeof input === 'object' && input !== null && 'url' in input ? input.url : String(input);
-      this.method = String(init.method || (input && input.method) || 'GET').toUpperCase();
-      this.headers = new Headers(init.headers || (input && input.headers));
-      this.body = init.body === undefined ? (input && input.body) : init.body;
+      const from = typeof input === 'object' && input !== null && 'url' in input ? input : null;
+      this.url = from ? from.url : new URL(String(input), N('base')).href;
+      this.method = String(init.method || (from && from.method) || 'GET').toUpperCase();
+      this.headers = new Headers(init.headers || (from && from.headers));
+      this.body = init.body === undefined ? from && from.body : init.body;
+      for (const [name, usual] of [['mode', 'cors'], ['destination', ''], ['credentials', 'same-origin'], ['cache', 'default'], ['redirect', 'follow'], ['referrer', 'about:client'], ['integrity', '']]) {
+        this[name] = init[name] !== undefined ? init[name] : from && from[name] !== undefined ? from[name] : usual;
+      }
+      this.signal = init.signal || (from && from.signal) || { aborted: false, addEventListener() {}, removeEventListener() {} };
     }
+    // A worker reads the body of a request it is asked about.
+    text() { return Promise.resolve(this.body === undefined || this.body === null ? '' : String(this.body)); }
+    json() { return this.text().then((t) => JSON.parse(t)); }
+    arrayBuffer() { return this.text().then((t) => new g.TextEncoder().encode(t).buffer); }
+    clone() { return new Request(this); }
   };
   g.AbortController = class AbortController {
     constructor() { const l = []; this.signal = { aborted: false, addEventListener: (_t, f) => l.push(f), removeEventListener() {}, throwIfAborted() { if (this.aborted) throw new Error('aborted'); } }; this.__l = l; }
@@ -1476,6 +1525,11 @@ class EventTarget {
         return fired;
       },
       pending() { return timers.length; },
+      nextDue() {
+        let due = -1;
+        for (let i = 0; i < timers.length; i++) if (due < 0 || timers[i].at < due) due = timers[i].at;
+        return due < 0 ? -1 : Math.max(0, due - now);
+      },
       click(id) {
         const el = wrap(id);
         const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
@@ -1530,8 +1584,24 @@ class EventTarget {
     api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
   }
   Object.defineProperty(g, '__ek', { value: api });
-  // What idb.js, run straight after this file, needs from the host. It takes this and removes it
-  // before any page script runs.
+  // What the files run straight after this one need from the host. Each takes what it needs, and
+  // the last removes these before any page script runs.
+  Object.defineProperty(g, '__hostBridge', {
+    configurable: true,
+    value: {
+      cached: ek('secure'),
+      cache: (...a) => ek('cache', ...a),
+      call: (kind, a, b) => ek('hostcall', kind, a === undefined ? '' : String(a), b === undefined ? '' : String(b)),
+      sw: (...a) => ek('sw', ...a),
+      known: () => ek('workers'),
+      controller: () => ek('controller'),
+      scope: () => ek('sw', 'scope'),
+      script: () => ek('sw', 'script'),
+      client: () => ek('sw', 'client'),
+      base: () => ek('base'),
+      error: (m) => { ek('error', m); },
+    },
+  });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,
     value: {

@@ -92,6 +92,8 @@ pub enum ActError {
     PageMoved,
     /// Sending the sign-in form made no request.
     NotSent,
+    /// The page's service worker failed the navigation.
+    Worker(String),
 }
 
 impl fmt::Display for ActError {
@@ -134,6 +136,7 @@ impl fmt::Display for ActError {
                 f.write_str("the page moved while the login was being typed: look at the page")
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
+            ActError::Worker(why) => write!(f, "the service worker failed the navigation: {why}"),
         }
     }
 }
@@ -146,6 +149,7 @@ mod scripts;
 mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
+mod workers;
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
@@ -188,6 +192,7 @@ pub struct Session<R: Resolve> {
     storage: Vec<(String, Storage)>,
     /// The last request the connection lost, until a sign-in asks.
     lost: Option<LinkDown>,
+    workers: workers::Workers,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
     /// The stylesheets of the open page.
@@ -231,6 +236,7 @@ impl<R: Resolve> Session<R> {
             clicks_left: 0,
             storage: Vec::new(),
             lost: None,
+            workers: workers::Workers::default(),
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
@@ -353,16 +359,25 @@ impl<R: Resolve> Session<R> {
     }
 
     fn navigate(&mut self, url: &str, req: Request, arrival: Arrival) -> Result<Outcome, ActError> {
-        let page = load_request(
-            &self.connector,
-            &mut self.door,
-            url,
-            req,
-            &*self.clock,
-            &mut self.log,
-            Some(&mut self.jar),
-        )
-        .map_err(ActError::Load)?;
+        let get = req.method == Method::Get && req.body.is_empty();
+        let page = match self.served_by_worker(url, get) {
+            Some(page) => page?,
+            None => {
+                let page = load_request(
+                    &self.connector,
+                    &mut self.door,
+                    url,
+                    req,
+                    &*self.clock,
+                    &mut self.log,
+                    Some(&mut self.jar),
+                )
+                .map_err(ActError::Load)?;
+                // A redirect may have left one worker's scope for another's.
+                self.workers.control(&page.url);
+                page
+            }
+        };
         self.epoch += 1;
         let entry = history::Entry {
             url: page.url.clone(),
@@ -382,7 +397,12 @@ impl<R: Resolve> Session<R> {
         self.typed.clear();
         self.secret_fields.clear();
         self.previous = None;
+        let epoch = self.epoch;
         self.start_scripts()?;
+        // Not when the page's scripts have already moved on: the next page looks for itself.
+        if self.epoch == epoch {
+            self.look_for_newer_worker()?;
+        }
         Ok(self.outcome(true))
     }
 

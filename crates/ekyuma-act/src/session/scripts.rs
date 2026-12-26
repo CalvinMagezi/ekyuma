@@ -10,10 +10,13 @@ use ekyuma_connect::{
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
-use ekyuma_script::{Config, FetchRequest, FetchResponse, Net, Report, ScriptRuntime, WsEvent};
+use ekyuma_script::{
+    Config, FetchRequest, FetchResponse, Net, PageCall, PageEvent, Report, ScriptRuntime, WsEvent,
+};
 use ekyuma_snapshot::Value;
 use url::Url;
 
+use super::workers::Workers;
 use super::{
     ActError, Arrival, Carried, CookieJar, Outcome, Profile, Resolve, Session, origin_string,
     referer,
@@ -35,7 +38,7 @@ const LISTEN_LOAD_MS: u32 = 300;
 /// Longest one `wait` may take.
 pub const MAX_WAIT_MS: u32 = 30_000;
 /// 2026-01-01T00:00:00Z: the page's `Date` starts here, plus the run clock.
-const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
+pub(super) const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
 
 /// The placeholder a page script reads from a field that holds a secret. The host swaps it for the
 /// real value only inside a request it has checked against the profile's origins.
@@ -44,18 +47,19 @@ fn placeholder(profile: &str, label: &str, generation: u32) -> String {
 }
 
 /// What a page's network calls go through: the policy door, the lane's cookie jar and the secret rules.
-struct SessionNet<'a, R: Resolve> {
+pub(super) struct SessionNet<'a, R: Resolve> {
     connector: &'a Connector,
-    door: &'a mut Door<R>,
-    clock: &'a dyn Clock,
+    pub(super) door: &'a mut Door<R>,
+    pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
     jar: &'a mut CookieJar,
     profiles: &'a HashMap<String, Profile>,
     passwords_sent: &'a mut Vec<Option<u16>>,
     lost: &'a mut Option<LinkDown>,
     secret_gen: u32,
-    page_url: Url,
+    pub(super) page_url: Url,
     sockets: &'a mut HashMap<u32, WebSocket>,
+    pub(super) workers: &'a mut Workers,
 }
 
 /// A placeholder a page copied into its own text is shown as `[secret]`, not as private-use characters.
@@ -170,6 +174,10 @@ impl<R: Resolve> SessionNet<'_, R> {
 
 impl<R: Resolve> Net for SessionNet<'_, R> {
     fn ws_open(&mut self, id: u32, url: &str, protocols: &[String]) -> Result<String, String> {
+        // A worker's socket numbers are its own, and would collide with the page's.
+        if self.workers.busy {
+            return Err("a service worker cannot open a WebSocket here".to_owned());
+        }
         if self.sockets.len() >= MAX_SOCKETS {
             return Err("too many sockets are open".to_owned());
         }
@@ -180,6 +188,9 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
     }
 
     fn ws_send(&mut self, id: u32, data: &[u8], binary: bool) -> Result<(), String> {
+        if self.workers.busy {
+            return Err("the WebSocket is closed".to_owned());
+        }
         if self.door.link().network() == Network::Offline {
             return Err("the run is offline".to_owned());
         }
@@ -199,7 +210,9 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
     }
 
     fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
-        if let Some(ws) = self.sockets.get_mut(&id) {
+        if !self.workers.busy
+            && let Some(ws) = self.sockets.get_mut(&id)
+        {
             ws.close(if code == 1005 { 1000 } else { code }, reason);
         }
     }
@@ -282,7 +295,47 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         out
     }
 
+    fn worker_call(&mut self, call: PageCall) -> Result<(), String> {
+        match call {
+            PageCall::Register { script, scope } => self.register(&script, &scope),
+            PageCall::Update { scope } => self.update(&scope),
+            PageCall::Unregister { scope } => {
+                self.unregister(&scope);
+                Ok(())
+            }
+            PageCall::Post {
+                scope,
+                waiting,
+                data,
+            } => {
+                self.post(&scope, waiting, &data);
+                Ok(())
+            }
+        }
+    }
+
+    fn worker_events(&mut self) -> Vec<PageEvent> {
+        if self.workers.busy {
+            return Vec::new();
+        }
+        self.workers.take_events()
+    }
+
     fn fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String> {
+        if req.url.contains('\u{E000}') || req.url.contains("%EE%80%80secret") {
+            return Err("a secret cannot be put in an address".to_owned());
+        }
+        // Before any secret is put in: a worker sees only what the page's scripts saw.
+        match self.intercept(&req) {
+            Some(answer) => answer,
+            None => self.network_fetch(req),
+        }
+    }
+}
+
+impl<R: Resolve> SessionNet<'_, R> {
+    /// The request as the server gets it.
+    pub(super) fn network_fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String> {
         let url = Url::parse(&req.url).map_err(|_| "a bad address".to_owned())?;
         if url.as_str().contains("%EE%80%80secret") || req.url.contains('\u{E000}') {
             return Err("a secret cannot be put in an address".to_owned());
@@ -445,7 +498,7 @@ impl<R: Resolve> SessionNet<'_, R> {
 }
 
 impl<R: Resolve> Session<R> {
-    fn net(&mut self) -> SessionNet<'_, R> {
+    pub(super) fn net(&mut self) -> SessionNet<'_, R> {
         SessionNet {
             connector: &self.connector,
             door: &mut self.door,
@@ -462,6 +515,7 @@ impl<R: Resolve> Session<R> {
                 .map(|p| p.url.clone())
                 .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address")),
             sockets: &mut self.sockets,
+            workers: &mut self.workers,
         }
     }
 
@@ -569,8 +623,10 @@ impl<R: Resolve> Session<R> {
         let Some(page) = self.page.as_ref() else {
             return Ok(false);
         };
+        let service = self.workers.service(&page.url);
         let cfg = Config {
             layout,
+            service,
             epoch_ms: EPOCH_BASE_MS + self.clock.now_ms() as i64,
             user_agent: "Ekyuma".to_owned(),
             online: self.door.link().network() != Network::Offline,
@@ -603,7 +659,7 @@ impl<R: Resolve> Session<R> {
         self.after_scripts(report)
     }
 
-    fn console(&mut self, level: &str, text: &str) {
+    pub(super) fn console(&mut self, level: &str, text: &str) {
         let text = self.scrub(text);
         self.log.push(Event::Console {
             level: level.to_owned(),
@@ -659,6 +715,7 @@ impl<R: Resolve> Session<R> {
         for (id, c) in fields.checked {
             self.typed.insert(id, Value::Checked(c));
         }
+        self.log_workers();
         for (level, text) in &report.console {
             self.console(level, text);
         }
