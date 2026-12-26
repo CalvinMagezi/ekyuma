@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# Pre-commit hook:
+#   1. rustfmt the staged .rs files and re-stage them, so CI's fmt gate passes.
+#   2. Block personal data: scans staged changes for personal hostnames,
+#      hardcoded home paths, API keys, and other sensitive patterns.
+# commit-msg and pre-push do the same for the message and for everything a push would publish.
+# Install once per clone: ./scripts/install-hooks.sh
+
+set -euo pipefail
+
+RED='\033[0;31m'
+YELLOW='\033[0;33m'
+NC='\033[0m'
+
+# --- rustfmt -----------------------------------------------------------------
+# Formats the staged content through stdin so rustfmt does not follow
+# `mod foo;` into files that are not part of this commit. A file whose
+# working copy also has unstaged edits is not rewritten (re-staging it would
+# sweep those edits into the commit); the commit stops and says what to run.
+# EKYUMA_SKIP_FMT=1 skips this step.
+if [ "${EKYUMA_SKIP_FMT:-0}" != "1" ]; then
+    # Plain read loop, not mapfile: macOS ships bash 3.2.
+    RS_FILES=()
+    while IFS= read -r f; do
+        RS_FILES+=("$f")
+    done < <(git diff --cached --name-only --diff-filter=ACMR -- '*.rs')
+    if [ "${#RS_FILES[@]}" -gt 0 ]; then
+        if ! command -v rustfmt >/dev/null 2>&1; then
+            echo -e "${YELLOW}rustfmt not found, skipping format step (rustup component add rustfmt).${NC}"
+        else
+            EDITION=$(sed -nE 's/^edition = "([0-9]+)"/\1/p' Cargo.toml | head -1)
+            EDITION=${EDITION:-2024}
+            NEEDS_MANUAL=()
+            for f in "${RS_FILES[@]}"; do
+                staged=$(git show ":$f")
+                if ! formatted=$(printf '%s\n' "$staged" | rustfmt --edition "$EDITION" --emit stdout 2>/dev/null); then
+                    # Unparseable source: let the compiler report it, not this hook.
+                    continue
+                fi
+                [ "$formatted" = "$staged" ] && continue
+                if git diff --quiet -- "$f"; then
+                    printf '%s\n' "$formatted" > "$f"
+                    git add -- "$f"
+                    echo "rustfmt: formatted $f"
+                else
+                    NEEDS_MANUAL+=("$f")
+                fi
+            done
+            if [ "${#NEEDS_MANUAL[@]}" -gt 0 ]; then
+                echo -e "${RED}rustfmt: these files are partly staged and not formatted:${NC}"
+                printf '    %s\n' "${NEEDS_MANUAL[@]}"
+                echo "  Run: cargo fmt --all, then stage the result and commit again."
+                echo "  To skip formatting for this commit: EKYUMA_SKIP_FMT=1 git commit ..."
+                exit 1
+            fi
+        fi
+    fi
+fi
+
+# --- personal data -----------------------------------------------------------
+# What this commit adds, against the in-repo baseline, the key shapes and your own private list
+# ($EKYUMA_DENYLIST or ~/.config/ekyuma/denylist: one extended regex per line, outside the
+# repo). The findings name files, never what was found.
+
+root=$(git rev-parse --show-toplevel)
+# A merge stages everything the other side already published. The push reads what the merge itself
+# changed.
+if [ ! -e "$(git rev-parse --git-path MERGE_HEAD)" ] && ! bash "$root/scripts/personal-data-scan.sh" --staged; then
+    echo -e "${RED}Commit blocked. Take the personal data or the key out first.${NC}"
+    echo "  Machine-specific values belong in an environment variable or a .example file."
+    echo "  A made-up key in a test: put gitleaks:allow in a comment on its line."
+    exit 1
+fi
+

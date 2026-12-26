@@ -1,2 +1,3 @@
 /target
 *.png.new
+__pycache__/
