@@ -22,7 +22,8 @@ impl std::error::Error for SelectorError {}
 enum Test {
     Id(String),
     Class(String),
-    Attr(String, Option<(Op, String)>),
+    /// The name, and what the value must be: the last is `[a=v i]`, which ignores ASCII case.
+    Attr(String, Option<(Op, String, bool)>),
     FirstChild,
     LastChild,
     Not(Vec<Test>),
@@ -149,7 +150,13 @@ impl P<'_> {
                         _ => self.ident()?,
                     };
                     self.ws();
-                    value = Some((op, v));
+                    let mut any_case = false;
+                    if let Some(flag @ ('i' | 'I' | 's' | 'S')) = self.peek() {
+                        any_case = matches!(flag, 'i' | 'I');
+                        self.i += 1;
+                        self.ws();
+                    }
+                    value = Some((op, v, any_case));
                 }
                 if self.peek() != Some(']') {
                     return self.err();
@@ -263,12 +270,22 @@ fn match_test(doc: &Document, t: &Test, id: NodeId) -> bool {
             .attr("class")
             .is_some_and(|c| c.split_ascii_whitespace().any(|w| w == v)),
         Test::Attr(name, None) => e.has_attr(name),
-        Test::Attr(name, Some((op, v))) => e.attr(name).is_some_and(|a| match op {
-            Op::Eq => a == v,
-            Op::Prefix => !v.is_empty() && a.starts_with(v.as_str()),
-            Op::Suffix => !v.is_empty() && a.ends_with(v.as_str()),
-            Op::Contains => !v.is_empty() && a.contains(v.as_str()),
-            Op::Word => a.split_ascii_whitespace().any(|w| w == v),
+        Test::Attr(name, Some((op, v, any_case))) => e.attr(name).is_some_and(|a| {
+            let fold = |s: &str| {
+                if *any_case {
+                    s.to_ascii_lowercase()
+                } else {
+                    s.to_owned()
+                }
+            };
+            let (a, v) = (fold(a), fold(v));
+            match op {
+                Op::Eq => a == v,
+                Op::Prefix => !v.is_empty() && a.starts_with(&v),
+                Op::Suffix => !v.is_empty() && a.ends_with(&v),
+                Op::Contains => !v.is_empty() && a.contains(&v),
+                Op::Word => a.split_ascii_whitespace().any(|w| w == v),
+            }
         }),
         Test::FirstChild => !prev_element(doc, id),
         Test::LastChild => !next_element(doc, id),

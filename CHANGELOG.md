@@ -4,6 +4,12 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## Unreleased
+
+- Pages built with Alpine, htmx and Stimulus work. `MutationObserver` reports changes to the page. Before, it accepted a watcher and never told it anything.
+- `<template>` has `content`, and copies keep what is inside it. `createDocumentFragment` gives a real fragment. Before, Alpine's lists and conditions stayed empty.
+- One request object no longer hears another's events, `[name=value i]` selectors work, and htmx's attribute lookup is answered.
+
 ## 0.1.9
 
 Single-page apps, and less data.

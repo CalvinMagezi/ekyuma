@@ -277,6 +277,7 @@ fn dispatch(
                 NodeKind::Element(_) => 1,
                 NodeKind::Text(_) => 3,
                 NodeKind::Comment(_) => 8,
+                NodeKind::Document if st.doc.is_fragment(n) => 11,
                 NodeKind::Document => 9,
                 NodeKind::Doctype { .. } => 10,
                 NodeKind::ProcessingInstruction => 7,
@@ -297,6 +298,8 @@ fn dispatch(
         }
         "textnode" => Ok(opt(Some(st.doc.create_text(&one()).map_err(edit_err)?))),
         "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),
+        "fragment" => Ok(opt(Some(st.doc.create_fragment().map_err(edit_err)?))),
+        "content" => Ok(opt(st.doc.template_contents(node(args, 1, st)?))),
         "append" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
             st.doc.append_child(p, c).map_err(edit_err)?;
@@ -361,7 +364,7 @@ fn dispatch(
             let n = node(args, 1, st)?;
             st.doc.set_inner_html(n, &two()).map_err(edit_err)?;
             // Scripts made by innerHTML never run, as in a browser.
-            for d in st.doc.descendants(n) {
+            for d in st.doc.descendants_and_templates(n) {
                 if st.doc.tag(d) == Some("script") {
                     st.no_run.insert(d.0);
                 }

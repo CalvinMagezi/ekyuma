@@ -909,3 +909,199 @@ document.getElementById('o').textContent = [
         "2026-12-09T02:10:52.000Z|true|1796782252702|true|string|02:56 AM|December 9|Invalid Date"
     );
 }
+
+/// Runs `script` over a small page and returns what it wrote into `#o`.
+fn wrote(script: &str) -> String {
+    let (rt, r) = run(&format!(
+        "<body><p id=o></p><div id=d><p id=a class=x>one</p></div><template id=t><li>item</li><template><b>deep</b></template></template>\
+         <script>const out = []; const $ = (s) => document.querySelector(s); const say = () => {{ $('#o').textContent = out.join(' | '); }}; {script}</script></body>"
+    ));
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    text_of(&rt, "o")
+}
+
+#[test]
+fn a_watcher_is_told_of_nodes_added_and_taken_away() {
+    let out = wrote(
+        "new MutationObserver((list) => { for (const r of list) out.push(r.type + ' ' + r.target.id + ' +' + [...r.addedNodes].map((n) => n.nodeName) + ' -' + [...r.removedNodes].map((n) => n.nodeName)); say(); })\
+         .observe($('#d'), { childList: true });\
+         const s = document.createElement('span'); $('#d').appendChild(s); s.remove(); $('#a').textContent = 'not watched: no subtree'; $('#d').innerHTML = '<i></i>';",
+    );
+    assert_eq!(
+        out,
+        "childList d +SPAN - | childList d + -SPAN | childList d +I -P"
+    );
+}
+
+#[test]
+fn a_watcher_of_a_subtree_hears_of_attributes_and_text() {
+    let out = wrote(
+        "new MutationObserver((list) => { for (const r of list) out.push(r.type + ' ' + r.attributeName + ' ' + r.oldValue); say(); })\
+         .observe($('#d'), { subtree: true, attributeOldValue: true, attributeFilter: ['class'], characterDataOldValue: true });\
+         const a = $('#a'); a.setAttribute('title', 'filtered out'); a.classList.add('y'); a.firstChild.nodeValue = 'two';",
+    );
+    assert_eq!(out, "attributes class x | characterData null one");
+}
+
+#[test]
+fn a_watcher_that_stops_hears_no_more_and_can_take_what_is_waiting() {
+    let out = wrote(
+        "const mo = new MutationObserver(() => { out.push('told'); say(); }); mo.observe($('#d'), { childList: true });\
+         $('#d').appendChild(document.createElement('b')); out.push('took ' + mo.takeRecords().length); mo.disconnect();\
+         $('#d').appendChild(document.createElement('b')); say();\
+         try { mo.observe($('#d'), {}); } catch (e) { out.push(e.name); say(); }",
+    );
+    assert_eq!(out, "took 1 | TypeError");
+}
+
+#[test]
+fn a_watcher_that_changes_what_it_watches_is_cut_off() {
+    let (_rt, r) = run(
+        "<body><div id=d></div><script>new MutationObserver(() => { document.getElementById('d').appendChild(document.createElement('i')); })\
+         .observe(document.getElementById('d'), { childList: true }); document.getElementById('d').appendChild(document.createElement('i'));</script></body>",
+    );
+    assert!(
+        r.errors.iter().any(|e| e.contains("kept changing")),
+        "{:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn what_is_in_a_template_is_its_content_and_copies_with_it() {
+    let out = wrote(
+        "const t = $('#t'); out.push(t.children.length + ' ' + t.content.nodeType + ' ' + t.content.children.length);\
+         const copy = t.content.cloneNode(true); out.push(copy.querySelector('template').content.querySelector('b').textContent);\
+         $('#d').appendChild(copy); out.push($('#d').children.length + ' left ' + copy.childNodes.length + ' still ' + t.content.children.length);\
+         const made = document.createElement('template'); made.innerHTML = '<tr><td>cell</td></tr>'; out.push(made.content.firstChild.tagName + ' ' + made.innerHTML);\
+         $('#d').innerHTML = '<template><u>kept</u></template>'; out.push($('#d').innerHTML); say();",
+    );
+    assert_eq!(
+        out,
+        "0 11 2 | deep | 3 left 0 still 2 | TR <tr><td>cell</td></tr> | <template><u>kept</u></template>"
+    );
+}
+
+#[test]
+fn a_template_cannot_be_put_inside_its_own_content() {
+    let out = wrote(
+        "const t = $('#t'); for (const into of [t.content, t.content.querySelector('template').content]) {\
+         try { into.appendChild(t); out.push('LET'); } catch (e) { out.push('refused'); } }\
+         const f = document.createDocumentFragment(); try { f.appendChild(f); } catch (e) {} out.push(t.outerHTML.length > 0); say();",
+    );
+    assert_eq!(out, "refused | refused | true");
+}
+
+#[test]
+fn a_fragment_moves_what_it_holds_and_the_watcher_hears_it() {
+    let out = wrote(
+        "new MutationObserver((list) => { out.push(list.map((r) => r.target.id + ':' + r.addedNodes.length).join()); say(); }).observe($('#d'), { childList: true });\
+         const f = document.createDocumentFragment(); f.append(document.createElement('i'), document.createElement('b'));\
+         $('#d').insertBefore(f, $('#a')); out.push($('#d').firstElementChild.tagName + ' ' + f.childNodes.length);",
+    );
+    assert_eq!(out, "I 0 | d:2");
+}
+
+#[test]
+fn one_target_does_not_hear_another_s_events() {
+    let out = wrote(
+        "const a = new XMLHttpRequest(); const b = new XMLHttpRequest();\
+         a.addEventListener('ping', () => out.push('a')); b.addEventListener('ping', () => out.push('b'));\
+         a.upload.addEventListener('ping', () => out.push('upload'));\
+         b.dispatchEvent(new Event('ping')); say();",
+    );
+    assert_eq!(out, "b");
+}
+
+#[test]
+fn an_attribute_selector_can_ignore_case_and_htmx_s_lookup_is_answered() {
+    let out = wrote(
+        "out.push(document.querySelectorAll('[class=\"X\" i]').length + ' ' + document.querySelectorAll('[class=\"X\"]').length);\
+         $('#a').setAttribute('hx-on:click', 'x');\
+         const q = new XPathEvaluator().createExpression('.//*[@*[ starts-with(name(), \"hx-on:\") or starts-with(name(), \"data-hx-on:\")]]');\
+         const it = q.evaluate(document.body); out.push(it.iterateNext().id + ' ' + it.iterateNext());\
+         try { new XPathEvaluator().createExpression('//a'); } catch (e) { out.push(e.name); } say();",
+    );
+    assert_eq!(out, "1 0 | a null | NotSupportedError");
+}
+
+#[test]
+fn a_range_s_fragment_holds_its_nodes() {
+    let out = wrote(
+        "const f = document.createRange().createContextualFragment('<b id=cf>hi</b>'); out.push(f.nodeName + ' ' + (Node.DOCUMENT_FRAGMENT_NODE === f.nodeType));\
+         $('#d').appendChild(f); out.push(document.getElementById('cf').textContent); say();",
+    );
+    assert_eq!(out, "#document-fragment true | hi");
+}
+
+/// A watcher that only listens is told however often the page changes.
+#[test]
+fn a_watcher_that_changes_nothing_is_not_cut_off() {
+    let out = wrote(
+        "let n = 0; new MutationObserver((list) => { n += list.length; }).observe($('#d'), { childList: true });\
+         (async () => { for (let i = 0; i < 1200; i++) { $('#d').appendChild(document.createElement('i')); await null; } out.push(n); say(); })();",
+    );
+    assert_eq!(out, "1200");
+}
+
+#[test]
+fn a_page_s_own_clicks_do_not_start_the_count_again() {
+    let (_rt, r) = run(
+        "<body><div id=d></div><script>let n = 0; const d = document.getElementById('d');\
+         new MutationObserver(() => { if (n++ < 5000) { d.setAttribute('a', n); d.click(); } }).observe(d, { attributes: true }); d.setAttribute('a', '0');</script></body>",
+    );
+    assert!(
+        r.errors.iter().any(|e| e.contains("kept changing")),
+        "{:?}",
+        r.errors
+    );
+}
+
+/// A script stopped mid-way takes the queued telling with it. The next call starts again.
+#[test]
+fn a_stopped_script_does_not_silence_watchers_for_good() {
+    let (mut rt, _) = run(
+        "<body><p id=o></p><div id=d></div><button id=b></button><script>const d = document.getElementById('d');\
+         new MutationObserver(() => { document.getElementById('o').textContent = 'told'; }).observe(d, { childList: true });\
+         document.getElementById('b').onclick = () => d.appendChild(document.createElement('i'));\
+         Promise.resolve().then(() => { for (;;) {} }); d.appendChild(document.createElement('i'));</script></body>",
+    );
+    let button = by_id(&rt, "b");
+    rt.click(button, &mut no_net());
+    assert_eq!(text_of(&rt, "o"), "told");
+}
+
+#[test]
+fn templates_count_towards_how_deep_a_tree_goes() {
+    let (_rt, r) = run(
+        "<body><p id=o></p><script>let at = document.body; let got = 'no limit';\
+         try { for (let i = 0; i < 5000; i++) { const t = document.createElement('template'); at.appendChild(t); at = t.content; } } catch (e) { got = 'stopped'; }\
+         document.getElementById('o').textContent = got;</script></body>",
+    );
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&_rt, "o"), "stopped");
+}
+
+/// A watcher that writes after an `await` has nothing queued when its telling ends.
+#[test]
+fn a_watcher_that_feeds_itself_later_is_cut_off_too() {
+    let (_rt, r) = run(
+        "<body><div id=d></div><script>const d = document.getElementById('d'); let n = 0;\
+         new MutationObserver(async () => { await null; if (n < 30000) d.setAttribute('a', ++n); }).observe(d, { attributes: true }); d.setAttribute('a', '0');</script></body>",
+    );
+    assert!(
+        r.errors.iter().any(|e| e.contains("kept changing")),
+        "{:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn a_listener_can_be_put_where_it_never_could_be_heard() {
+    let out = wrote(
+        "const f = () => {}; Element.prototype.onwheel = null; HTMLElement.prototype.addEventListener('x', f);\
+         const add = document.addEventListener; add('x', f); EventTarget.prototype.addEventListener.call(undefined, 'y', f);\
+         new Text('a').onclick = f; out.push('fine'); say();",
+    );
+    assert_eq!(out, "fine");
+}

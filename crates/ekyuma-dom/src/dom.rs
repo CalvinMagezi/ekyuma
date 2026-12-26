@@ -83,6 +83,9 @@ pub(crate) struct Node {
     pub(crate) prev: Option<NodeId>,
     pub(crate) next: Option<NodeId>,
     pub(crate) kind: NodeKind,
+    /// The `<template>` whose contents this is. It has no parent, but it is not loose either: a
+    /// template must not end up inside its own contents.
+    pub(crate) host: Option<NodeId>,
 }
 
 impl Node {
@@ -94,6 +97,7 @@ impl Node {
             prev: None,
             next: None,
             kind,
+            host: None,
         }
     }
 }
@@ -152,6 +156,28 @@ impl Document {
 
     pub fn children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
         std::iter::successors(self.node(id).first_child, move |c| self.node(*c).next)
+    }
+
+    /// The fragment holding what is inside a `<template>`, which is not among its children.
+    pub fn template_contents(&self, id: NodeId) -> Option<NodeId> {
+        self.element(id).and_then(|e| e.template_contents)
+    }
+
+    /// Whether `id` is a fragment: a loose holder of nodes, such as a template's contents.
+    pub fn is_fragment(&self, id: NodeId) -> bool {
+        id != self.root() && matches!(self.node(id).kind, NodeKind::Document)
+    }
+
+    /// Every node under `id` and inside any template under it.
+    pub fn descendants_and_templates(&self, id: NodeId) -> Vec<NodeId> {
+        let mut out = Vec::new();
+        let mut roots = vec![id];
+        while let Some(root) = roots.pop() {
+            let here = std::iter::once(root).chain(self.descendants(root));
+            roots.extend(here.filter_map(|n| self.template_contents(n)));
+            out.extend(self.descendants(root));
+        }
+        out
     }
 
     /// Every node under `id`, in document order, not including `id`. Iterative, so a page nested

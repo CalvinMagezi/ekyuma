@@ -58,7 +58,8 @@ impl<R: Resolve> Session<R> {
         // `noscript` is kept as unread markup, which the blanking below could not see into.
         for id in doc.descendants(doc.root()) {
             let drop = matches!(doc.kind(id), NodeKind::Comment(_))
-                || matches!(doc.tag(id), Some("script" | "noscript"));
+                // A template is not drawn, and the blanking below does not look inside one.
+                || matches!(doc.tag(id), Some("script" | "noscript" | "template"));
             if drop {
                 doc.detach(id);
             }
