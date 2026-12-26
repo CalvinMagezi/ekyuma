@@ -99,11 +99,11 @@ fn an_old_reference_still_names_the_same_thing_after_something_is_hidden() {
 
 #[test]
 fn a_lost_sheet_is_said_and_a_secret_in_an_address_is_not_sent() {
-    const CANARY: &str = "canary-51ab-secret";
+    const CANARY: &str = "canary 51ab@w+rd!X";
     let (port, log) = app(|req| match req.path.as_str() {
         "/app.css" => "HTTP/1.1 500 No\r\nContent-Length: 0\r\n\r\n".to_owned(),
         _ => page(&format!(
-            "<link rel=stylesheet href=/app.css><link rel=stylesheet href=/echo.css?k={CANARY}>\
+            "<link rel=stylesheet href=/app.css><link rel=stylesheet href=\"/echo.css?k={CANARY}\">\
              <button>Go</button>"
         )),
     });

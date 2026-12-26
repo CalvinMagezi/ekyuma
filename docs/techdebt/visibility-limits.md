@@ -17,13 +17,19 @@ acted on, so a wrong answer never takes a control away. What the mark gets wrong
 - The sign-in step and the picture still go by the page's attributes alone, and the picture still
   applies a sheet whatever its `media` says.
 
+- A sheet that a script puts in place when it arrives is read only for the two common spellings,
+  `onload="this.media=..."` and `onload="this.rel='stylesheet'"`.
+
 A build without the `screenshot` feature never applies stylesheets, and neither does a page past
-20,000 elements or 2 MB of CSS. The `visibility` line says which it was, and how many sheets could
-not be had. A sheet is fetched at the first snapshot, not when the page loads, so a run that goes
+20,000 elements or 2 MB of CSS written in the page. A linked sheet that would pass 2 MB, or whose
+nested rules multiply past 512, is left out and counted with the sheets that could not be had, so
+marks can then be wrong either way. The `visibility` line says which it was. A sheet is fetched at the first snapshot, not when the page loads, so a run that goes
 offline before its first snapshot does not get it.
 
 The pass parses and styles the page again for every snapshot and every action by reference: a few
 milliseconds on a small page, 8 ms with Bootstrap and about 200 ms at 20,000 elements, in a release
-build on one cloud machine. Nothing but the lane's CPU cap stops a sheet built to be slow. Sheets
+build on one cloud machine. The nesting limit stops the known way of writing a sheet that never
+finishes. Past that only the lane's CPU cap stops a slow one, and it is off unless the host passes
+`--max-cpu-secs`. Sheets
 count against the run's requests and data, as in a browser. A page whose styles crash the engine now
 does so at `snapshot`, not only at `screenshot`.

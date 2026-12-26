@@ -170,7 +170,7 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
                 let t = collapse(t);
                 if !t.is_empty() {
                     let mut n = SnapNode::new("text", clip(t));
-                    n.hidden = cx.unseen(parent);
+                    n.hidden = cx.unseen(parent) || cx.folded(parent);
                     out.push(n);
                 }
             }
@@ -189,6 +189,16 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
 }
 
 impl Ctx<'_> {
+    /// Words loose in a closed `<details>`. The elements in it are marked by their styles, which
+    /// text has none of.
+    fn folded(&self, id: NodeId) -> bool {
+        self.overrides.styled.is_some()
+            && self
+                .doc
+                .element(id)
+                .is_some_and(|e| e.is_html("details") && !e.has_attr("open"))
+    }
+
     fn unseen(&self, id: NodeId) -> bool {
         self.overrides
             .styled

@@ -1,5 +1,5 @@
 use ekyuma_dom::parse_html;
-use ekyuma_snapshot::{Overrides, RefError, Value, diff, render, snapshot};
+use ekyuma_snapshot::{Overrides, RefError, Styled, Value, diff, render, snapshot};
 use url::Url;
 
 fn snap(html: &str) -> ekyuma_snapshot::Snapshot {
@@ -241,4 +241,18 @@ fn page_text_cannot_forge_structure() {
     assert_eq!(lines.len(), 1);
     assert!(lines[0].starts_with("- link \""));
     assert!(!out.lines().any(|l| l.starts_with("- button")));
+}
+
+#[test]
+fn loose_words_in_a_closed_details_are_marked() {
+    let styled = Overrides {
+        styled: Some(Styled::default()),
+        ..Overrides::default()
+    };
+    let page = "<body><details><summary>More</summary>bare words</details>\
+                <details open><summary>Less</summary>open words</details>";
+    let out = render(&snap_at(page, 1, &styled), 10_000);
+    assert!(out.contains("text \"bare words\" hidden"), "{out}");
+    assert!(!out.contains("More\" hidden"), "{out}");
+    assert!(!out.contains("open words\" hidden"), "{out}");
 }

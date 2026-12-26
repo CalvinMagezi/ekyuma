@@ -64,7 +64,7 @@ impl<R: Resolve> Session<R> {
                 .entry(url.to_owned())
                 .or_insert_with(|| {
                     // An address that carries a secret is not one to send anywhere.
-                    if self.scrub(url) != url {
+                    if self.carries_secret(url) {
                         return None;
                     }
                     self.resource(url)
@@ -78,4 +78,36 @@ impl<R: Resolve> Session<R> {
             missing: styled.missing,
         })
     }
+
+    /// Whether an address shows a secret, as written or once its escapes are read.
+    fn carries_secret(&self, url: &str) -> bool {
+        [
+            url.to_owned(),
+            unescape(url),
+            unescape(&url.replace('+', " ")),
+        ]
+        .iter()
+        .any(|spelling| self.scrub(spelling) != *spelling)
+    }
+}
+
+fn unescape(address: &str) -> String {
+    let mut parts = address.split('%');
+    let mut out = parts.next().unwrap_or_default().as_bytes().to_vec();
+    for part in parts {
+        match part
+            .get(..2)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok())
+        {
+            Some(byte) => {
+                out.push(byte);
+                out.extend_from_slice(&part.as_bytes()[2..]);
+            }
+            None => {
+                out.push(b'%');
+                out.extend_from_slice(part.as_bytes());
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }

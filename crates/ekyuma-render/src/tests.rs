@@ -318,3 +318,36 @@ fn a_print_sheet_hides_nothing_and_a_page_without_styles_is_not_styled() {
         Ok(None)
     );
 }
+
+#[test]
+fn what_pages_really_do_to_their_styles() {
+    let page = r#"<style>:not(:defined) { visibility: hidden }</style>
+      <link rel="stylesheet" media="print" onload="this.media='all'" href="/late.css">
+      <link rel="preload" as="style" onload="this.onload=null;this.rel='stylesheet'" href="/pre.css">
+      <link rel="stylesheet" media="print" onload="if (this.media === 'x') {}" href="/print.css">
+      <ul id="l"><template><li>t</li></template><li id="first">1</li><li id="second">2</li></ul>
+      <style media="(min-width: 600px)">@import url(/in.css); #wide { display: none }</style>
+      <style media="print">} #a { display: none }</style>
+      <my-thing id="custom">c</my-thing><p id="a">a</p><p id="wide">w</p>"#;
+    let (unseen, asked, doc) = unseen(page, "#l > :nth-child(3) { display: none }");
+    // The template keeps its place, so the third child is the second item.
+    assert!(hidden(&unseen, &doc, "second"));
+    for name in ["first", "custom", "a"] {
+        assert!(!hidden(&unseen, &doc, name), "{name} should show");
+    }
+    assert!(hidden(&unseen, &doc, "wide"));
+    for sheet in ["late.css", "pre.css", "in.css"] {
+        assert!(asked.iter().any(|u| u.ends_with(sheet)), "{asked:?}");
+    }
+}
+
+#[test]
+fn a_sheet_built_to_run_for_ever_is_not_run() {
+    let bomb = format!("p{{{}display:none", "& &{".repeat(30));
+    let page = format!("<style>{bomb}</style><link rel=stylesheet href=/bomb.css><p id=a>a</p>");
+    let started = std::time::Instant::now();
+    let (unseen, _, doc) = unseen(&page, &bomb);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(!hidden(&unseen, &doc, "a"));
+    assert_eq!(unseen.missing, 1);
+}
