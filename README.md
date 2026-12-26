@@ -36,6 +36,10 @@ differential runs against Chromium.
 cargo test --workspace
 ```
 
+To send changes, run `./scripts/install-hooks.sh` once in your clone and `./scripts/check.sh` before a
+pull request. The repository is public, so the hooks stop personal data before a push.
+[CONTRIBUTING.md](CONTRIBUTING.md) says what they read.
+
 ## Licence
 
 MIT or Apache-2.0, at your option.
