@@ -717,6 +717,83 @@ fn a_stylesheet_or_preload_link_a_script_adds_answers_with_load() {
 }
 
 #[test]
+fn media_queries_are_answered_for_a_desktop_screen() {
+    let yes = [
+        "",
+        "screen",
+        "all",
+        "only screen and (min-width: 768px)",
+        "(min-width:1024px)",
+        "(min-width: 64em) and (max-width: 1400px)",
+        "(max-width: 600px), (min-height: 800px)",
+        "not print",
+        "not screen and (min-width: 9999px)",
+        "(width >= 1280px)",
+        "(400px < width <= 1280px)",
+        "(40rem <= width)",
+        "(orientation: landscape)",
+        "(prefers-color-scheme: light)",
+        "(prefers-reduced-motion: no-preference)",
+        "(hover: hover) and (pointer: fine)",
+        "(hover)",
+        "(min-aspect-ratio: 3/2)",
+        "(-webkit-min-device-pixel-ratio: 1)",
+        "(min-resolution: 96dpi)",
+        "((min-width: 100px) or (print)) and (height: 800px)",
+        "not (max-width: 767px)",
+        "(max-width: 100vw)",
+        "(min-width: 900pt)",
+        "(width > -5px)",
+        "(min-width: 0)",
+        "screen /* a note */ and (min-width: 1px)",
+        "(dynamic-range: standard) and (color-gamut: srgb) and (grid: 0)",
+        "(device-aspect-ratio: 16/10)",
+    ];
+    let no = [
+        "print",
+        "(max-width: 767px)",
+        "(min-width: 1400px)",
+        "(width < 1280px)",
+        "(prefers-color-scheme: dark)",
+        "(prefers-reduced-motion: reduce)",
+        "(prefers-reduced-motion)",
+        "(pointer: coarse)",
+        "(display-mode: standalone)",
+        "(orientation: portrait)",
+        "not screen",
+        "(unheard-of: 1)",
+        "not all and (unheard-of: 1)",
+        "not (unheard-of)",
+        "(min-width: wide)",
+        "screen and",
+        "(min-width: 1px",
+        "(min-width: 1px) and (min-height: 1px) or (width)",
+        "screen and (hover) or (width)",
+        "(min-width: 100)",
+        "(max-width: 1500)",
+        "(min-width: 100 px)",
+        "(min-width: 100dpi)",
+        "(color: 8px)",
+        "not and",
+        "not only",
+        "screen and(min-width: 1px)",
+        "not(width < 1px)",
+        "(100px < width > 50px)",
+        "(inverted-colors: none)",
+    ];
+    let asked: Vec<String> = yes.iter().chain(&no).map(|q| format!("'{q}'")).collect();
+    let (rt, r) = run(&format!(
+        "<p id=o></p><script>
+        const q = [{}];
+        document.getElementById('o').textContent = q.filter((x) => matchMedia(x).matches).join('|') + '#' + (matchMedia('PRINT').media) + (window.matchMedia('(MIN-WIDTH: 1024PX)') instanceof MediaQueryList);
+        </script>",
+        asked.join(",")
+    ));
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), format!("{}#PRINTtrue", yes.join("|")));
+}
+
+#[test]
 fn layout_shaped_members_answer_without_layout_and_scrolling_is_remembered() {
     let (rt, r) = run("<body><div id=d></div><input id=i value=hello><textarea id=t>abc</textarea><p id=o></p><script>
         const d = document.getElementById('d');

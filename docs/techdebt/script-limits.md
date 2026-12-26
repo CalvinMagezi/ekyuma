@@ -2,6 +2,10 @@
 
 Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
 
+- **`matchMedia` answers for one screen**, 1280 by 800, light, with a mouse, whatever width a
+  `screenshot` asks for. Its `change` never fires, because the window never changes.
+  `calc()` in a query is not worked out, and the stylesheet engine knows fewer preferences than
+  `matchMedia` does (see `visibility-limits.md`).
 - **No wall clock budget per script.** Boa has a loop iteration limit (5,000,000) and a recursion
   limit (256), which stop `while (true) {}` and runaway recursion. Nested loops can still burn CPU for
   a long time inside those limits; the worker's `RLIMIT_CPU` is the backstop. A cooperative deadline
