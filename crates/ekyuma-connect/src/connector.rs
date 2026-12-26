@@ -113,7 +113,8 @@ impl fmt::Debug for Response {
 /// each redirect hop, and hands over every `Set-Cookie` it gets back, so a login that sets a cookie
 /// on a redirect works. The jar belongs to one lane; nothing here is shared.
 pub trait CookieStore {
-    fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String>;
+    /// `method` is the one this hop uses: which cookies go can depend on it.
+    fn cookie_header(&self, url: &Url, method: Method, now_ms: u64) -> Option<String>;
     fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64);
 }
 
@@ -354,7 +355,7 @@ impl Connector {
                     .headers
                     .iter()
                     .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
-                && let Some(h) = j.cookie_header(pinned.url(), clock.now_ms())
+                && let Some(h) = j.cookie_header(pinned.url(), hop.method, clock.now_ms())
             {
                 hop.headers.push(("Cookie".into(), h));
             }

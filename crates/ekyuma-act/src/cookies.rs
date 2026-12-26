@@ -1,13 +1,93 @@
 use std::fmt;
 
-use ekyuma_connect::CookieStore;
-#[cfg(feature = "screenshot")]
+use ekyuma_connect::{CookieStore, Method};
 use ekyuma_net::Origin;
 use url::{Host, Url};
 
 const MAX_COOKIES: usize = 300;
 const MAX_PER_HOST: usize = 50;
 const MAX_BYTES: usize = 4096;
+/// How long a cookie that names no `SameSite` still goes with another site's form post, as in
+/// Chromium: a sign-in that comes back from another site's page works.
+const FRESH_MS: u64 = 2 * 60 * 1000;
+
+/// What a cookie says about requests that start on another site.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SameSite {
+    Strict,
+    Lax,
+    None,
+    /// Not said, which browsers take as `Lax`, with [`FRESH_MS`] of leeway.
+    Unset,
+}
+
+/// Who is behind a request, which is what `SameSite` goes by.
+#[derive(Clone)]
+pub(crate) struct Asking {
+    /// The origin of the page or worker that makes it. `None` when the agent itself asks, as a
+    /// person does from the address bar.
+    pub from: Option<Origin>,
+    /// Whether it loads a page, as opposed to a part of one.
+    pub load: bool,
+}
+
+impl Asking {
+    pub(crate) fn page_load(from: Option<Origin>) -> Self {
+        Self { from, load: true }
+    }
+
+    pub(crate) fn part(from: Origin) -> Self {
+        Self {
+            from: Some(from),
+            load: false,
+        }
+    }
+
+    /// Whether `url` belongs to the same site as whoever asks: the scheme and the registrable
+    /// domain, so `app.example.com` and `api.example.com` are one, and two names under a shared
+    /// suffix such as `github.io` are not.
+    fn same_site(&self, url: &Url) -> bool {
+        let Some(from) = &self.from else {
+            return true;
+        };
+        let Ok(to) = Origin::of(url) else {
+            return false;
+        };
+        from.scheme() == to.scheme() && registrable(from.host()) == registrable(to.host())
+    }
+}
+
+/// The registrable domain of a host, or the host itself where there is none (an address,
+/// `localhost`, a bare suffix).
+fn registrable(host: &str) -> &str {
+    let address = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+    if address.is_ok() {
+        return host;
+    }
+    psl::domain_str(host).unwrap_or(host)
+}
+
+/// The jar as one request sees it.
+pub(crate) struct Lane<'a> {
+    jar: &'a mut CookieJar,
+    asking: Asking,
+}
+
+impl<'a> Lane<'a> {
+    pub(crate) fn new(jar: &'a mut CookieJar, asking: Asking) -> Self {
+        Self { jar, asking }
+    }
+}
+
+impl CookieStore for Lane<'_> {
+    fn cookie_header(&self, url: &Url, method: Method, now_ms: u64) -> Option<String> {
+        self.jar.header(url, method, &self.asking, now_ms)
+    }
+
+    fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64) {
+        self.jar.keep(url, set_cookie, &self.asking, now_ms);
+    }
+}
 
 #[derive(Clone)]
 struct Cookie {
@@ -19,6 +99,8 @@ struct Cookie {
     path: String,
     secure: bool,
     expires_ms: Option<u64>,
+    same_site: SameSite,
+    set_ms: u64,
 }
 
 /// One lane's cookies. Never shared between lanes, never printed.
@@ -72,15 +154,17 @@ impl<'a> OwnCookies<'a> {
 
 #[cfg(feature = "screenshot")]
 impl CookieStore for OwnCookies<'_> {
-    fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String> {
+    fn cookie_header(&self, url: &Url, method: Method, now_ms: u64) -> Option<String> {
+        let asking = Asking::part(self.origin.clone());
         self.own(url)
-            .then(|| self.jar.cookie_header(url, now_ms))
+            .then(|| self.jar.header(url, method, &asking, now_ms))
             .flatten()
     }
 
     fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64) {
         if self.own(url) {
-            self.jar.store(url, set_cookie, now_ms);
+            let asking = Asking::part(self.origin.clone());
+            self.jar.keep(url, set_cookie, &asking, now_ms);
         }
     }
 }
@@ -141,6 +225,8 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
         path: default_path(url),
         secure: false,
         expires_ms: None,
+        same_site: SameSite::Unset,
+        set_ms: now_ms,
     };
     let mut delete = false;
     let mut had_domain = false;
@@ -156,7 +242,7 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
                 if d.is_empty()
                     || is_ip(url) && d != host
                     || !domain_match(&host, &d)
-                    || (!d.contains('.') && d != host)
+                    || (d != host && (!d.contains('.') || psl::suffix_str(&d) == Some(d.as_str())))
                 {
                     return None;
                 }
@@ -166,6 +252,15 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
             }
             "path" if v.starts_with('/') => c.path = v.to_owned(),
             "secure" => c.secure = true,
+            // The last one counts, and a word it does not know counts as none given.
+            "samesite" => {
+                c.same_site = match v.to_ascii_lowercase().as_str() {
+                    "strict" => SameSite::Strict,
+                    "lax" => SameSite::Lax,
+                    "none" => SameSite::None,
+                    _ => SameSite::Unset,
+                };
+            }
             "max-age" => {
                 if let Ok(secs) = v.parse::<i64>() {
                     if secs <= 0 {
@@ -179,6 +274,10 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
             _ => {}
         }
     }
+    // `None` is only taken from a cookie that is also `Secure`.
+    if c.same_site == SameSite::None && !c.secure {
+        return None;
+    }
     if c.secure && !https {
         return None;
     }
@@ -191,10 +290,23 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
     Some((c, delete))
 }
 
-impl CookieStore for CookieJar {
-    fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String> {
+impl CookieJar {
+    fn header(&self, url: &Url, method: Method, asking: &Asking, now_ms: u64) -> Option<String> {
         let host = host_of(url)?;
         let https = url.scheme() == "https";
+        let same_site = asking.same_site(url);
+        let reaches = |c: &Cookie| {
+            let safe = asking.load && method == Method::Get;
+            match c.same_site {
+                _ if same_site => true,
+                SameSite::None => true,
+                SameSite::Strict => false,
+                SameSite::Lax => safe,
+                SameSite::Unset => {
+                    safe || (asking.load && now_ms.saturating_sub(c.set_ms) < FRESH_MS)
+                }
+            }
+        };
         let mut hits: Vec<&Cookie> = self
             .cookies
             .iter()
@@ -208,6 +320,7 @@ impl CookieStore for CookieJar {
             })
             .filter(|c| path_match(url.path(), &c.path))
             .filter(|c| !c.secure || https)
+            .filter(|c| reaches(c))
             .collect();
         if hits.is_empty() {
             return None;
@@ -222,11 +335,16 @@ impl CookieStore for CookieJar {
         )
     }
 
-    fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64) {
+    fn keep(&mut self, url: &Url, set_cookie: &[&str], asking: &Asking, now_ms: u64) {
+        // Another site's answer to a part of a page sets, or takes away, only what it may get back.
+        let whole = asking.load || asking.same_site(url);
         for h in set_cookie {
             let Some((c, delete)) = parse(url, h, now_ms) else {
                 continue;
             };
+            if !whole && c.same_site != SameSite::None {
+                continue;
+            }
             self.cookies.retain(|o| {
                 !(o.name == c.name
                     && o.domain == c.domain
@@ -256,6 +374,16 @@ mod tests {
 
     fn u(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    impl CookieJar {
+        fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64) {
+            self.keep(url, set_cookie, &Asking::page_load(None), now_ms);
+        }
+
+        fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String> {
+            self.header(url, Method::Get, &Asking::page_load(None), now_ms)
+        }
     }
 
     #[test]
@@ -389,5 +517,95 @@ mod tests {
         let mut j = CookieJar::new();
         j.store(&u("https://a.example.com/"), &["sid=CANARYVALUE"], 0);
         assert!(!format!("{j:?}").contains("CANARY"));
+    }
+
+    fn from(origin: &str, load: bool) -> Asking {
+        Asking {
+            from: Some(Origin::parse(origin).unwrap()),
+            load,
+        }
+    }
+
+    #[test]
+    fn same_site_says_which_cookies_go_with_another_sites_request() {
+        let mut j = CookieJar::new();
+        let bank = u("https://bank.example.com/");
+        j.store(
+            &bank,
+            &[
+                "strict=1; SameSite=Strict",
+                "lax=1; SameSite=Lax",
+                "open=1; SameSite=None; Secure",
+                "unset=1",
+            ],
+            0,
+        );
+        let sent = |asking: &Asking, method, now| j.header(&bank, method, asking, now);
+        let all = "strict=1; lax=1; open=1; unset=1";
+        for same in [
+            Asking::page_load(None),
+            from("https://example.com", false),
+            from("https://other.example.com", false),
+        ] {
+            assert_eq!(sent(&same, Method::Post, FRESH_MS).as_deref(), Some(all));
+        }
+        let elsewhere = from("https://elsewhere.test", false);
+        assert_eq!(sent(&elsewhere, Method::Get, 0).as_deref(), Some("open=1"));
+        let link = from("https://elsewhere.test", true);
+        assert_eq!(
+            sent(&link, Method::Get, FRESH_MS).as_deref(),
+            Some("lax=1; open=1; unset=1")
+        );
+        assert_eq!(
+            sent(&link, Method::Post, FRESH_MS - 1).as_deref(),
+            Some("open=1; unset=1")
+        );
+        assert_eq!(
+            sent(&link, Method::Post, FRESH_MS).as_deref(),
+            Some("open=1")
+        );
+        // The scheme is part of the site.
+        let plain = from("http://example.com", false);
+        assert_eq!(sent(&plain, Method::Get, 0).as_deref(), Some("open=1"));
+    }
+
+    #[test]
+    fn another_sites_part_of_a_page_sets_only_what_it_may_get_back() {
+        let mut j = CookieJar::new();
+        let bank = u("https://bank.example/");
+        j.keep(&bank, &["s=mine"], &Asking::page_load(None), 0);
+        let elsewhere = from("https://elsewhere.test", false);
+        j.keep(
+            &bank,
+            &[
+                "s=theirs",
+                "t=1; SameSite=Lax",
+                "n=1; SameSite=None; Secure",
+            ],
+            &elsewhere,
+            0,
+        );
+        j.keep(
+            &bank,
+            &["s=; Max-Age=0", "x=1; SameSite=None"],
+            &elsewhere,
+            0,
+        );
+        assert_eq!(j.cookie_header(&bank, 0).as_deref(), Some("s=mine; n=1"));
+    }
+
+    #[test]
+    fn two_names_under_a_shared_suffix_are_two_sites() {
+        let mut j = CookieJar::new();
+        let mine = u("https://mine.github.io/");
+        j.store(&mine, &["s=1", "wide=1; Domain=github.io"], 0);
+        assert_eq!(j.cookie_header(&mine, 0).as_deref(), Some("s=1"));
+        let other = from("https://theirs.github.io", false);
+        assert_eq!(j.header(&mine, Method::Get, &other, 0), None);
+        j.store(&u("https://a.example.co.uk/"), &["d=1; Domain=co.uk"], 0);
+        assert_eq!(j.cookie_header(&u("https://b.co.uk/"), 0), None);
+        let neighbour = from("https://other.co.uk", false);
+        assert!(!neighbour.same_site(&u("https://example.co.uk/")));
+        assert!(!from("http://127.0.0.1", false).same_site(&u("http://10.0.0.1/")));
     }
 }

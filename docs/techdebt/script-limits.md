@@ -25,8 +25,7 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   workers do not.** Requests go through the policy door with the lane's cookie jar, text bodies only
   (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is enforced as in a browser, preflights included, with these differences: a preflight is
   asked every time, since there is no preflight cache; `Access-Control-Allow-Headers: *` never
-  covers `Authorization`, which is what the standard says and Chromium does not yet hold to; and
-  the jar has no `SameSite` (see `cookies-and-forms.md`). A module script or stylesheet served with
+  covers `Authorization`, which is what the standard says and Chromium does not yet hold to. A module script or stylesheet served with
   the wrong type is still used, where a browser refuses it. A classic script from another origin
   served as JSON, HTML or XML is refused even when it is really a script or JSONP, which Chromium
   would run. A browser also makes the window's

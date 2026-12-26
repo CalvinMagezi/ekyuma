@@ -19,6 +19,9 @@ pub(super) struct Entry {
     pub document: u32,
     /// The state the page left on it, as JSON.
     pub state: Option<String>,
+    /// Who asked for it: a page's origin, or `None` for the agent. Loading it again asks as they
+    /// did, so a page cannot turn a link it made into a request of the site's own by going back.
+    pub from: Option<Origin>,
 }
 
 #[derive(Default)]
@@ -38,6 +41,11 @@ impl History {
 
     pub fn state(&self) -> Option<String> {
         self.entries.get(self.at).and_then(|e| e.state.clone())
+    }
+
+    /// Who asked for the entry here.
+    pub fn from(&self) -> Option<Origin> {
+        self.entries.get(self.at).and_then(|e| e.from.clone())
     }
 
     /// A new entry after this one. Anything forward of here is gone.
@@ -111,13 +119,14 @@ impl<R: Resolve> Session<R> {
     pub(super) fn traverse(&mut self, to: usize) -> Result<Outcome, ActError> {
         let entry = &self.history.entries[to];
         let (url, state) = (entry.url.clone(), entry.state.clone());
+        let from = entry.from.clone();
         let same_origin = self
             .page
             .as_ref()
             .is_some_and(|p| same_origin(&p.url, &url));
         if entry.document != self.epoch || !same_origin {
             let req = self.with_referer(Request::get(), &url);
-            return self.navigate(url.as_str(), req, Arrival::Entry(to));
+            return self.navigate(url.as_str(), req, Arrival::Entry(to), from);
         }
         self.history.at = to;
         self.show(url, state)
@@ -129,6 +138,7 @@ impl<R: Resolve> Session<R> {
             url: url.clone(),
             document: self.epoch,
             state: None,
+            from: self.history.from(),
         });
         self.show(url, None)
     }
@@ -177,6 +187,7 @@ impl<R: Resolve> Session<R> {
             }
             page.url = url.clone();
             let entry = Entry {
+                from: self.history.from(),
                 url,
                 document,
                 state: state.clone(),
