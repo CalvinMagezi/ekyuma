@@ -22,6 +22,8 @@ ekyuma-dom = { path = "../ekyuma-dom" }
 ekyuma-snapshot = { path = "../ekyuma-snapshot" }
 ekyuma-script = { path = "../ekyuma-script" }
 url = "2"
+# The list of shared domain suffixes (co.uk, github.io), compiled in: what `SameSite` calls a site.
+psl = "2"
 
 [dev-dependencies]
 ekyuma-fixtures = { path = "../ekyuma-fixtures" }

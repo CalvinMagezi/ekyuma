@@ -9,7 +9,7 @@ use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
 use url::Url;
 
-use crate::cookies::CookieJar;
+use crate::cookies::{Asking, CookieJar, Lane};
 use crate::form::{self, FieldValue};
 use crate::profile::Profile;
 
@@ -170,6 +170,9 @@ pub struct Session<R: Resolve> {
     clock: Box<dyn Clock>,
     log: EventLog,
     jar: CookieJar,
+    /// While a worker serves a page load: the origin that asked for it, or `Some(None)` for the
+    /// agent. `None` at all other times.
+    initiator: Option<Option<Origin>>,
     profiles: HashMap<String, Profile>,
     page: Option<Page>,
     epoch: u32,
@@ -221,6 +224,7 @@ impl<R: Resolve> Session<R> {
             clock,
             log: EventLog::default(),
             jar: CookieJar::new(),
+            initiator: None,
             profiles: HashMap::new(),
             page: None,
             epoch: 0,
@@ -272,7 +276,7 @@ impl<R: Resolve> Session<R> {
     }
 
     pub fn open(&mut self, url: &str) -> Result<Outcome, ActError> {
-        self.navigate(url, Request::get(), Arrival::New)
+        self.navigate(url, Request::get(), Arrival::New, None)
     }
 
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
@@ -356,9 +360,21 @@ impl<R: Resolve> Session<R> {
         });
     }
 
-    fn navigate(&mut self, url: &str, req: Request, arrival: Arrival) -> Result<Outcome, ActError> {
+    /// Load a page. `from` is the origin of the page that asked for it (a link, a form, a
+    /// script), or `None` when the agent did: `SameSite` cookies go by it.
+    fn navigate(
+        &mut self,
+        url: &str,
+        req: Request,
+        arrival: Arrival,
+        from: Option<Origin>,
+    ) -> Result<Outcome, ActError> {
         let get = req.method == Method::Get && req.body.is_empty();
-        let page = match self.served_by_worker(url, get) {
+        self.initiator = Some(from.clone());
+        let asked_by = from.clone();
+        let served = self.served_by_worker(url, get);
+        self.initiator = None;
+        let page = match served {
             workers::Served::Page(page) => page?,
             workers::Served::Network(url) => load_request(
                 &self.connector,
@@ -367,7 +383,7 @@ impl<R: Resolve> Session<R> {
                 req,
                 &*self.clock,
                 &mut self.log,
-                Some(&mut self.jar),
+                Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
             )
             .map_err(ActError::Load)?,
         };
@@ -378,6 +394,7 @@ impl<R: Resolve> Session<R> {
             url: page.url.clone(),
             document: self.epoch,
             state: None,
+            from: asked_by,
         };
         match arrival {
             Arrival::New => self.history.push(entry),
@@ -399,6 +416,11 @@ impl<R: Resolve> Session<R> {
             self.look_for_newer_worker()?;
         }
         Ok(self.outcome(true))
+    }
+
+    /// The origin of the open page, as the one behind what it asks for.
+    fn page_origin(&self) -> Option<Origin> {
+        self.page.as_ref().and_then(|p| Origin::of(&p.url).ok())
     }
 
     fn page_url(&self) -> Result<Url, ActError> {
@@ -639,7 +661,8 @@ impl<R: Resolve> Session<R> {
                     return Ok(self.outcome(false));
                 }
                 let req = self.with_referer(Request::get(), &target);
-                self.navigate(target.as_str(), req, Arrival::New)
+                let from = self.page_origin();
+                self.navigate(target.as_str(), req, Arrival::New, from)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
                 let Some(form) = form::owner(doc, id) else {
@@ -770,7 +793,7 @@ impl<R: Resolve> Session<R> {
         }
         let url = target.to_string();
         let before = self.door.link().sent_bytes();
-        let answer = self.navigate(&url, req, Arrival::New);
+        let answer = self.navigate(&url, req, Arrival::New, Some(page_origin));
         let left = self.door.link().sent_bytes() > before;
         let lost = match &answer {
             Err(ActError::Load(LoadError::Fetch(FetchError::Link(d)))) => Some(*d),

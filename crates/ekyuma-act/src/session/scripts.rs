@@ -21,6 +21,7 @@ use super::{
     ActError, Arrival, Carried, CookieJar, Outcome, Profile, Resolve, Session, origin_string,
     referer,
 };
+use crate::cookies::{Asking, Lane};
 use crate::form;
 use std::collections::HashMap;
 
@@ -53,6 +54,8 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
     jar: &'a mut CookieJar,
+    /// While a worker serves a page load: who asked for it (`Some(None)` for the agent).
+    initiator: Option<Option<Origin>>,
     profiles: &'a HashMap<String, Profile>,
     passwords_sent: &'a mut Vec<Option<u16>>,
     lost: &'a mut Option<LinkDown>,
@@ -383,6 +386,7 @@ impl<R: Resolve> SessionNet<'_, R> {
             return Err(UNSAID.to_owned());
         }
         let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
+        let asker_origin = own.clone();
         let mut asker = Asker::new(own, mode, credentials);
         if req.redirect != "follow" {
             asker = asker.holding_redirects();
@@ -396,6 +400,13 @@ impl<R: Resolve> SessionNet<'_, R> {
             body,
             only_to: carried.only_to.unwrap_or_default(),
         };
+        // A worker passing a page load on asks as whoever started the load did.
+        let asking = match (mode, &self.initiator) {
+            (Mode::Navigate, Some(from)) => Asking::page_load(from.clone()),
+            (Mode::Navigate, None) => Asking::late_load(),
+            _ => Asking::part(asker_origin),
+        };
+        let mut lane = Lane::new(self.jar, asking);
         let shown = redact_url(&url);
         let mut steps = Vec::new();
         let before = self.door.link().sent_bytes();
@@ -406,7 +417,7 @@ impl<R: Resolve> SessionNet<'_, R> {
             &mut asker,
             self.clock,
             &mut steps,
-            Some(&mut *self.jar),
+            Some(&mut lane),
         );
         let left = self.door.link().sent_bytes() > before;
         let lost = match &result {
@@ -570,11 +581,10 @@ impl<R: Resolve> SessionNet<'_, R> {
         }
         let http = Url::parse(&upgrade_origin_url(url).map_err(|e| e.to_string())?)
             .map_err(|_| "a bad address".to_owned())?;
-        let mut headers = vec![(
-            "Origin".to_owned(),
-            origin_string(&Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?),
-        )];
-        if let Some(c) = self.jar.cookie_header(&http, self.clock.now_ms()) {
+        let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
+        let mut headers = vec![("Origin".to_owned(), origin_string(&own))];
+        let lane = Lane::new(self.jar, Asking::part(own));
+        if let Some(c) = lane.cookie_header(&http, Method::Get, self.clock.now_ms()) {
             headers.push(("Cookie".to_owned(), c));
         }
         let shown = redact_url(&Url::parse(url).map_err(|_| "a bad address".to_owned())?);
@@ -614,6 +624,7 @@ impl<R: Resolve> Session<R> {
             clock: &*self.clock,
             log: &mut self.log,
             jar: &mut self.jar,
+            initiator: self.initiator.clone(),
             profiles: &self.profiles,
             passwords_sent: &mut self.passwords_sent,
             lost: &mut self.lost,
@@ -867,7 +878,8 @@ impl<R: Resolve> Session<R> {
             } else {
                 Arrival::New
             };
-            self.navigate(url.as_str(), req, arrival)?;
+            let from = self.page_origin();
+            self.navigate(url.as_str(), req, arrival, from)?;
             return Ok(true);
         }
         if let Some(form) = report.submits.into_iter().next() {

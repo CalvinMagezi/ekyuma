@@ -6,6 +6,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 ## Unreleased
 
+- Another site can no longer use your sign-ins by sending a request from its page. Cookies now follow `SameSite` as Chrome applies it, with `Lax` when a cookie says nothing, and a shared suffix such as `co.uk` or `github.io` is nobody's domain. A sign-in that relied on a cookie crossing sites now needs `SameSite=None; Secure`, as it would in Chrome.
 - A page can no longer read another site with your cookies unless that site says it may. Ekyuma now holds page scripts to the same cross-site rules (CORS) as a browser, preflights included. A test that passed here because nothing was enforced can now fail, as it would in Chrome or Firefox.
 - Page scripts no longer see `Set-Cookie`, so an `HttpOnly` cookie stays out of their reach, and they cannot set `Origin`, `Referer` or `Cookie` themselves.
 - A page can no longer read another site's file by loading it as a script: a data file, or anything a server marks as not a script, is refused, and the window's prototype cannot be swapped to watch what a script reads.
