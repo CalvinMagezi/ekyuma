@@ -4,7 +4,9 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
-## Unreleased
+## 0.1.11
+
+Pages can ask how big they are.
 
 - Scripts can ask what size the screen is: `matchMedia` answers for a 1280 by 800 desktop. Before, every query was false, so an app chose its narrow layout.
 - Scripts can measure the page: `getBoundingClientRect`, `offsetWidth` and their neighbours, `getComputedStyle` display, visibility and position, and `ResizeObserver` answer from the page laid out with its stylesheets. Before, everything was zero.
