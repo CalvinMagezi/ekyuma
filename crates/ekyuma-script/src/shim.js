@@ -224,6 +224,12 @@ class EventTarget {
   class Comment extends CharacterData {}
 
   const DOM_STRING_ATTRS = ['id', 'title', 'lang', 'dir', 'name', 'type', 'href', 'src', 'alt', 'placeholder', 'rel', 'target', 'action', 'method', 'for', 'role', 'content', 'htmlFor:for', 'className:class', 'tabIndex:tabindex', 'accessKey:accesskey', 'acceptCharset:accept-charset'];
+  // `crossOrigin` is how loaders set the attribute that says how a script or a link is fetched.
+  const crossOrigin = {
+    configurable: true,
+    get() { const v = this.getAttribute('crossorigin'); return v === null ? null : v.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous'; },
+    set(v) { if (v === null || v === undefined) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); },
+  };
   const BOOL_ATTRS = ['disabled', 'hidden', 'readonly:readOnly', 'required', 'multiple', 'selected', 'autofocus', 'open', 'checked:defaultChecked', 'async', 'defer'];
 
   function styleProxy(el) {
@@ -564,6 +570,7 @@ class EventTarget {
     for (const t of tags.split(' ')) TAG_CLASS[t] = C;
   }
   Object.defineProperty(tagClasses.HTMLTemplateElement.prototype, 'content', contentOf);
+  for (const cls of ['HTMLScriptElement', 'HTMLLinkElement']) Object.defineProperty(tagClasses[cls].prototype, 'crossOrigin', crossOrigin);
   class SVGElement extends Element {}
   class DocumentFragment extends Node {
     getElementById(i) { return this.querySelectorAll('[id]').find((e) => e.id === String(i)) || null; }
@@ -637,6 +644,34 @@ class EventTarget {
   const document = wrap(0);
   g.window = g; g.self = g; g.top = g; g.parent = g; g.frames = g;
   g.document = document;
+  // As in a browser, nothing above the window can be given another prototype. A `Proxy` there
+  // would be asked about every name a script does not define, and so would read, word for word,
+  // the text of another origin's file loaded as a script.
+  {
+    const protoOf = Object.getPrototypeOf;
+    const setObject = Object.setPrototypeOf;
+    const setReflect = Reflect.setPrototypeOf;
+    const accessor = Object.getOwnPropertyDescriptor(Object.prototype, '__proto__');
+    const above = protoOf(g);
+    // Checked after the change, not by what it was made to: a `Proxy` around the window is
+    // another object that hands the change on to it.
+    const guarded = (set) => {
+      let answer;
+      let moved = false;
+      try { answer = set(); } finally {
+        if (protoOf(g) !== above) { setObject(g, above); moved = true; }
+      }
+      return moved ? null : { answer };
+    };
+    const refuse = () => { throw new TypeError('Immutable prototype object'); };
+    Object.setPrototypeOf = { setPrototypeOf(o, p) { const done = guarded(() => setObject(o, p)); return done ? done.answer : refuse(); } }.setPrototypeOf;
+    Reflect.setPrototypeOf = { setPrototypeOf(o, p) { const done = guarded(() => setReflect(o, p)); return done ? done.answer : false; } }.setPrototypeOf;
+    if (accessor && accessor.set) {
+      const set = accessor.set;
+      const with_ = { set __proto__(p) { const self = this; if (!guarded(() => applyOf(set, self, [p]))) refuse(); } };
+      Object.defineProperty(Object.prototype, '__proto__', { get: accessor.get, set: Object.getOwnPropertyDescriptor(with_, '__proto__').set, enumerable: false, configurable: true });
+    }
+  }
   for (const [k, v] of Object.entries({ EventTarget, Event, CustomEvent, UIEvent, MouseEvent, KeyboardEvent, InputEvent, Node, CharacterData, Text, Comment, Element, HTMLElement, Document })) {
     Object.defineProperty(g, k, { value: v, writable: true, configurable: true });
   }
@@ -1235,10 +1270,10 @@ class EventTarget {
     abort() { this.signal.aborted = true; for (const f of this.__l) { try { f(); } catch (_e) {} } }
   };
   const inflight = new Map();
-  function sendRequest(method, url, headers, body, done) {
+  function sendRequest(method, url, headers, body, mode, credentials, redirect, done) {
     const flat = [];
     for (const [k, v] of headers) flat.push(String(k), String(v));
-    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body));
+    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials), String(redirect));
     inflight.set(id, done);
   }
   g.fetch = (input, init) => new Promise((resolve, reject) => {
@@ -1254,17 +1289,16 @@ class EventTarget {
       if (typeof body === 'string' && !headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
       if (init.signal && init.signal.aborted) throw new Error('The operation was aborted');
       const redirect = String(init.redirect || (req && req.redirect) || 'follow');
-      sendRequest(method, url, headers, body === undefined ? null : body, (ok, status, text, finalUrl, hs, redirected) => {
+      let mode = String(init.mode || (req && req.mode) || 'cors');
+      // As in a browser: changing anything about a page load makes it an ordinary request.
+      if (mode === 'navigate' && Object.keys(init).length) mode = 'same-origin';
+      const credentials = String(init.credentials || (req && req.credentials) || 'same-origin');
+      sendRequest(method, url, headers, body === undefined ? null : body, mode, credentials, redirect, (ok, status, text, finalUrl, hs, redirected, kind) => {
         if (!ok) { reject(new TypeError(text || 'network error')); return; }
-        if (redirected && redirect === 'error') { reject(new TypeError('The request was redirected')); return; }
-        // Unlike a browser's, this one says where it was sent: a worker that passes it on as its
-        // answer sends the page there.
-        const moved = redirected && redirect === 'manual';
-        const r = moved
-          ? new Response(null, { status: 302, headers: { location: finalUrl }, url: new g.URL(url, N('base')).href })
-          : new Response(text, { status, headers: hs, url: finalUrl });
-        r.type = moved ? 'opaqueredirect' : 'basic';
-        r.redirected = redirected && !moved;
+        const r = new Response(text, { status, headers: hs, url: finalUrl });
+        // A worker's one still says where it leads, so that passing it on sends the page there.
+        r.type = kind;
+        r.redirected = redirected;
         resolve(r);
       });
     } catch (e) { reject(e); }
@@ -1280,7 +1314,8 @@ class EventTarget {
     __ready() { const f = this.onreadystatechange; if (typeof f === 'function') { try { f.call(this); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(new Event('readystatechange')); }
     __fire(t) { const f = this['on' + t]; const ev = new Event(t); if (typeof f === 'function') { try { f.call(this, ev); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(ev); }
     send(body) {
-      sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, (ok, status, text, finalUrl, hs) => {
+      const credentials = this.withCredentials ? 'include' : 'same-origin';
+      sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, 'cors', credentials, 'follow', (ok, status, text, finalUrl, hs) => {
         if (this.__aborted) return;
         if (!ok) { this.readyState = 4; this.__ready(); this.__fire('error'); this.__fire('loadend'); return; }
         this.status = status; this.statusText = ''; this.responseURL = finalUrl; this.__rh = hs;
@@ -1495,13 +1530,13 @@ class EventTarget {
   }
 
   const api = {
-      deliver(id, ok, status, text, finalUrl, flat, redirected) {
+      deliver(id, ok, status, text, finalUrl, flat, redirected, kind) {
         const done = inflight.get(id);
         inflight.delete(id);
         if (!done) return;
         const hs = new Headers();
         for (let i = 0; i + 1 < flat.length; i += 2) hs.append(flat[i], flat[i + 1]);
-        done(ok, status, text, finalUrl, hs, redirected === true);
+        done(ok, status, text, finalUrl, hs, redirected === true, kind);
       },
       wsEvent(id, kind, a, b) {
         const w = sockets.get(id);

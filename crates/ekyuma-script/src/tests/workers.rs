@@ -162,6 +162,8 @@ fn get(path: &str, mode: &'static str) -> WorkerRequest {
         body: None,
         mode,
         destination: "",
+        credentials: "same-origin",
+        redirect: "follow",
     }
 }
 

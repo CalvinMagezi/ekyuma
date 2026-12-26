@@ -109,6 +109,11 @@ impl<R: Resolve> Door<R> {
         Ok(pinned)
     }
 
+    /// Count one more request to a place already approved, such as a CORS preflight.
+    pub fn count_request(&mut self, now_ms: u64) -> Result<(), Refusal> {
+        self.budget.begin_request(now_ms)
+    }
+
     /// Count response bytes as they arrive.
     pub fn add_bytes(&mut self, n: u64, now_ms: u64) -> Result<(), Refusal> {
         self.link.received(n);

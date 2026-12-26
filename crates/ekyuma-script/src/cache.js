@@ -48,7 +48,7 @@
     const r = new Response(body, { status, statusText, headers: headersOf(headers) });
     r.url = url;
     r.redirected = redirected;
-    r.type = url ? 'basic' : 'default';
+    r.type = status === 0 ? 'opaque' : url ? 'basic' : 'default';
     return r;
   }
   const quota = (f) => {

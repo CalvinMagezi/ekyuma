@@ -189,11 +189,12 @@ fn prev_is_boundary(b: &[u8], i: usize) -> bool {
 /// hint is skipped: it was a hint.
 pub(crate) fn preload_hints(
     loader: &PageModules,
-    hrefs: &[String],
+    hrefs: &[(String, &'static str)],
     net: &mut dyn Net,
     errors: &mut Vec<String>,
 ) {
-    for href in hrefs {
+    for (href, credentials) in hrefs {
+        let credentials = *credentials;
         let Some(url) = resolve(href, "") else {
             continue;
         };
@@ -207,6 +208,9 @@ pub(crate) fn preload_hints(
         }
         if let Ok(r) = net.fetch(FetchRequest {
             destination: "script",
+            mode: "cors",
+            credentials,
+            redirect: "follow",
             method: "GET".to_owned(),
             url: url.clone(),
             headers: Vec::new(),
@@ -214,7 +218,7 @@ pub(crate) fn preload_hints(
         }) && (200..300).contains(&r.status)
         {
             loader.insert(&url, r.body.clone());
-            prefetch(loader, &url, &r.body, net, errors);
+            prefetch(loader, &url, &r.body, credentials, net, errors);
         }
     }
 }
@@ -226,6 +230,7 @@ pub(crate) fn prefetch(
     loader: &PageModules,
     entry_url: &str,
     entry_source: &str,
+    credentials: &'static str,
     net: &mut dyn Net,
     errors: &mut Vec<String>,
 ) {
@@ -273,6 +278,9 @@ pub(crate) fn prefetch(
                 }
                 match net.fetch(FetchRequest {
                     destination: "script",
+                    mode: "cors",
+                    credentials,
+                    redirect: "follow",
                     method: "GET".to_owned(),
                     url: next.clone(),
                     headers: Vec::new(),

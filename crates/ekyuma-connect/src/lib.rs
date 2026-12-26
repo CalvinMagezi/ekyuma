@@ -9,6 +9,7 @@
 
 mod clock;
 mod connector;
+mod cors;
 mod http;
 mod system_resolver;
 mod tape;
@@ -18,6 +19,7 @@ mod ws;
 
 pub use clock::{Clock, FixedClock, MonotonicClock};
 pub use connector::{Connector, CookieStore, FetchError, Method, Request, Response, Step};
+pub use cors::{Asker, Blocked, Credentials, Mode, Tainting, forbidden_header};
 pub use system_resolver::SystemResolver;
 pub use tape::{Exchange, Tape};
 pub use ws::{

@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use ekyuma_connect::{
-    Clock, Connector, CookieStore, FetchError, Method, Request, WebSocket, WsMessage,
-    upgrade_origin_url,
+    Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
+    WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{LoadError, NodeId, decode};
@@ -348,10 +348,7 @@ impl<R: Resolve> SessionNet<'_, R> {
         let mut headers = Vec::new();
         let mut carried = Carried::default();
         for (k, v) in &req.headers {
-            if k.eq_ignore_ascii_case("cookie")
-                || k.eq_ignore_ascii_case("host")
-                || k.eq_ignore_ascii_case("content-length")
-            {
+            if forbidden_header(k) {
                 continue;
             }
             headers.push((k.clone(), self.substitute(v, &target, false, &mut carried)?));
@@ -370,11 +367,25 @@ impl<R: Resolve> SessionNet<'_, R> {
             "DELETE" => Method::Delete,
             _ => return Err("an unsupported method".to_owned()),
         };
-        if method != Method::Get {
-            headers.push((
-                "Origin".into(),
-                origin_string(&Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?),
-            ));
+        let mode = match req.mode {
+            "no-cors" => Mode::NoCors,
+            "same-origin" => Mode::SameOrigin,
+            "navigate" => Mode::Navigate,
+            _ => Mode::Cors,
+        };
+        let credentials = match req.credentials {
+            "omit" => Credentials::Omit,
+            "include" => Credentials::Include,
+            _ => Credentials::SameOrigin,
+        };
+        // A browser refuses to make such a request: whether it was redirected would show.
+        if mode == Mode::NoCors && req.redirect != "follow" {
+            return Err(UNSAID.to_owned());
+        }
+        let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
+        let mut asker = Asker::new(own, mode, credentials);
+        if req.redirect != "follow" {
+            asker = asker.holding_redirects();
         }
         if let Some(r) = referer(&self.page_url, &url) {
             headers.push(("Referer".into(), r));
@@ -388,10 +399,11 @@ impl<R: Resolve> SessionNet<'_, R> {
         let shown = redact_url(&url);
         let mut steps = Vec::new();
         let before = self.door.link().sent_bytes();
-        let result = self.connector.request_with(
+        let result = self.connector.request_for_page(
             self.door,
             url.as_str(),
             request,
+            &mut asker,
             self.clock,
             &mut steps,
             Some(&mut *self.jar),
@@ -403,7 +415,10 @@ impl<R: Resolve> SessionNet<'_, R> {
         };
         *self.lost = lost.or(*self.lost);
         // A request the connection lost on its way out was not sent. One lost at a redirect was.
-        if carried.password && (left || lost.is_none()) {
+        // One the origin rules stopped before it was made (only a preflight, or nothing) was not.
+        let held_back = matches!(result, Err(FetchError::Cors(_)))
+            && steps.iter().all(|s| s.method == "OPTIONS");
+        if carried.password && !held_back && (left || lost.is_none()) {
             let status = result.as_ref().ok().map(|(resp, _)| resp.status);
             self.passwords_sent.push(status);
         }
@@ -420,25 +435,116 @@ impl<R: Resolve> SessionNet<'_, R> {
         match result {
             Ok((resp, pinned)) => {
                 let ct = resp.header("content-type").map(str::to_owned);
+                let held = matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                    && resp.header("location").is_some();
+                if held && req.redirect == "error" {
+                    return Err(UNSAID.to_owned());
+                }
+                // A worker is told where a held redirect leads, to pass it on. A page is not.
+                if held && req.redirect == "manual" && !self.workers.busy {
+                    return Ok(FetchResponse::held_redirect(req.url.clone()));
+                }
+                // A script tag runs what another origin sends, if it is offered as a script at all.
+                if asker.tainting() == Tainting::Opaque
+                    && req.destination == "script"
+                    && !may_run(ct.as_deref(), resp.header("x-content-type-options"))
+                {
+                    return Err("a script of this type is not run from another origin".to_owned());
+                }
+                // Nothing else gets to see what an opaque answer holds.
+                if asker.tainting() == Tainting::Opaque && req.destination != "script" {
+                    return Ok(FetchResponse {
+                        status: 0,
+                        headers: Vec::new(),
+                        body: String::new(),
+                        url: String::new(),
+                        redirected: false,
+                        kind: "opaque",
+                    });
+                }
                 Ok(FetchResponse {
                     status: resp.status,
                     headers: resp.headers.clone(),
                     body: decode(&resp.body, ct.as_deref()),
                     url: pinned.url().to_string(),
-                    redirected: steps.len() > 1,
+                    redirected: steps.iter().filter(|s| s.method != "OPTIONS").count() > 1,
+                    kind: match asker.tainting() {
+                        _ if held && req.redirect == "manual" => "opaqueredirect",
+                        Tainting::Basic => "basic",
+                        _ => "cors",
+                    },
                 })
             }
             Err(e) => {
                 if let Some(code) = refusal_code(&e) {
                     self.log.push(Event::Refused {
-                        url: shown,
+                        url: shown.clone(),
                         code: code.to_owned(),
                     });
                 }
-                Err(e.to_string())
+                if let FetchError::Cors(why) = &e {
+                    self.workers
+                        .say("error", format!("request blocked: {why} ({shown})"));
+                }
+                // Why another origin's request failed says something about that origin: where it
+                // redirected the signed-in user, or how it answered. The page is not told.
+                let foreign = asker.tainting() != Tainting::Basic
+                    || steps.iter().any(|s| (300..400).contains(&s.status));
+                Err(if foreign && !matches!(e, FetchError::Link(_)) {
+                    UNSAID.to_owned()
+                } else {
+                    e.to_string()
+                })
             }
         }
     }
+}
+
+/// What a page is told of a failure it may not know the reason for.
+const UNSAID: &str = "Failed to fetch";
+
+/// Whether another origin's answer may run as a classic script: what a browser refuses, so that a
+/// data file or a page cannot be read by running it.
+fn may_run(content_type: Option<&str>, options: Option<&str>) -> bool {
+    let essence = content_type
+        .and_then(|c| c.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    // The HTML standard's list of JavaScript types.
+    let script = matches!(
+        essence.as_str(),
+        "application/ecmascript"
+            | "application/javascript"
+            | "application/x-ecmascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
+    );
+    if script {
+        return true;
+    }
+    let data = ["image/", "audio/", "video/"]
+        .iter()
+        .any(|p| essence.starts_with(p))
+        || matches!(
+            essence.as_str(),
+            "text/csv" | "text/html" | "text/xml" | "application/xml" | "application/json"
+        )
+        || essence.ends_with("+json")
+        || essence.ends_with("+xml");
+    let nosniff = options.is_some_and(|o| o.trim().eq_ignore_ascii_case("nosniff"));
+    !data && !nosniff
 }
 
 /// What the log calls a request that never got an answer from the server.
@@ -446,6 +552,7 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
     match e {
         FetchError::Refused(r) => Some(r.code()),
         FetchError::Link(d) => Some(d.code()),
+        FetchError::Cors(_) => Some("cors"),
         _ => None,
     }
 }

@@ -431,7 +431,14 @@ self.addEventListener('fetch', (e) => {
 
 #[test]
 fn a_redirect_behind_a_worker_loads_the_page_at_its_own_address() {
-    let (other, _) = app(|_: &Req| page("<p>elsewhere</p><input type=password aria-label=pw>"));
+    // The other site lets anyone read it, the case in which a worker could be handed its page.
+    let (other, _) = app(|_: &Req| {
+        page("<p>elsewhere</p><input type=password aria-label=pw>").replacen(
+            "\r\n",
+            "\r\nAccess-Control-Allow-Origin: *\r\n",
+            1,
+        )
+    });
     let (port, _) = app(move |r: &Req| match r.path.as_str() {
         "/sw.js" => file("text/javascript", PASS_THROUGH),
         "/out" | "/kept" | "/rewrapped" | "/cleaned" | "/paged" => {
