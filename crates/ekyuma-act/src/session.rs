@@ -176,6 +176,8 @@ pub struct Session<R: Resolve> {
     storage: Vec<(String, Storage)>,
     /// The last request the connection lost, until a sign-in asks.
     lost: Option<LinkDown>,
+    /// Moves on when the page loses the passwords typed into it.
+    secret_gen: u32,
 }
 
 /// What a run has put on its connection.
@@ -214,6 +216,7 @@ impl<R: Resolve> Session<R> {
             clicks_left: 0,
             storage: Vec::new(),
             lost: None,
+            secret_gen: 0,
         }
     }
 
@@ -365,9 +368,13 @@ impl<R: Resolve> Session<R> {
                 }
                 let here = self.history.pop().expect("checked above");
                 let prev = self.history.pop().expect("checked above");
+                let epoch = self.epoch;
                 let went = self.navigate(prev.as_str(), Request::get(), true);
-                // A page that never arrived leaves the history as it was.
-                if let Err(ActError::Load(_)) = &went {
+                // A page that never arrived leaves the history as it was. One that arrived and then
+                // moved on to something that failed did arrive.
+                if let Err(ActError::Load(_)) = &went
+                    && self.epoch == epoch
+                {
                     self.history.push(prev);
                     self.history.push(here);
                 }

@@ -278,9 +278,6 @@ impl<R: Resolve> Session<R> {
         }
 
         let outcome = self.fill_and_send(&name)?;
-        if outcome == SignInOutcome::SignedIn {
-            self.tried.remove(&name);
-        }
         self.log_action("sign_in", &format!("{name} {}", outcome.word()));
         let url = self
             .page()
@@ -463,15 +460,32 @@ impl<R: Resolve> Session<R> {
         let mark = self.passwords_sent.len();
         self.lost = None;
         let outcome = self.type_and_send(name, password, mark);
+        let sent = &self.passwords_sent[mark..];
+        let nothing_sent = sent.is_empty();
+        let said_no = sent.iter().any(|s| s.is_some_and(|s| s >= 400));
+        let unanswered = sent.iter().any(Option::is_none);
         // A connection that failed says nothing about the login, unless the site answered the
-        // password with an error anyway.
-        let said_no = self.passwords_sent[mark..]
-            .iter()
-            .any(|s| s.is_some_and(|s| s >= 400));
-        let lost = self
-            .lost
-            .filter(|_| !said_no && matches!(outcome, Ok(SignInOutcome::Refused)));
-        if self.passwords_sent.len() == mark {
+        // password with an error anyway. "Signed in" is read off the page, so with no answer to
+        // the password it is not taken either.
+        let unknown = !said_no
+            && match outcome {
+                Ok(SignInOutcome::Refused) => true,
+                Ok(SignInOutcome::SignedIn) => nothing_sent || unanswered,
+                _ => false,
+            };
+        let lost = self.lost.filter(|_| unknown);
+        let asks_more = matches!(
+            outcome,
+            Ok(SignInOutcome::NeedsCode | SignInOutcome::RobotCheck)
+        );
+        if lost.is_some() || (nothing_sent && !asks_more) {
+            self.revoke_passwords();
+        }
+        // Only an answered password clears the count.
+        if lost.is_none() && !unanswered && matches!(outcome, Ok(SignInOutcome::SignedIn)) {
+            self.tried.remove(name);
+        }
+        if nothing_sent {
             self.tried.insert(name.to_owned(), before);
             if let Some(d) = lost {
                 return Err(link_error(d));

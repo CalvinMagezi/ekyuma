@@ -10,7 +10,8 @@ Bad networks, and saved data.
 
 - A run can be tested offline, on 2g or 3g, or on a connection that drops every fourth request: `policy.network` at `init`, and the new op `network` to change it during the run. The same steps lose the same requests every time.
 - Such a run's replies carry `data_kb`, the data used so far, and on a slow connection `network_ms`, an estimate of the time it added. Nothing waits for it.
-- A request the connection lost answers `offline` or `dropped`. A sign-in that failed that way is not called refused, and it uses up a try only if the password had already left. A page that is open is told through `navigator.onLine` and the `online` and `offline` events, and its WebSockets close.
+- A request the connection lost answers `offline` or `dropped`. A sign-in that failed that way is not called refused, and it uses up a try only if the password had already left. `signed_in` is not reported when the connection lost the answer to the password, and the count of tries is cleared only when the site did answer it.
+- A sign-in that sent nothing, or lost its connection, takes the password back out of the page. A handler that waits for the network or a timer cannot send it later. A page that is open is told through `navigator.onLine` and the `online` and `offline` events, and its WebSockets close.
 - `localStorage` and `sessionStorage` are now carried from one page to the next of the same origin. Before, both were empty after every navigation, so an app that kept its sign-in or a basket there lost it.
 - `addEventListener` called without `window.` in front of it now works. Before, it threw, and the script stopped there.
 - A `back` that cannot load its page keeps the history, so it can be tried again. Before, the entries were lost.

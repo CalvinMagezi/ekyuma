@@ -51,25 +51,44 @@ pub struct Config {
     pub storage: Storage,
 }
 
-/// The most one of the two stores carries from a page to the next, in bytes of keys and values.
-/// The page's own quota is 5 million characters, which is at most this much.
+/// The most one of the two stores carries from a page to the next, in bytes: keys, values and a
+/// little for each pair. The page's own quota is 5 million characters, about 10 million bytes.
 const MAX_STORE: usize = 16 * 1024 * 1024;
+
+/// What one pair counts for against [`MAX_STORE`].
+fn pair_size(k: &[u16], v: &[u16]) -> usize {
+    (k.len() + v.len()) * 2 + 64
+}
+
+fn take_kept() -> (Vec<(Units, Units)>, usize) {
+    STATE.with(|s| {
+        let mut st = s.borrow_mut();
+        let st = st.as_mut().expect("state");
+        (
+            std::mem::take(&mut st.kept),
+            std::mem::take(&mut st.kept_bytes),
+        )
+    })
+}
+
+/// A key or value as the page holds it: UTF-16, so half a pair comes back as it was.
+pub type Units = Vec<u16>;
 
 /// `localStorage` and `sessionStorage` of one origin, as keys and values. A page's values can hold
 /// its session token, so `Debug` shows sizes.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct Storage {
-    pub local: Vec<(String, String)>,
-    pub session: Vec<(String, String)>,
+    pub local: Vec<(Units, Units)>,
+    pub session: Vec<(Units, Units)>,
 }
 
 impl Storage {
-    /// Bytes of keys and values.
+    /// Bytes it holds.
     pub fn size(&self) -> usize {
         self.local
             .iter()
             .chain(&self.session)
-            .map(|(k, v)| k.len() + v.len())
+            .map(|(k, v)| pair_size(k, v))
             .sum()
     }
 }
@@ -165,8 +184,9 @@ pub(crate) struct State {
     pub next_ws: u32,
     pub report: Report,
     pub now_ms: i64,
-    /// Storage pairs the shim is handing over.
-    pub kept: Vec<(String, String)>,
+    /// Storage pairs the shim is handing over, and their size, counted past the cap.
+    pub kept: Vec<(Units, Units)>,
+    pub kept_bytes: usize,
 }
 
 thread_local! {
@@ -237,6 +257,7 @@ impl ScriptRuntime {
                 report: Report::default(),
                 now_ms: 0,
                 kept: Vec::new(),
+                kept_bytes: 0,
             });
         });
         let modules = std::rc::Rc::new(modules::PageModules::default());
@@ -661,11 +682,9 @@ impl ScriptRuntime {
     /// out empty: old values would be worse than none, as a token the page removed would be back.
     pub fn storage(&mut self) -> Storage {
         let mut read = |kind: &str| {
-            STATE.with(|s| s.borrow_mut().as_mut().expect("state").kept.clear());
+            take_kept();
             self.eval(&format!("__ek.dumpStorage('{kind}')"));
-            let kept =
-                STATE.with(|s| std::mem::take(&mut s.borrow_mut().as_mut().expect("state").kept));
-            let size: usize = kept.iter().map(|(k, v)| k.len() + v.len()).sum();
+            let (kept, size) = take_kept();
             if size <= MAX_STORE { kept } else { Vec::new() }
         };
         Storage {

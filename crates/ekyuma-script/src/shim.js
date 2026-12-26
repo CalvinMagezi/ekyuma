@@ -1115,7 +1115,8 @@ class EventTarget {
         g.navigator.onLine = v;
         g.dispatchEvent(new Event(v ? 'online' : 'offline'));
       },
-      dumpStorage(kind) { eachOf(stores[kind], (v, k) => { N('keep', k, v); }); },
+      // `ek` itself: spreading arguments would go through the page's array iterator.
+      dumpStorage(kind) { eachOf(stores[kind], (v, k) => { ek('keep', k, v); }); },
   };
   Object.defineProperty(g, '__ek', { value: api });
 })(globalThis);

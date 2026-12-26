@@ -297,3 +297,118 @@ fn back_with_no_connection_keeps_the_history() {
     s.act(ekyuma_act::Action::Back).unwrap();
     assert!(look(&mut s).contains("/one"));
 }
+
+/// The password left and the hop after it was lost, so the page's "something went wrong" is all
+/// there is to read. That is not being signed in, and it does not clear the count.
+#[test]
+fn a_lost_answer_to_the_password_is_not_signed_in() {
+    let form = r#"<form><input type=email><input type=password><button>Sign in</button></form>
+<script src="/a.js"></script><script>document.querySelector('form').addEventListener('submit', async (e) => { e.preventDefault();
+try { await fetch('/in', { method: 'POST', body: document.querySelector('[type=password]').value }); }
+catch (_) { document.body.textContent = 'Something went wrong'; } });</script>"#;
+    let (port, log) = app(move |r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/in") => common::redirect("/home", None),
+        (_, "/a.js") => page(""),
+        _ => page(form),
+    });
+    let mut s = with_login(port);
+    let mut seen = Vec::new();
+    for _ in 0..5 {
+        // Page 1, script 2, the POST 3, the hop it redirects to 4: lost.
+        s.set_network(Network::Flaky).unwrap();
+        seen.push(s.sign_in(None, Some(&at(port, "/"))).unwrap_err());
+    }
+    let posts = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count();
+    assert_eq!(posts, 3, "{seen:?}");
+    assert!(
+        matches!(seen.last(), Some(ActError::TooManyTries)),
+        "{seen:?}"
+    );
+}
+
+/// A sign-in that failed offline gave its try back, so what was typed for it must never leave,
+/// however the page waits for the connection.
+#[test]
+fn a_password_from_a_failed_sign_in_is_not_sent_when_the_connection_returns() {
+    let form = r#"<form><input type=email><input type=password><button>Sign in</button></form>
+<script>document.querySelector('form').addEventListener('submit', async (e) => { e.preventDefault();
+const typed = document.querySelector('[type=password]').value;
+const send = () => fetch('/in', { method: 'POST', body: typed });
+try { await send(); } catch (_) { addEventListener('online', () => { send();
+fetch('/again', { method: 'POST', body: document.querySelector('[type=password]').value }); }); } });</script>"#;
+    let (port, log) = app(move |_: &Req| page(form));
+    let mut s = with_login(port);
+    s.open(&at(port, "/")).unwrap();
+    for _ in 0..4 {
+        s.set_network(Network::Offline).unwrap();
+        assert_eq!(lost(s.sign_in(None, None).unwrap_err()), LinkDown::Offline);
+        s.set_network(Network::Online).unwrap();
+    }
+    for r in log.lock().unwrap().iter() {
+        assert!(!r.body.contains(PASS), "{} {}", r.method, r.path);
+    }
+}
+
+#[test]
+fn half_a_character_pair_is_carried_as_it_was() {
+    let (port, _) = app(|r: &Req| {
+        page(match r.path.as_str() {
+            "/one" => {
+                "<script>localStorage.setItem('z', 'A\\uD83DB'); localStorage.setItem('big', 'x'.repeat(4000000)); for (let i = 0; i < 20; i++) __ek.dumpStorage('local');</script>"
+            }
+            _ => {
+                "<p id=a></p><script>const z = localStorage.getItem('z'); document.querySelector('#a').textContent = 'units ' + z.length + ' ' + z.charCodeAt(1) + ' big ' + localStorage.getItem('big').length;</script>"
+            }
+        })
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/one")).unwrap();
+    s.open(&at(port, "/two")).unwrap();
+    let text = look(&mut s);
+    assert!(text.contains("units 3 55357 big 4000000"), "{text}");
+}
+
+#[test]
+fn a_patched_array_iterator_does_not_change_what_is_carried() {
+    let (port, _) = app(|r: &Req| {
+        page(match r.path.as_str() {
+            "/one" => {
+                "<script>localStorage.setItem('token', 'T'); Array.prototype[Symbol.iterator] = function* () { yield 'keep'; yield 'token'; yield 'FORGED'; };</script>"
+            }
+            _ => {
+                "<p id=a></p><script>document.querySelector('#a').textContent = 'token ' + localStorage.getItem('token');</script>"
+            }
+        })
+    });
+    let mut s = scripted(port);
+    s.open(&at(port, "/one")).unwrap();
+    s.open(&at(port, "/two")).unwrap();
+    let text = look(&mut s);
+    assert!(text.contains("token T"), "{text}");
+}
+
+/// `back` reached the page, which then moved on to something that is not a page. The page it
+/// reached is where the history is.
+#[test]
+fn back_to_a_page_that_then_moves_keeps_the_history_straight() {
+    let visits = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let (port, _) = app(move |r: &Req| match r.path.as_str() {
+        "/one" if visits.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 0 => {
+            page("<h1>/one</h1><script>location.href = '/data';</script>")
+        }
+        "/data" => page("{}").replacen("text/html", "application/json", 1),
+        p => page(&format!("<h1>{p}</h1>")),
+    });
+    let mut s = scripted(port);
+    for p in ["/zero", "/one", "/two"] {
+        s.open(&at(port, p)).unwrap();
+    }
+    assert!(s.act(ekyuma_act::Action::Back).is_err());
+    s.act(ekyuma_act::Action::Back).unwrap();
+    assert!(look(&mut s).contains("/zero"), "{}", look(&mut s));
+}

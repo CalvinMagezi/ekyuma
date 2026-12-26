@@ -38,8 +38,8 @@ const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
 
 /// The placeholder a page script reads from a field that holds a secret. The host swaps it for the
 /// real value only inside a request it has checked against the profile's origins.
-fn placeholder(profile: &str, label: &str) -> String {
-    format!("\u{E000}secret:{profile}/{label}\u{E001}")
+fn placeholder(profile: &str, label: &str, generation: u32) -> String {
+    format!("\u{E000}secret:{profile}/{label}/{generation}\u{E001}")
 }
 
 /// What a page's network calls go through: the policy door, the lane's cookie jar and the secret rules.
@@ -52,6 +52,7 @@ struct SessionNet<'a, R: Resolve> {
     profiles: &'a HashMap<String, Profile>,
     passwords_sent: &'a mut Vec<Option<u16>>,
     lost: &'a mut Option<LinkDown>,
+    secret_gen: u32,
     page_url: Url,
     sockets: &'a mut HashMap<u32, WebSocket>,
 }
@@ -138,7 +139,11 @@ impl<R: Resolve> SessionNet<'_, R> {
                 let end = after.find(CLOSE).ok_or("a broken secret placeholder")?;
                 (after[..end].to_owned(), &after[end + CLOSE.len_utf8()..])
             };
+            let (name, generation) = name.rsplit_once('/').ok_or("a broken secret placeholder")?;
             let (profile, label) = name.split_once('/').ok_or("a broken secret placeholder")?;
+            if label == "pass" && generation.parse() != Ok(self.secret_gen) {
+                return Err("that password is no longer held for the page".to_owned());
+            }
             let p = self.profiles.get(profile).ok_or("no such profile")?;
             if !p.allows(target) || !p.allows(&page_origin) {
                 return Err("the profile does not allow its secrets on this origin".to_owned());
@@ -449,6 +454,7 @@ impl<R: Resolve> Session<R> {
             profiles: &self.profiles,
             passwords_sent: &mut self.passwords_sent,
             lost: &mut self.lost,
+            secret_gen: self.secret_gen,
             page_url: self
                 .page
                 .as_ref()
@@ -506,6 +512,21 @@ impl<R: Resolve> Session<R> {
             Err(ActError::Load(LoadError::Fetch(FetchError::Link(_)))) => Ok(()),
             other => other.map(|_| ()),
         }
+    }
+
+    /// Let go of every password on the page. One typed for a try that was given back must not be
+    /// sent later, by a handler that waits for the connection or a timer.
+    pub(super) fn revoke_passwords(&mut self) {
+        self.secret_gen = self.secret_gen.wrapping_add(1);
+        let typed = &mut self.typed;
+        self.secret_fields.retain(|id, (_, label)| {
+            let keep = label != "pass";
+            if !keep {
+                typed.remove(id);
+            }
+            keep
+        });
+        self.feed_runtime();
     }
 
     /// Put away what the page stored, under its origin. Past the cap for the whole run, the origin
@@ -589,7 +610,7 @@ impl<R: Resolve> Session<R> {
                 Value::Checked(c) => checked.push((*id, *c)),
                 Value::Secret(_) => {
                     if let Some((profile, label)) = self.secret_fields.get(id) {
-                        secret.push((*id, placeholder(profile, label)));
+                        secret.push((*id, placeholder(profile, label, self.secret_gen)));
                     }
                 }
             }
