@@ -7,7 +7,8 @@ with no network: no name is looked up and no socket is opened.
 cookie values, and the profiles' secrets are blanked where they are written as they are, as in an
 address or a form, as in HTML or JSON, or in base64. It does have what the pages showed, and any token a
 server put in an answer. A secret written some other way (in a picture, a compressed file, a page in
-UTF-16, or split into pieces) is not found.
+UTF-16, split into pieces, or with an HTML name such as `&pound;` beyond the five basic ones) is not
+found.
 
 - Requests are matched by method and address, in order, and not by their bodies. A step that sends
   something different gets the answer the recorded step got.

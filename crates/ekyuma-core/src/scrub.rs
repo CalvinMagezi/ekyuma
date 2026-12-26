@@ -13,9 +13,13 @@ pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
         .iter()
         .filter(|secret| !secret.expose().is_empty())
         .flat_map(|secret| {
+            // Base64 with or without its padding, and in the alphabet an address can carry.
+            let coded = base64(secret.expose().as_bytes());
+            let coded = coded.trim_end_matches('=');
             [
                 secret.expose().as_bytes().to_vec(),
-                base64(secret.expose().as_bytes()).into_bytes(),
+                coded.as_bytes().to_vec(),
+                coded.replace('+', "-").replace('/', "_").into_bytes(),
                 secret.redacted().into_bytes(),
             ]
             .map(|needle| (needle, *secret))
@@ -34,7 +38,8 @@ pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
         &[json, entity],
     ] {
         let mut view = None;
-        for escape in order {
+        // Three rounds, for an address inside an address or JSON inside JSON.
+        for escape in order.iter().cycle().take(order.len() * 3) {
             if let Some(read) = view.as_ref().unwrap_or(&raw).read(*escape) {
                 read.find(&needles, &mut found);
                 view = Some(read);
@@ -194,6 +199,12 @@ fn json(s: &[u8]) -> Option<(usize, Chars)> {
         b'\'' => '\'',
         b'\\' => '\\',
         b'/' => '/',
+        b'$' => '$',
+        b'`' => '`',
+        b'x' => {
+            let byte = number(s.get(2..4)?, 16)?;
+            return Some((4, Chars::of(char::from_u32(byte)?)));
+        }
         b'n' => '\n',
         b'r' => '\r',
         b't' => '\t',
@@ -306,6 +317,25 @@ mod tests {
         let s = Secret::new("p", "w+d x/y z");
         for written in ["w%2Bd+x%2Fy+z", "w%2bd%20x/y%20z", "w+d%20x/y%20z"] {
             assert_eq!(clean(&[&s], written), "[secret:p]", "{written}");
+        }
+    }
+
+    #[test]
+    fn one_escape_inside_another_is_seen_through() {
+        for (value, written) in [
+            ("pa&ss/9", "/login?next=%2Fcb%3Fp%3Dpa%2526ss%252F9"),
+            ("w+d x", "next=p%3Dw%252Bd%2Bx"),
+            ("pa\"ss9", r#"{"body":"{\"p\":\"pa\\\"ss9\"}"}"#),
+            ("pa\"ss9", "?variables=%7B%22p%22%3A%22pa%5C%22ss9%22%7D"),
+            ("pa&ss9", "pa&amp;amp;ss9"),
+            ("pa&ss9", "h=pa%26amp%3Bss9"),
+            ("pa$ss9", r"pa\$ss9"),
+            ("pa&ss9", r"pa\x26ss9"),
+            ("hunter22", "Basic aHVudGVyMjI"),
+            ("a?>b?>c?>", "t=YT8-Yj8-Yz8-"),
+        ] {
+            let out = clean(&[&Secret::new("p", value)], written);
+            assert!(out.contains("[secret:p]"), "{written} {out}");
         }
     }
 
