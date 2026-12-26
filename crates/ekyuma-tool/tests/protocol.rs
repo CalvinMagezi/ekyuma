@@ -271,6 +271,26 @@ fn flags_are_checked() {
     assert!(String::from_utf8_lossy(&v.stdout).starts_with("ekyuma "));
 }
 
+#[test]
+fn sign_in_answers_in_one_word_and_shows_no_login() {
+    let port = ekyuma_fixtures::start();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(&[]);
+    init(&mut w, &base, &base);
+    let done = w.call(json!({"id": 1, "op": "sign_in", "url": format!("{base}/login")}));
+    assert_eq!(done["result"]["outcome"], "signed_in", "{done}");
+    assert_eq!(done["result"]["login"], "p");
+    let none = w.call(json!({"id": 2, "op": "sign_in", "url": format!("{base}/two")}));
+    assert_eq!(none["error"]["code"], "no_form", "{none}");
+    let (seen, err) = w.finish();
+    for text in seen.iter().chain([&err]) {
+        assert!(
+            !text.contains(ekyuma_fixtures::PASSWORD) && !text.contains(ekyuma_fixtures::USER),
+            "{text}"
+        );
+    }
+}
+
 #[cfg(feature = "screenshot")]
 #[test]
 fn a_screenshot_is_a_png_of_the_asked_size_and_a_bad_size_is_refused() {

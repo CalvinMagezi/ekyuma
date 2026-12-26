@@ -17,4 +17,6 @@ pub use ekyuma_dom::LoadError;
 pub use ekyuma_render::{Options as ShotOptions, Shot};
 pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
-pub use session::{ActError, Action, Outcome, Picture, Session, WaitOutcome};
+pub use session::{
+    ActError, Action, Outcome, Picture, Session, SignIn, SignInOutcome, WaitOutcome,
+};

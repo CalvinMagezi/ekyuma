@@ -4,6 +4,17 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.7
+
+One-step sign-in.
+
+- New op `sign_in` (`{"op":"sign_in","profile":"demo","url":"https://app.example.com/login"}`, both optional) finds the form, types the profile's `user` and `pass`, sends it and answers with `signed_in`, `refused`, `needs_code` or `robot_check`. It handles an email and password on one page or two, a form behind a "Log in" link, and forms a page sends itself. A password sent three times without getting in is not sent again on that lane.
+- With scripts on, clicking a submit button or pressing Enter now fires the form's `submit` event first, as browsers do, and does not send the form when a listener cancels it. Before, a React sign-in form was skipped and sent the plain way.
+- A form that would put a secret in the address (no `method="post"`) is refused with `secret_in_address`, whatever a script has made of the box by then.
+- A redirect can no longer carry a login to another origin: a 307 or 308 that would take the body there is refused, and headers that held a secret are dropped.
+- The address an answer or the log reports is scrubbed of secrets, as a snapshot is.
+- Visibility is still read from attributes, so a form hidden only by a stylesheet counts as shown.
+
 ## 0.1.6
 
 Pictures on request.

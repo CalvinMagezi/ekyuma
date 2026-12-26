@@ -98,6 +98,26 @@ fn hidden(e: &Element) -> bool {
     false
 }
 
+/// Whether a snapshot would show this element: nothing above it, itself included, is hidden.
+pub fn is_shown(doc: &Document, id: NodeId) -> bool {
+    let mut at = Some(id);
+    while let Some(node) = at {
+        if let Some(e) = doc.element(node)
+            && (hidden(e) || skipped_tag(e.tag()))
+        {
+            return false;
+        }
+        at = doc.parent(node);
+    }
+    true
+}
+
+/// Like [`is_shown`], for an element a snapshot leaves out by its tag (a frame): whether the page
+/// itself puts it in view.
+pub fn is_placed(doc: &Document, id: NodeId) -> bool {
+    doc.element(id).is_some_and(|e| !hidden(e)) && doc.parent(id).is_none_or(|p| is_shown(doc, p))
+}
+
 fn skipped_tag(tag: &str) -> bool {
     matches!(
         tag,

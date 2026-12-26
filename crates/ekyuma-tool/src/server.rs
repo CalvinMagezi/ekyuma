@@ -62,6 +62,13 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::SecretVisible => "secret_visible".to_owned(),
         ActError::BadSize => "bad_size".to_owned(),
         ActError::RenderFailed => "render_failed".to_owned(),
+        ActError::SecretInAddress => "secret_in_address".to_owned(),
+        ActError::NotASignIn => "not_a_sign_in".to_owned(),
+        ActError::NoForm => "no_form".to_owned(),
+        ActError::NoPasswordBox => "no_password_box".to_owned(),
+        ActError::TooManyTries => "too_many_tries".to_owned(),
+        ActError::PageMoved => "page_moved".to_owned(),
+        ActError::NotSent => "not_sent".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -164,6 +171,18 @@ pub fn serve<R: BufRead, W: Write>(
 
 use std::io::Read;
 
+/// An event as it is answered: a page's address can repeat a login, so every string is scrubbed.
+fn scrubbed(s: &Live, v: Value) -> Value {
+    match v {
+        Value::String(t) => Value::String(s.scrub(&t)),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| scrubbed(s, v)).collect()),
+        Value::Object(o) => {
+            Value::Object(o.into_iter().map(|(k, v)| (k, scrubbed(s, v))).collect())
+        }
+        other => other,
+    }
+}
+
 fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> String {
     if let Op::Init { policy, profiles } = op {
         let scripts = policy.scripts;
@@ -200,6 +219,13 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
         return err(id, "not_initialized", "send init first");
     };
     match op {
+        Op::SignIn { profile, url } => match s.sign_in(profile.as_deref(), url.as_deref()) {
+            Ok(done) => ok(
+                id,
+                json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url }),
+            ),
+            Err(e) => act_error(id, &e),
+        },
         Op::Open { url } => match s.open(&url) {
             Ok(o) => ok(id, outcome(&o)),
             Err(e) => act_error(id, &e),
@@ -238,6 +264,7 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             let list: Vec<Value> = events[from..]
                 .iter()
                 .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                .map(|v| scrubbed(s, v))
                 .collect();
             ok(id, json!({ "events": list, "next": events.len() }))
         }

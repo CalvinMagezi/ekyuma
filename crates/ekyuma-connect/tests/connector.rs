@@ -128,6 +128,7 @@ fn follows_redirects_through_the_door_and_turns_a_post_into_a_get() {
             "application/x-www-form-urlencoded".into(),
         )],
         body: b"a=1&b=2".to_vec(),
+        only_to: Vec::new(),
     };
     let (resp, pinned) = Connector::new()
         .unwrap()
@@ -283,6 +284,7 @@ fn request_headers_cannot_smuggle_a_second_request_or_override_ours() {
             method: Method::Get,
             headers: vec![(k.into(), v.into())],
             body: vec![],
+            only_to: Vec::new(),
         };
         let r = c.request(&mut door, "http://127.0.0.1:1/", req, &clock);
         assert!(matches!(r, Err(FetchError::BadRequest(_))), "{k}: {r:?}");
@@ -291,6 +293,7 @@ fn request_headers_cannot_smuggle_a_second_request_or_override_ours() {
         method: Method::Get,
         headers: vec![],
         body: b"x".to_vec(),
+        only_to: Vec::new(),
     };
     assert!(matches!(
         c.request(&mut door, "http://127.0.0.1:1/", req, &clock),

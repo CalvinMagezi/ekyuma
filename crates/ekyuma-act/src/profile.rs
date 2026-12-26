@@ -56,6 +56,11 @@ impl Profile {
         &self.name
     }
 
+    /// The origins it lists. The first is where a sign-in starts when no address is given.
+    pub(crate) fn origins(&self) -> &[Origin] {
+        &self.origins
+    }
+
     pub(crate) fn allows(&self, origin: &Origin) -> bool {
         self.origins.contains(origin)
     }

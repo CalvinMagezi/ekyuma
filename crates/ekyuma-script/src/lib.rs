@@ -574,6 +574,21 @@ impl ScriptRuntime {
         (prevented, self.take_report())
     }
 
+    /// Tell the page its form is about to be sent. Returns whether a listener cancelled it; the
+    /// caller sends the form when it did not.
+    pub fn submit(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+        net: &mut dyn Net,
+    ) -> (bool, Report) {
+        let by = submitter.map_or(-1, |s| i64::from(s.0));
+        let v = self.eval(&format!("__ek.submitForm({}, {by})", form.0));
+        self.pump(net);
+        let prevented = v.is_some_and(|v| v.to_boolean());
+        (prevented, self.take_report())
+    }
+
     /// Tell the page a field changed (`input` and `change` events), after the agent typed.
     pub fn changed(&mut self, id: NodeId, net: &mut dyn Net) -> Report {
         self.eval(&format!("__ek.fireInput({})", id.0));

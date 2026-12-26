@@ -63,6 +63,14 @@ pub enum Op {
         #[serde(default)]
         full_page: bool,
     },
+    /// Sign in with a profile's `user` and `pass` in one step: find the form, fill it, send it and
+    /// say how the site answered. `url` is the sign-in page, when the lane is not already on it.
+    SignIn {
+        #[serde(default)]
+        profile: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+    },
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]
