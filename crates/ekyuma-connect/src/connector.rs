@@ -12,6 +12,7 @@ use url::Url;
 use crate::clock::Clock;
 use crate::http::{self, HttpError};
 use crate::tls;
+use crate::unpack::unpack;
 
 /// What the engine says about itself. Honest, with where to read about it.
 pub const USER_AGENT: &str = concat!(
@@ -382,7 +383,10 @@ impl Connector {
         });
         let result = read_response(&mut reader, req.method);
         match result {
-            Ok(resp) => Ok(resp),
+            Ok(mut resp) => {
+                unpack(reader.into_inner().door, &mut resp)?;
+                Ok(resp)
+            }
             Err(e) => {
                 let refusal = reader.get_mut().refusal.take();
                 Err(match (refusal, e) {
@@ -468,7 +472,7 @@ pub(crate) fn build_request(url: &Url, req: &Request) -> Result<Vec<u8>, FetchEr
         target.push_str(q);
     }
     let mut out = format!(
-        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+        "{} {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: {}\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nConnection: close\r\n",
         req.method.as_str(),
         target,
         host_header,

@@ -12,6 +12,7 @@ mod connector;
 mod http;
 mod system_resolver;
 mod tls;
+mod unpack;
 mod ws;
 
 pub use clock::{Clock, FixedClock, MonotonicClock};

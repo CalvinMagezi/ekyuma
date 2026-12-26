@@ -67,8 +67,8 @@ pub(crate) fn read_head<R: BufRead>(r: &mut R) -> Result<Head, HttpError> {
     Ok(Head { status, headers })
 }
 
-/// Read the body. Every read goes through `r`, which counts bytes, so a refusal from the budget
-/// surfaces as an I/O error from here.
+/// Read the body as it was sent, still compressed if it was (see [`crate::unpack`]). Every read goes
+/// through `r`, which counts bytes, so a refusal from the budget surfaces as an I/O error from here.
 pub(crate) fn read_body<R: BufRead>(
     r: &mut R,
     head: &Head,
@@ -83,13 +83,6 @@ pub(crate) fn read_body<R: BufRead>(
             return read_chunked(r);
         }
         return Err(HttpError::Bad("unsupported transfer encoding"));
-    }
-    if let Some(ce) = header(&head.headers, "content-encoding")
-        && !ce.eq_ignore_ascii_case("identity")
-    {
-        return Err(HttpError::Bad(
-            "the server compressed a response we did not allow",
-        ));
     }
     if let Some(len) = header(&head.headers, "content-length") {
         let len: u64 = len

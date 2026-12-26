@@ -4,6 +4,10 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## Unreleased
+
+- Pages are asked for with gzip and unpacked here, so a run uses less data, and `data_kb` and `network_ms` follow what crossed the connection. What compressed replies unpack to, added up over a run, is held to the run's byte budget, so a small booby-trapped reply cannot fill the machine.
+
 ## 0.1.8
 
 Bad networks, and saved data.

@@ -6,9 +6,8 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
   for a page a browser would load in parallel. A page's own timers never see the delay.
 - A slow link does not make a request time out, and a dropped one is lost before it is sent, never
   after the server has it.
-- `data_kb` counts HTTP bytes without TLS or TCP, and Ekyuma asks for nothing compressed, so text
-  pages cost more here than on a phone browser. Asking for gzip would fix both the count and the
-  real cost.
+- `data_kb` counts HTTP bytes without TLS or TCP. Ekyuma asks for gzip and not Brotli, so a site
+  that sends a phone browser Brotli costs a little more here.
 - There is no HTTP cache, no service worker and no IndexedDB, so an app built to work offline cannot
   be tested here yet.
 - `localStorage` and `sessionStorage` are carried between pages of an origin, in memory. They end
