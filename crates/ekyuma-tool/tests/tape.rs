@@ -1,0 +1,185 @@
+//! A run recorded and then had again with the app gone: same pages, and nothing of the login in
+//! the recording.
+
+use std::io::{BufRead, BufReader, Lines, Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use serde_json::{Value, json};
+
+const PASS: &str = "pass-CANARY-9";
+
+/// An app that echoes the password it was sent, sets a session cookie, and counts its visitors.
+fn app() -> (u16, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") {
+                if c.read(&mut byte).unwrap_or(0) == 0 {
+                    break;
+                }
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).to_ascii_lowercase();
+            let length = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse().ok())
+                .unwrap_or(0);
+            let mut sent = vec![0u8; length];
+            let _ = c.read_exact(&mut sent);
+            let n = count.fetch_add(1, Ordering::SeqCst) + 1;
+            let body = if head.starts_with("post ") {
+                format!("<p>you sent {}</p>", String::from_utf8_lossy(&sent))
+            } else {
+                format!(
+                    "<p>visit {n}</p><form method=post action=/session>\
+                     <input name=pass type=password aria-label=pass><button>Sign in</button></form>"
+                )
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=session-TOKEN; HttpOnly\r\n\
+                 Content-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (port, asked)
+}
+
+struct Worker {
+    child: Child,
+    stdin: ChildStdin,
+    lines: Lines<BufReader<ChildStdout>>,
+}
+
+impl Worker {
+    fn start(args: &[&str]) -> Self {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        lines.next();
+        Self {
+            child,
+            stdin,
+            lines,
+        }
+    }
+
+    fn ask(&mut self, request: Value) -> Value {
+        writeln!(self.stdin, "{request}").unwrap();
+        serde_json::from_str(&self.lines.next().unwrap().unwrap()).unwrap()
+    }
+
+    fn snapshot(&mut self) -> String {
+        let reply = self.ask(json!({"id":0,"op":"snapshot","max_chars":4000}));
+        reply["result"]["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("no snapshot: {reply}"))
+            .to_owned()
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The reference on the snapshot line that contains `needle`.
+fn reference(text: &str, needle: &str) -> String {
+    let line = text.lines().find(|l| l.contains(needle)).unwrap();
+    line[line.rfind(" [e").unwrap() + 2..line.len() - 1].to_owned()
+}
+
+/// Open the app and sign in: what was seen before and after.
+fn journey(args: &[&str], port: u16) -> (String, String) {
+    let origin = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(args);
+    let init = w.ask(json!({"id":1,"op":"init",
+        "policy":{"scope":"listed","allow_private":[origin]},
+        "profiles":[{"name":"app","origins":[origin],"secrets":{"pass":PASS}}]}));
+    assert!(init.get("error").is_none(), "{init}");
+    let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+    assert!(open.get("error").is_none(), "{open}");
+    let before = w.snapshot();
+    let field = reference(&before, "textbox");
+    let filled = w.ask(json!({"id":3,"op":"act","action":
+        {"type":"fill_secret","reference":field,"profile":"app","secret":"pass"}}));
+    assert!(filled.get("error").is_none(), "{filled}");
+    let button = reference(&w.snapshot(), "button");
+    let clicked = w.ask(json!({"id":4,"op":"act","action":{"type":"click","reference":button}}));
+    assert!(clicked.get("error").is_none(), "{clicked}");
+    (before, w.snapshot())
+}
+
+fn temp(name: &str) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("ekyuma-{name}-{}.jsonl", std::process::id()));
+    let _ = std::fs::remove_file(&path);
+    path
+}
+
+#[test]
+fn a_recorded_run_plays_again_without_the_app_and_holds_no_login() {
+    let (port, asked) = app();
+    let file = temp("journey");
+    let path = file.to_str().unwrap();
+    let first = journey(&["--record", path], port);
+    assert!(first.0.contains("visit 1"), "{}", first.0);
+    assert!(first.1.contains("you sent"), "{}", first.1);
+    let requests = asked.load(Ordering::SeqCst);
+
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains("CANARY"), "{kept}");
+    assert!(!kept.contains("session-TOKEN"), "{kept}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+        assert_eq!(mode & 0o077, 0);
+    }
+
+    let second = journey(&["--replay", path], port);
+    assert_eq!(first, second);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        requests,
+        "nothing left the run"
+    );
+
+    // What was never recorded is not fetched instead.
+    let mut w = Worker::start(&["--replay", path]);
+    let origin = format!("http://127.0.0.1:{port}");
+    w.ask(json!({"id":1,"op":"init","policy":{"scope":"listed","allow_private":[origin]}}));
+    let other = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/elsewhere")}));
+    assert!(other.to_string().contains("no answer"), "{other}");
+    assert_eq!(asked.load(Ordering::SeqCst), requests);
+
+    // A recording is never written over.
+    let status = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+        .args(["--record", path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert_eq!(status.code(), Some(2));
+    std::fs::remove_file(&file).unwrap();
+}

@@ -1,3 +1,4 @@
+use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
 
 use ekyuma_act::{ActError, Outcome, Profile, Session};
@@ -25,7 +26,7 @@ impl Default for Limits {
     }
 }
 
-type Live = Session<SystemResolver>;
+type Live = Session<Names>;
 
 fn ok(id: &Value, result: Value) -> String {
     json!({ "id": id, "ok": true, "result": result }).to_string()
@@ -132,10 +133,16 @@ fn build_profile(spec: &ProfileSpec) -> Result<Profile, String> {
 }
 
 /// Run the protocol until `close`, end of input, or an unreadable line. Returns the exit reason.
-pub fn serve<R: BufRead, W: Write>(
+pub fn serve<R: BufRead, W: Write>(input: R, output: W, limits: Limits) -> std::io::Result<()> {
+    serve_taped(input, output, limits, None)
+}
+
+/// [`serve`], recording what the run is answered or playing a recording. See [`TapeFile`].
+pub fn serve_taped<R: BufRead, W: Write>(
     mut input: R,
     mut output: W,
     limits: Limits,
+    mut tape: Option<TapeFile>,
 ) -> std::io::Result<()> {
     writeln!(output, "{}", hello_line())?;
     output.flush()?;
@@ -179,7 +186,12 @@ pub fn serve<R: BufRead, W: Write>(
                     output.flush()?;
                     return Ok(());
                 }
-                handle(&mut session, &id, req.op, &limits)
+                let reply = handle(&mut session, &id, req.op, &limits, tape.as_ref());
+                // Written before the reply, so what a host was told of is in the file.
+                if let (Some(tape), Some(s)) = (&mut tape, &session) {
+                    tape.write(&|t| s.scrub(t))?;
+                }
+                reply
             }
         };
         writeln!(output, "{reply}")?;
@@ -201,7 +213,13 @@ fn scrubbed(s: &Live, v: Value) -> Value {
     }
 }
 
-fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> String {
+fn handle(
+    session: &mut Option<Live>,
+    id: &Value,
+    op: Op,
+    limits: &Limits,
+    tape: Option<&TapeFile>,
+) -> String {
     if let Op::Init { policy, profiles } = op {
         let scripts = policy.scripts;
         let network_name = policy.network.clone();
@@ -219,16 +237,16 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             },
             None => None,
         };
-        let connector = match Connector::new() {
+        let mut connector = match Connector::new() {
             Ok(c) => c,
             Err(_) => return err(id, "tls_unavailable", "could not set up TLS"),
         };
+        if let Some(tape) = tape {
+            connector = connector.with_tape(tape.tape());
+        }
+        let names = tape.map_or(Names::System(SystemResolver), TapeFile::resolver);
         let clock = MonotonicClock::new();
-        let mut s = Session::new(
-            connector,
-            Door::new(policy, SystemResolver, 0),
-            Box::new(clock),
-        );
+        let mut s = Session::new(connector, Door::new(policy, names, 0), Box::new(clock));
         if scripts {
             s.enable_scripts();
         }
