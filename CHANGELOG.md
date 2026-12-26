@@ -6,6 +6,7 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 ## Unreleased
 
+- A snapshot marks `hidden` what the page's stylesheets hide: closed menus and pop-ups, the other screen size's navigation. Before, only the `hidden` attribute and inline styles counted, so a Tailwind or Bootstrap app looked as if everything were on screen at once. The stylesheets are now fetched for a snapshot, and count toward the run's data.
 - Pages built with Alpine, htmx and Stimulus work. `MutationObserver` reports changes to the page. Before, it accepted a watcher and never told it anything.
 - `<template>` has `content`, and copies keep what is inside it. `createDocumentFragment` gives a real fragment. Before, Alpine's lists and conditions stayed empty.
 - One request object no longer hears another's events, `[name=value i]` selectors work, and htmx's attribute lookup is answered.

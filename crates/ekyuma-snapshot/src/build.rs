@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ekyuma_dom::{Document, Element, Namespace, NodeId, NodeKind};
 use ekyuma_net::display_url;
@@ -15,10 +15,22 @@ pub enum Value {
     Checked(bool),
 }
 
-/// Field changes that are not in the page's own markup yet: what the agent has typed.
+/// What the page's own markup does not say yet: what the agent has typed, and what the page's
+/// stylesheets keep from view.
 #[derive(Debug, Default, Clone)]
 pub struct Overrides {
     pub values: HashMap<NodeId, Value>,
+    /// `None` when no stylesheets were applied, and the snapshot says so.
+    pub styled: Option<Styled>,
+}
+
+/// What styling the page found. Hidden things are still listed, marked, so that a wrong answer
+/// here costs a mark and never takes a control away from the agent.
+#[derive(Debug, Default, Clone)]
+pub struct Styled {
+    pub hidden: HashSet<NodeId>,
+    /// Stylesheets the page names that could not be had.
+    pub missing: u32,
 }
 
 const MAX_TEXT: usize = 300;
@@ -55,7 +67,14 @@ pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) ->
         url: display_url(url),
         title: doc.title(),
         epoch,
-        visibility: "attributes-only: hidden, aria-hidden and inline display:none; stylesheets are not applied",
+        visibility: match &overrides.styled {
+            None => "attributes-only: hidden, aria-hidden and inline display:none; stylesheets are not applied".to_owned(),
+            Some(s) if s.missing == 0 => "styled: what stylesheets hide is marked hidden".to_owned(),
+            Some(s) => format!(
+                "styled: what stylesheets hide is marked hidden, but {} of them could not be had",
+                s.missing
+            ),
+        },
         nodes,
         refs: cx.refs,
     }
@@ -150,7 +169,9 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
             NodeKind::Text(t) => {
                 let t = collapse(t);
                 if !t.is_empty() {
-                    out.push(SnapNode::new("text", clip(t)));
+                    let mut n = SnapNode::new("text", clip(t));
+                    n.hidden = cx.unseen(parent) || cx.folded(parent);
+                    out.push(n);
                 }
             }
             NodeKind::Element(e) => {
@@ -164,6 +185,25 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
             }
             _ => {}
         }
+    }
+}
+
+impl Ctx<'_> {
+    /// Words loose in a closed `<details>`. The elements in it are marked by their styles, which
+    /// text has none of.
+    fn folded(&self, id: NodeId) -> bool {
+        self.overrides.styled.is_some()
+            && self
+                .doc
+                .element(id)
+                .is_some_and(|e| e.is_html("details") && !e.has_attr("open"))
+    }
+
+    fn unseen(&self, id: NodeId) -> bool {
+        self.overrides
+            .styled
+            .as_ref()
+            .is_some_and(|s| s.hidden.contains(&id))
     }
 }
 
@@ -306,6 +346,7 @@ fn visit(
             let (r, _) = make_ref(cx, id, path, seen, e, &name);
             let mut n = SnapNode::new("link", name);
             n.reference = Some(r);
+            n.hidden = cx.unseen(id);
             n.href = e
                 .attr("href")
                 .and_then(|h| cx.base.join(h.trim()).ok())
@@ -347,6 +388,7 @@ fn visit(
                 let oe = cx.doc.element(*o).expect("option is an element");
                 let label = clip(collapse(&cx.doc.text_content(*o)));
                 let mut on = SnapNode::new("option", label.clone());
+                on.hidden = n.hidden;
                 on.checked = Some(oe.has_attr("selected") || (!any_selected && i == 0));
                 if on.checked == Some(true) && n.value.is_none() {
                     n.value = Some(
@@ -363,7 +405,9 @@ fn visit(
         "img" => {
             let name = name_of(cx, id, e);
             if !name.is_empty() {
-                out.push(SnapNode::new("img", name));
+                let mut n = SnapNode::new("img", name);
+                n.hidden = cx.unseen(id);
+                out.push(n);
             }
         }
         "label" => {
@@ -387,6 +431,7 @@ fn visit(
             if !name.is_empty() {
                 let mut n = SnapNode::new("heading", name);
                 n.level = level_of(tag);
+                n.hidden = cx.unseen(id);
                 out.push(n);
             }
         }
@@ -400,6 +445,7 @@ fn visit(
             let (r, here) = make_ref(cx, id, path, seen, e, &name);
             let mut n = SnapNode::new("form", name);
             n.reference = Some(r);
+            n.hidden = cx.unseen(id);
             n.href = e
                 .attr("action")
                 .and_then(|a| match a.trim() {
@@ -446,6 +492,7 @@ fn container(
     out: &mut Vec<SnapNode>,
 ) {
     let mut n = SnapNode::new(role, e.attr("aria-label").map(collapse).unwrap_or_default());
+    n.hidden = cx.unseen(id);
     let here = format!("{path}/{}", e.tag());
     walk_children(cx, id, &here, depth + 1, &mut n.children);
     merge_text(&mut n.children);
@@ -466,6 +513,7 @@ fn control(
     let (r, _) = make_ref(cx, id, path, seen, e, &name);
     let mut n = SnapNode::new(role, name);
     n.reference = Some(r);
+    n.hidden = cx.unseen(id);
     n.disabled = e.has_attr("disabled");
     n.required = e.has_attr("required");
     let is_password = e
@@ -511,7 +559,7 @@ fn merge_text(nodes: &mut Vec<SnapNode>) {
     let mut out: Vec<SnapNode> = Vec::with_capacity(nodes.len());
     for n in nodes.drain(..) {
         match out.last_mut() {
-            Some(prev) if prev.role == "text" && n.role == "text" => {
+            Some(prev) if prev.role == "text" && n.role == "text" && prev.hidden == n.hidden => {
                 prev.name = clip(format!("{} {}", prev.name, n.name));
             }
             _ => out.push(n),

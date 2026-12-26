@@ -235,3 +235,119 @@ fn hostile_nesting_does_not_take_the_process_down() {
     let html = format!("{}x{}", "<div>".repeat(depth), "</div>".repeat(depth));
     let _ = screenshot(&page(&html), BASE, small(), &mut |_| None);
 }
+
+fn unseen(page: &str, sheet: &str) -> (Unseen, Vec<String>, ekyuma_dom::Document) {
+    let doc = ekyuma_dom::parse_html(page).expect("parses");
+    let mut asked = Vec::new();
+    let unseen = unseen_by_style(&doc, "https://example.com/x", &mut |url| {
+        asked.push(url.to_owned());
+        (!url.ends_with("lost.css")).then(|| sheet.as_bytes().to_vec())
+    })
+    .unwrap()
+    .unwrap();
+    (unseen, asked, doc)
+}
+
+fn hidden(unseen: &Unseen, doc: &ekyuma_dom::Document, name: &str) -> bool {
+    unseen.hidden.contains(&doc.element_by_id(name).unwrap())
+}
+
+#[test]
+fn stylesheets_say_what_cannot_be_seen() {
+    let page = r#"<html><head>
+      <link rel="stylesheet" href="/app.css">
+      <style>
+        @layer base, utilities;
+        @layer utilities { .hidden { display: none } .invisible { visibility: hidden } }
+        @media (width >= 48rem) { .wide\:flex { display: flex } }
+        .menu { .item { display: none } }
+      </style></head><body>
+      <div id="a" class="hidden"><p id="inside">a</p></div>
+      <div id="b" class="hidden wide:flex">b</div>
+      <div id="c" class="invisible"><span id="d" style="visibility: visible">d</span></div>
+      <div class="menu"><p id="e" class="item">e</p></div>
+      <div id="f" class="from-file">f</div>
+      <div id="g" popover>g</div>
+      <dialog id="h">h</dialog>
+      <img src="/never.css"><div id="i" style="background: url(/never-either.css)">i</div>
+    </body></html>"#;
+    let (unseen, asked, doc) = unseen(page, ".from-file { display: none }");
+    for name in ["a", "inside", "c", "e", "f", "h"] {
+        assert!(hidden(&unseen, &doc, name), "{name} should be hidden");
+    }
+    for name in ["b", "d", "g", "i"] {
+        assert!(!hidden(&unseen, &doc, name), "{name} should show");
+    }
+    assert_eq!(asked, ["https://example.com/app.css"]);
+    assert_eq!(unseen.missing, 0);
+}
+
+#[test]
+fn only_sheets_that_apply_to_a_screen_count() {
+    let page = r#"<link rel="stylesheet" media="print" href="/print.css">
+      <link rel="stylesheet" media="(min-width: 600px)" href="/wide.css">
+      <link rel="alternate stylesheet" href="/other.css">
+      <link rel="stylesheet" disabled href="/off.css">
+      <link rel="stylesheet" href="">
+      <link rel="stylesheet" href="/lost.css">
+      <style media="print">#b { display: none }</style>
+      <style type="text/less">#b { display: none }</style>
+      <template><style>#b { display: none }</style></template>
+      <style>@import "/more.css"; @import url(/print-too.css) print;</style>
+      <p id="a">a</p><p id="b">b</p>"#;
+    let (unseen, asked, doc) = unseen(page, "#a { display: none }");
+    // The sheet every address answers with hides `a`: from the wide one and the import.
+    assert!(hidden(&unseen, &doc, "a"));
+    assert!(!hidden(&unseen, &doc, "b"));
+    assert!(asked.iter().any(|u| u.ends_with("/wide.css")), "{asked:?}");
+    assert!(asked.iter().any(|u| u.ends_with("/more.css")), "{asked:?}");
+    for never in ["other.css", "off.css", "/x"] {
+        assert!(!asked.iter().any(|u| u.ends_with(never)), "{asked:?}");
+    }
+    assert_eq!(unseen.missing, 1);
+}
+
+#[test]
+fn a_print_sheet_hides_nothing_and_a_page_without_styles_is_not_styled() {
+    let page = r#"<link rel="stylesheet" media="print" href="/print.css"><p id="a">a</p>"#;
+    let (unseen, _, doc) = unseen(page, "#a { display: none }");
+    assert!(!hidden(&unseen, &doc, "a"));
+    let plain = ekyuma_dom::parse_html("<p>a</p>").expect("parses");
+    assert_eq!(
+        unseen_by_style(&plain, "https://example.com/", &mut |_| None),
+        Ok(None)
+    );
+}
+
+#[test]
+fn what_pages_really_do_to_their_styles() {
+    let page = r#"<style>:not(:defined) { visibility: hidden }</style>
+      <link rel="stylesheet" media="print" onload="this.media='all'" href="/late.css">
+      <link rel="preload" as="style" onload="this.onload=null;this.rel='stylesheet'" href="/pre.css">
+      <link rel="stylesheet" media="print" onload="if (this.media === 'x') {}" href="/print.css">
+      <ul id="l"><template><li>t</li></template><li id="first">1</li><li id="second">2</li></ul>
+      <style media="(min-width: 600px)">@import url(/in.css); #wide { display: none }</style>
+      <style media="print">} #a { display: none }</style>
+      <my-thing id="custom">c</my-thing><p id="a">a</p><p id="wide">w</p>"#;
+    let (unseen, asked, doc) = unseen(page, "#l > :nth-child(3) { display: none }");
+    // The template keeps its place, so the third child is the second item.
+    assert!(hidden(&unseen, &doc, "second"));
+    for name in ["first", "custom", "a"] {
+        assert!(!hidden(&unseen, &doc, name), "{name} should show");
+    }
+    assert!(hidden(&unseen, &doc, "wide"));
+    for sheet in ["late.css", "pre.css", "in.css"] {
+        assert!(asked.iter().any(|u| u.ends_with(sheet)), "{asked:?}");
+    }
+}
+
+#[test]
+fn a_sheet_built_to_run_for_ever_is_not_run() {
+    let bomb = format!("p{{{}display:none", "& &{".repeat(30));
+    let page = format!("<style>{bomb}</style><link rel=stylesheet href=/bomb.css><p id=a>a</p>");
+    let started = std::time::Instant::now();
+    let (unseen, _, doc) = unseen(&page, &bomb);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20));
+    assert!(!hidden(&unseen, &doc, "a"));
+    assert_eq!(unseen.missing, 1);
+}

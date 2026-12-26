@@ -10,7 +10,7 @@ mod build;
 mod diff;
 mod render;
 
-pub use build::{Overrides, Value, is_placed, is_shown, snapshot};
+pub use build::{Overrides, Styled, Value, is_placed, is_shown, snapshot};
 pub use diff::{Diff, diff};
 pub use render::render;
 
@@ -31,6 +31,8 @@ pub struct SnapNode {
     pub href: Option<String>,
     pub disabled: bool,
     pub required: bool,
+    /// The page's stylesheets keep it from view.
+    pub hidden: bool,
     pub children: Vec<SnapNode>,
 }
 
@@ -46,6 +48,7 @@ impl SnapNode {
             href: None,
             disabled: false,
             required: false,
+            hidden: false,
             children: Vec::new(),
         }
     }
@@ -59,7 +62,7 @@ pub struct Snapshot {
     /// Which navigation this snapshot belongs to. References carry it, so a reference from an
     /// earlier page is recognised as stale.
     pub epoch: u32,
-    pub visibility: &'static str,
+    pub visibility: String,
     pub nodes: Vec<SnapNode>,
     pub(crate) refs: HashMap<String, NodeId>,
 }

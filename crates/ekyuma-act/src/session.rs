@@ -144,6 +144,8 @@ mod history;
 mod picture;
 mod scripts;
 mod sign_in;
+#[cfg(feature = "screenshot")]
+mod styles;
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
@@ -188,6 +190,9 @@ pub struct Session<R: Resolve> {
     lost: Option<LinkDown>,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
+    /// The stylesheets of the open page.
+    #[cfg(feature = "screenshot")]
+    sheets: styles::Sheets,
 }
 
 /// What a run has put on its connection.
@@ -227,6 +232,8 @@ impl<R: Resolve> Session<R> {
             storage: Vec::new(),
             lost: None,
             secret_gen: 0,
+            #[cfg(feature = "screenshot")]
+            sheets: Default::default(),
         }
     }
 
@@ -310,17 +317,21 @@ impl<R: Resolve> Session<R> {
     fn overrides(&self) -> Overrides {
         Overrides {
             values: self.typed.clone(),
+            styled: None,
         }
     }
 
-    fn build(&self) -> Result<Snapshot, ActError> {
+    fn build(&mut self) -> Result<Snapshot, ActError> {
+        #[cfg(feature = "screenshot")]
+        let styled = self.styled();
+        #[cfg(not(feature = "screenshot"))]
+        let styled = None;
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
-        Ok(snapshot(
-            &page.document,
-            &page.url,
-            self.epoch,
-            &self.overrides(),
-        ))
+        let overrides = Overrides {
+            styled,
+            ..self.overrides()
+        };
+        Ok(snapshot(&page.document, &page.url, self.epoch, &overrides))
     }
 
     fn outcome(&self, navigated: bool) -> Outcome {
@@ -362,6 +373,10 @@ impl<R: Resolve> Session<R> {
             Arrival::New => self.history.push(entry),
             Arrival::Replace => self.history.replace(entry),
             Arrival::Entry(to) => self.history.arrive(to, self.epoch, entry.url),
+        }
+        #[cfg(feature = "screenshot")]
+        {
+            self.sheets = styles::Sheets::of(&page);
         }
         self.page = Some(page);
         self.typed.clear();
@@ -494,7 +509,7 @@ impl<R: Resolve> Session<R> {
         self.script_changed(id)
     }
 
-    fn resolve(&self, reference: &str) -> Result<NodeId, ActError> {
+    fn resolve(&mut self, reference: &str) -> Result<NodeId, ActError> {
         self.build()?.resolve(reference).map_err(ActError::Ref)
     }
 

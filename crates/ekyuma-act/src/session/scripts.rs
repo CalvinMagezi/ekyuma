@@ -493,6 +493,9 @@ impl<R: Resolve> Session<R> {
     /// Change the connection the run is tested over. A page that is open is told when it goes or
     /// comes back, and its sockets close when it goes.
     pub fn set_network(&mut self, network: Network) -> Result<(), ActError> {
+        // A sheet the old connection lost may come over the new one.
+        #[cfg(feature = "screenshot")]
+        self.sheets.forget_missing();
         self.door.link_mut().set(network);
         if self.runtime.is_none() {
             self.sockets.clear();
