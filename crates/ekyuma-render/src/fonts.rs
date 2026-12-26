@@ -1,5 +1,5 @@
-//! The only fonts a screenshot uses. They are compiled in, so the same page draws the same on every
-//! machine, and nothing about the machine's fonts reaches a page or a picture.
+//! The fonts a screenshot's page text is set in. They are compiled in, so it draws the same on
+//! every machine. SVG images are the exception (`docs/techdebt/screenshot-limits.md`).
 
 use std::sync::Arc;
 

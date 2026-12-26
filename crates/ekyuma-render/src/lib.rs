@@ -1,9 +1,8 @@
 //! Pixels, on request. A page that is already loaded (and already blanked of secrets by whoever
 //! hands it over) is styled, laid out and painted to a PNG.
 //!
-//! Nothing here opens a socket or reads the machine: every stylesheet, image and font a page names
-//! is asked for through the caller's `fetch`, which is the policy door, and the only fonts are the
-//! ones compiled in. The picture is how Ekyuma draws the page, not proof of how another browser
+//! Nothing here opens a socket: every stylesheet, image and font a page names is asked for through
+//! the caller's `fetch`, which is the policy door. Page text is set in the compiled-in fonts. The picture is how Ekyuma draws the page, not proof of how another browser
 //! would.
 
 mod fonts;
@@ -63,6 +62,9 @@ pub struct Shot {
     pub missing: u32,
     /// The page is taller than [`MAX_HEIGHT`].
     pub cut: bool,
+    /// The words that went into the picture, as the drawing engine read them: every text node and
+    /// field value, then only those not under `display: none`. For the caller to check for secrets.
+    pub text: [String; 2],
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -202,6 +204,7 @@ fn draw(
         }
     }
     doc.resolve(0.0);
+    let text = read_back(&doc)?;
 
     let width = options.width;
     let mut height = options.height;
@@ -228,7 +231,48 @@ fn draw(
         height,
         missing,
         cut,
+        text,
     })
+}
+
+/// A box bigger than this is not a page to draw. A dashed edge on one costs memory in proportion to
+/// its length, and running out of it ends the process.
+const MAX_BOX: f32 = 1_000_000.0;
+
+/// Walk the laid-out page: refuse absurd boxes, and collect the words for [`Shot::text`].
+fn read_back(doc: &HtmlDocument) -> Result<[String; 2], RenderError> {
+    let [mut all, mut shown] = [String::new(), String::new()];
+    let mut stack = vec![(doc.root_element().id, false)];
+    while let Some((id, mut hidden)) = stack.pop() {
+        let Some(node) = doc.get_node(id) else {
+            continue;
+        };
+        let mut words = node.text_data().map(|t| t.content.as_str());
+        if let Some(element) = node.element_data() {
+            if let Some(styles) = node.primary_styles() {
+                hidden |= styles.get_box().get_display().is_none();
+                let size = node.final_layout().size;
+                if !(size.width <= MAX_BOX && size.height <= MAX_BOX) {
+                    return Err(RenderError::Failed);
+                }
+            }
+            if &*element.name.local == "input" {
+                words = element
+                    .attrs()
+                    .iter()
+                    .find(|a| &*a.name.local == "value")
+                    .map(|a| &*a.value);
+            }
+        }
+        if let Some(words) = words {
+            all.push_str(words);
+            if !hidden {
+                shown.push_str(words);
+            }
+        }
+        stack.extend(node.children.iter().rev().map(|c| (*c, hidden)));
+    }
+    Ok([all, shown])
 }
 
 /// The paper under a page is white. Pixels arrive premultiplied, so this is an addition.

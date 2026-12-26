@@ -1,13 +1,26 @@
 //! What a picture of the page is made from. A picture is one more way for a secret to reach an
 //! agent, so it is drawn from a copy of the page with the form filled in as the agent left it and
-//! every secret blanked, never from the live page.
+//! every secret blanked, never from the live page, and the words that were drawn are read back and
+//! checked before the picture is handed out.
+//!
+//! This guards against a page that echoes a secret. A server that already holds the value and sets
+//! out to disguise it (inside an image, reordered by styles) is not something a picture can detect.
 
-use ekyuma_dom::{Document, NodeId, NodeKind, fetch_bytes};
+#[cfg(feature = "screenshot")]
+use ekyuma_dom::fetch_bytes;
+use ekyuma_dom::{Document, NodeId, NodeKind};
+#[cfg(feature = "screenshot")]
+use ekyuma_net::Origin;
 use ekyuma_net::Resolve;
+#[cfg(feature = "screenshot")]
+use ekyuma_render::{Options as ShotOptions, RenderError, Shot};
 use ekyuma_snapshot::Value;
+#[cfg(feature = "screenshot")]
+use url::Url;
 
 use super::{ActError, Session};
 use crate::form;
+use crate::profile::Profile;
 
 /// Stands in for anything typed into a password field or taken from a profile.
 const MASK: &str = "••••••••";
@@ -42,12 +55,10 @@ impl<R: Resolve> Session<R> {
             }
         }
 
-        // With scripts on, a browser does not show `noscript`.
-        let scripts = self.scripts_enabled;
+        // `noscript` is kept as unread markup, which the blanking below could not see into.
         for id in doc.descendants(doc.root()) {
             let drop = matches!(doc.kind(id), NodeKind::Comment(_))
-                || doc.tag(id) == Some("script")
-                || (scripts && doc.tag(id) == Some("noscript"));
+                || matches!(doc.tag(id), Some("script" | "noscript"));
             if drop {
                 doc.detach(id);
             }
@@ -86,22 +97,58 @@ impl<R: Resolve> Session<R> {
                 doc.set_attr(id, &name, &value);
             }
         }
-        if self.scrub(&all_text) != all_text {
+        if self.shows_secret(&all_text) {
             return Err(ActError::SecretVisible);
         }
         Ok(())
     }
 
-    /// Bytes for a stylesheet, image or font the drawing asks for: through the door, with this
-    /// lane's cookies, counted and logged like every other request.
-    pub fn resource(&mut self, url: &str) -> Option<Vec<u8>> {
+    fn shows_secret(&self, text: &str) -> bool {
+        self.scrub(text) != text
+            || self
+                .profiles
+                .values()
+                .flat_map(Profile::secrets)
+                .any(|s| s.shows_through(text))
+    }
+
+    /// The open page as a PNG, with every secret blanked.
+    #[cfg(feature = "screenshot")]
+    pub fn screenshot(&mut self, options: ShotOptions) -> Result<Shot, ActError> {
+        let picture = self.picture()?;
+        let shot =
+            ekyuma_render::screenshot(&picture.document, &picture.base_url, options, &mut |url| {
+                self.resource(url)
+            })
+            .map_err(|e| match e {
+                RenderError::Size => ActError::BadSize,
+                RenderError::Failed => ActError::RenderFailed,
+            })?;
+        // The drawing engine reads the page again for itself, so ask it what it read.
+        if shot.text.iter().any(|t| self.shows_secret(t)) {
+            return Err(ActError::SecretVisible);
+        }
+        Ok(shot)
+    }
+
+    /// Bytes for a stylesheet, image or font the drawing asks for: through the door, counted and
+    /// logged like every other request. Cookies go only to the page's own origin, because the jar
+    /// has no `SameSite` rules and a picture of another site's signed-in image is not wanted.
+    #[cfg(feature = "screenshot")]
+    fn resource(&mut self, url: &str) -> Option<Vec<u8>> {
+        let own = self
+            .page
+            .as_ref()
+            .and_then(|p| Origin::of(&p.url).ok())
+            .zip(Url::parse(url).ok().and_then(|u| Origin::of(&u).ok()))
+            .is_some_and(|(page, asked)| page == asked);
         fetch_bytes(
             &self.connector,
             &mut self.door,
             url,
             &*self.clock,
             &mut self.log,
-            Some(&mut self.jar),
+            if own { Some(&mut self.jar) } else { None },
         )
         .ok()
         .map(|(body, _)| body)

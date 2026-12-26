@@ -9,7 +9,12 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Drawing the page to a PNG, through `Session::screenshot`.
+screenshot = ["dep:ekyuma-render"]
+
 [dependencies]
+ekyuma-render = { path = "../ekyuma-render", optional = true }
 ekyuma-core = { path = "../ekyuma-core" }
 ekyuma-net = { path = "../ekyuma-net" }
 ekyuma-connect = { path = "../ekyuma-connect" }

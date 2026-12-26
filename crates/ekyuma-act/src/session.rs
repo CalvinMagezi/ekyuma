@@ -74,6 +74,10 @@ pub enum ActError {
     NoHistory,
     /// A secret is spread across the page's text where it cannot be blanked, so no picture is made.
     SecretVisible,
+    /// A picture was asked for with a width or height outside the limits.
+    BadSize,
+    /// The drawing engine could not draw this page.
+    RenderFailed,
 }
 
 impl fmt::Display for ActError {
@@ -95,6 +99,8 @@ impl fmt::Display for ActError {
             ActError::SecretVisible => {
                 f.write_str("the page shows a secret that cannot be blanked, so no picture is made")
             }
+            ActError::BadSize => f.write_str("the width or height is outside the limits"),
+            ActError::RenderFailed => f.write_str("this page could not be drawn"),
         }
     }
 }

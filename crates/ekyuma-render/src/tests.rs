@@ -157,6 +157,58 @@ fn hints_and_the_chosen_option_are_visible() {
 }
 
 #[test]
+fn a_select_shows_the_option_a_browser_would() {
+    let draw = |options: &str| {
+        shot(
+            &format!(
+                "<body style='margin:0'><select style='border:0;width:190px;font-size:30px'>{options}</select>"
+            ),
+            small(),
+        )
+        .png
+    };
+    let plain = draw("<option>MMMM</option>");
+    assert_eq!(
+        draw("<optgroup label=g><option>a</option><option selected>MMMM</option></optgroup>"),
+        plain
+    );
+    assert_eq!(
+        draw("<option selected>a</option><option selected>MMMM</option>"),
+        plain
+    );
+}
+
+#[test]
+fn noscript_is_never_read_as_markup() {
+    let s = shot("<p>a</p><noscript>&#115;een <b>b</b></noscript>", small());
+    assert!(!s.text[0].contains("seen"), "{:?}", s.text);
+}
+
+#[test]
+fn hidden_words_are_told_apart() {
+    let s = shot(
+        "<b>one</b><span hidden>two</span><b>three</b><input value=four>",
+        small(),
+    );
+    assert!(s.text[0].contains("onetwothree"), "{:?}", s.text);
+    assert!(s.text[1].contains("onethreefour"), "{:?}", s.text);
+}
+
+#[test]
+fn a_page_built_to_exhaust_memory_is_refused_or_drawn_and_the_process_lives() {
+    let huge = "<div style='width:1e9px;border-top:1px dashed'>x</div>";
+    assert_eq!(
+        screenshot(&page(huge), BASE, small(), &mut |_| None).unwrap_err(),
+        RenderError::Failed
+    );
+    let fine_line = "<div style='width:999999px;border-top:0.001px dotted'>x</div>";
+    let dashes = "<svg width=100 height=100><path d='M0 0H1e9' stroke=red stroke-dasharray='1' style='stroke-dasharray:1'/></svg>";
+    for html in [fine_line, dashes] {
+        let _ = screenshot(&page(html), BASE, small(), &mut |_| None);
+    }
+}
+
+#[test]
 fn sizes_outside_the_limits_are_refused() {
     for (width, height) in [
         (99, 200),

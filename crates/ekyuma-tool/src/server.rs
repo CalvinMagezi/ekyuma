@@ -60,6 +60,8 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::SecretOrigin => "secret_origin".to_owned(),
         ActError::NoHistory => "no_history".to_owned(),
         ActError::SecretVisible => "secret_visible".to_owned(),
+        ActError::BadSize => "bad_size".to_owned(),
+        ActError::RenderFailed => "render_failed".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -252,23 +254,14 @@ fn screenshot(
     full_page: bool,
 ) -> String {
     use base64::Engine as _;
-    use ekyuma_render::{Options, RenderError};
 
-    let defaults = Options::default();
-    let options = Options {
+    let defaults = ekyuma_act::ShotOptions::default();
+    let options = ekyuma_act::ShotOptions {
         width: width.unwrap_or(defaults.width),
         height: height.unwrap_or(defaults.height),
         full_page,
     };
-    let picture = match s.picture() {
-        Ok(p) => p,
-        Err(e) => return act_error(id, &e),
-    };
-    let drawn =
-        ekyuma_render::screenshot(&picture.document, &picture.base_url, options, &mut |url| {
-            s.resource(url)
-        });
-    match drawn {
+    match s.screenshot(options) {
         Ok(shot) => ok(
             id,
             json!({
@@ -279,8 +272,7 @@ fn screenshot(
                 "cut": shot.cut,
             }),
         ),
-        Err(e @ RenderError::Size) => err(id, "bad_size", &e.to_string()),
-        Err(e @ RenderError::Failed) => err(id, "render_failed", &e.to_string()),
+        Err(e) => act_error(id, &e),
     }
 }
 
