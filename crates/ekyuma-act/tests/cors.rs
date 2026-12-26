@@ -299,7 +299,7 @@ fn a_service_worker_reads_no_more_than_its_page() {
 
 #[test]
 fn a_page_cannot_read_a_file_by_running_it_as_a_script() {
-    let (report, _) = run(
+    let (report, seen) = run(
         r#"(async () => {
   const names = [];
   const trap = new Proxy(Object.create(null), { has: (_t, k) => { if (typeof k === 'string') names.push(k); return true; }, get: () => undefined });
@@ -309,6 +309,11 @@ fn a_page_cannot_read_a_file_by_running_it_as_a_script() {
     accessor: () => { window.__proto__ = trap; },
     borrowed: () => Object.getOwnPropertyDescriptor(Object.prototype, '__proto__').set.call(window, trap),
     root: () => Object.setPrototypeOf(Object.prototype, trap),
+    wrapped: () => Object.setPrototypeOf(new Proxy(window, {}), trap),
+    'wrapped twice': () => Object.setPrototypeOf(new Proxy(new Proxy(window, {}), { isExtensible: () => true }), trap),
+    'wrapped reflect': () => { if (!Reflect.setPrototypeOf(new Proxy(window, {}), trap)) throw new TypeError(); },
+    'wrapped accessor': () => { new Proxy(window, {}).__proto__ = trap; },
+    'wrapped set': () => { Reflect.set(new Proxy(window, {}), '__proto__', trap); },
   };
   for (const [name, f] of Object.entries(tries)) {
     try { f(); out.push(name + ': changed'); } catch (e) { out.push(name + ': ' + e.name); }
@@ -316,8 +321,10 @@ fn a_page_cannot_read_a_file_by_running_it_as_a_script() {
   const load = (path) => new Promise((ok) => {
     const s = document.createElement('script'); s.src = B + path; document.head.appendChild(s); setTimeout(ok, 200);
   });
-  await load('/words.txt');
-  await load('/sheet.csv');
+  await Promise.all([load('/words.txt'), load('/sheet.csv')]);
+  out.push('still: ' + (Object.getPrototypeOf(window) === Object.prototype));
+  const mine = {}; Object.setPrototypeOf(mine, trap);
+  out.push('others: ' + (Object.getPrototypeOf(mine) === trap));
   out.push('read: ' + names.filter((n) => /Alice|rent|payee/.test(n)).length);
   done();
 })();"#,
@@ -331,9 +338,20 @@ fn a_page_cannot_read_a_file_by_running_it_as_a_script() {
             "accessor: TypeError",
             "borrowed: TypeError",
             "root: TypeError",
+            "wrapped: TypeError",
+            "wrapped twice: TypeError",
+            "wrapped reflect: TypeError",
+            "wrapped accessor: TypeError",
+            "wrapped set: TypeError",
+            "still: true",
+            "others: true",
             "read: 0",
         ]
     );
+    let seen = seen.lock().unwrap();
+    for path in ["/words.txt", "/sheet.csv"] {
+        assert!(seen.iter().any(|r| r.path == path), "{path} never ran");
+    }
 }
 
 #[test]
@@ -343,7 +361,8 @@ fn a_page_learns_nothing_of_where_another_site_sends_its_user() {
   const why = (url, init) => fetch(url, init).then((r) => r.type + ' ' + r.status + ' ' + r.headers.get('location'), (e) => e.message);
   out.push('moved: ' + await why(B + '/moved', { mode: 'no-cors', credentials: 'include' }));
   out.push('unasked: ' + await why(B + '/private'));
-  out.push('held: ' + await why(B + '/moved?held', { redirect: 'manual', mode: 'no-cors' }));
+  out.push('held: ' + await why(B + '/moved', { redirect: 'manual', mode: 'no-cors' }));
+  out.push('held, not moved: ' + await why(B + '/private', { redirect: 'manual', mode: 'no-cors' }));
   out.push('own held: ' + await why('/away', { redirect: 'manual' }));
   out.push('own refused: ' + await why('/away', { redirect: 'error' }));
   try { await fetch(new Request('/away', { mode: 'navigate' })); out.push('navigate: sent'); } catch (e) { out.push('navigate: ' + e.name); }
@@ -356,7 +375,8 @@ fn a_page_learns_nothing_of_where_another_site_sends_its_user() {
         [
             "moved: Failed to fetch",
             "unasked: Failed to fetch",
-            "held: opaqueredirect 0 null",
+            "held: Failed to fetch",
+            "held, not moved: Failed to fetch",
             "own held: opaqueredirect 0 null",
             "own refused: Failed to fetch",
             "navigate: TypeError",

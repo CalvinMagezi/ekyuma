@@ -28,13 +28,16 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   covers `Authorization`, which is what the standard says and Chromium does not yet hold to; and
   the jar has no `SameSite` (see `cookies-and-forms.md`). A module script or stylesheet served with
   the wrong type is still used, where a browser refuses it. A classic script from another origin
-  served as JSON is refused even when it is really JSONP, which Chromium would run. A browser also makes the window's
-  prototype chain unchangeable itself; here the three functions that would change it are replaced,
-  so a new way to set a prototype in the JavaScript engine would have to be covered too. Responses arrive with no network delay
+  served as JSON, HTML or XML is refused even when it is really a script or JSONP, which Chromium
+  would run. A browser also makes the window's
+  prototype chain unchangeable itself; here the functions that could change it are replaced and
+  check the window afterwards, so a new way to set a prototype in the JavaScript engine would have
+  to be covered too. Responses arrive with no network delay
   in virtual time. Binary bodies, streaming reads (`ReadableStream` and friends throw when
   constructed) and `FormData` file parts are not there; `FormData`, `Blob` and `File` exist for text.
 - **Script files go through the door, but are GET only, no `integrity`, no `defer`/`async` ordering:**
-  every script runs in document order as it is found.
+  every script runs in document order as it is found. A script
+  that a timer inserts after an earlier inserted one has run may never be fetched.
 - **ES modules are prefetched, not loaded lazily.** Static imports and imports written as string
   literals are fetched through the door before the module runs (400 files, 16 MB, 64 different
   literal dynamic imports per file; a file with more is treated as data and not scanned for them).

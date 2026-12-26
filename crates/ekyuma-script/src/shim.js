@@ -224,6 +224,12 @@ class EventTarget {
   class Comment extends CharacterData {}
 
   const DOM_STRING_ATTRS = ['id', 'title', 'lang', 'dir', 'name', 'type', 'href', 'src', 'alt', 'placeholder', 'rel', 'target', 'action', 'method', 'for', 'role', 'content', 'htmlFor:for', 'className:class', 'tabIndex:tabindex', 'accessKey:accesskey', 'acceptCharset:accept-charset'];
+  // `crossOrigin` is how loaders set the attribute that says how a script or a link is fetched.
+  const crossOrigin = {
+    configurable: true,
+    get() { const v = this.getAttribute('crossorigin'); return v === null ? null : v.toLowerCase() === 'use-credentials' ? 'use-credentials' : 'anonymous'; },
+    set(v) { if (v === null || v === undefined) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', v); },
+  };
   const BOOL_ATTRS = ['disabled', 'hidden', 'readonly:readOnly', 'required', 'multiple', 'selected', 'autofocus', 'open', 'checked:defaultChecked', 'async', 'defer'];
 
   function styleProxy(el) {
@@ -564,6 +570,7 @@ class EventTarget {
     for (const t of tags.split(' ')) TAG_CLASS[t] = C;
   }
   Object.defineProperty(tagClasses.HTMLTemplateElement.prototype, 'content', contentOf);
+  for (const cls of ['HTMLScriptElement', 'HTMLLinkElement']) Object.defineProperty(tagClasses[cls].prototype, 'crossOrigin', crossOrigin);
   class SVGElement extends Element {}
   class DocumentFragment extends Node {
     getElementById(i) { return this.querySelectorAll('[id]').find((e) => e.id === String(i)) || null; }
@@ -645,21 +652,23 @@ class EventTarget {
     const setObject = Object.setPrototypeOf;
     const setReflect = Reflect.setPrototypeOf;
     const accessor = Object.getOwnPropertyDescriptor(Object.prototype, '__proto__');
-    const chain = [];
-    for (let o = g; o !== null; o = protoOf(o)) chain[chain.length] = o;
-    const held = (o, p) => {
-      for (let i = 0; i < chain.length; i++) if (chain[i] === o) return protoOf(o) !== p;
-      return false;
+    const above = protoOf(g);
+    // Checked after the change, not by what it was made to: a `Proxy` around the window is
+    // another object that hands the change on to it.
+    const guarded = (set) => {
+      let answer;
+      let moved = false;
+      try { answer = set(); } finally {
+        if (protoOf(g) !== above) { setObject(g, above); moved = true; }
+      }
+      return moved ? null : { answer };
     };
     const refuse = () => { throw new TypeError('Immutable prototype object'); };
-    const methods = {
-      setPrototypeOf(o, p) { return held(o, p) ? refuse() : setObject(o, p); },
-    };
-    Object.setPrototypeOf = methods.setPrototypeOf;
-    Reflect.setPrototypeOf = { setPrototypeOf(o, p) { return held(o, p) ? false : setReflect(o, p); } }.setPrototypeOf;
+    Object.setPrototypeOf = { setPrototypeOf(o, p) { const done = guarded(() => setObject(o, p)); return done ? done.answer : refuse(); } }.setPrototypeOf;
+    Reflect.setPrototypeOf = { setPrototypeOf(o, p) { const done = guarded(() => setReflect(o, p)); return done ? done.answer : false; } }.setPrototypeOf;
     if (accessor && accessor.set) {
       const set = accessor.set;
-      const with_ = { set __proto__(p) { if ((typeof p === 'object' || typeof p === 'function') && held(this, p)) refuse(); applyOf(set, this, [p]); } };
+      const with_ = { set __proto__(p) { const self = this; if (!guarded(() => applyOf(set, self, [p]))) refuse(); } };
       Object.defineProperty(Object.prototype, '__proto__', { get: accessor.get, set: Object.getOwnPropertyDescriptor(with_, '__proto__').set, enumerable: false, configurable: true });
     }
   }

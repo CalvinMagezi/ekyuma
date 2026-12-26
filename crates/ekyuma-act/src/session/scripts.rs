@@ -378,6 +378,10 @@ impl<R: Resolve> SessionNet<'_, R> {
             "include" => Credentials::Include,
             _ => Credentials::SameOrigin,
         };
+        // A browser refuses to make such a request: whether it was redirected would show.
+        if mode == Mode::NoCors && req.redirect != "follow" {
+            return Err(UNSAID.to_owned());
+        }
         let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
         let mut asker = Asker::new(own, mode, credentials);
         if req.redirect != "follow" {
@@ -507,13 +511,25 @@ fn may_run(content_type: Option<&str>, options: Option<&str>) -> bool {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
+    // The HTML standard's list of JavaScript types.
     let script = matches!(
         essence.as_str(),
-        "text/javascript"
+        "application/ecmascript"
             | "application/javascript"
+            | "application/x-ecmascript"
             | "application/x-javascript"
             | "text/ecmascript"
-            | "application/ecmascript"
+            | "text/javascript"
+            | "text/javascript1.0"
+            | "text/javascript1.1"
+            | "text/javascript1.2"
+            | "text/javascript1.3"
+            | "text/javascript1.4"
+            | "text/javascript1.5"
+            | "text/jscript"
+            | "text/livescript"
+            | "text/x-ecmascript"
+            | "text/x-javascript"
     );
     if script {
         return true;
