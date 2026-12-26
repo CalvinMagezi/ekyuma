@@ -1,0 +1,178 @@
+//! A run tested over a bad connection, and what a page keeps from one load to the next.
+
+mod common;
+
+use common::{Req, app, page, session};
+use ekyuma_act::{ActError, LoadError, Profile, Session, SignInOutcome};
+use ekyuma_connect::FetchError;
+use ekyuma_core::Secret;
+use ekyuma_net::{LinkDown, Network, StaticResolver};
+
+const PASS: &str = "pass-CANARY-9";
+
+fn scripted(port: u16) -> Session<StaticResolver> {
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s
+}
+
+fn at(port: u16, path: &str) -> String {
+    format!("http://127.0.0.1:{port}{path}")
+}
+
+fn look(s: &mut Session<StaticResolver>) -> String {
+    s.snapshot(20_000).unwrap()
+}
+
+fn lost(e: ActError) -> LinkDown {
+    match e {
+        ActError::Load(LoadError::Fetch(FetchError::Link(d))) => d,
+        other => panic!("not a lost connection: {other}"),
+    }
+}
+
+/// Stores a note on the first page and reads it on the next, and says what the connection is.
+const APP: &str = r#"<title>Orders</title><h1>Orders</h1><p id=kept></p><p id=net></p><script>
+const show = () => { document.querySelector('#net').textContent = 'net ' + (navigator.onLine ? 'up' : 'down'); };
+addEventListener('online', show); addEventListener('offline', show); show();
+if (location.pathname === '/') {
+  localStorage.setItem('order', 'two bags of maize');
+  sessionStorage.setItem('step', '2');
+}
+document.querySelector('#kept').textContent = 'kept ' + localStorage.getItem('order') + ' step ' + sessionStorage.getItem('step');
+</script>"#;
+
+#[test]
+fn what_a_page_stores_is_there_on_the_next_one() {
+    let (port, _) = app(|_: &Req| page(APP));
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    s.open(&at(port, "/next")).unwrap();
+    let text = look(&mut s);
+    assert!(text.contains("kept two bags of maize step 2"), "{text}");
+}
+
+#[test]
+fn another_origin_does_not_see_it() {
+    let (port, _) = app(|_: &Req| page(APP));
+    let (other, _) = app(|_: &Req| page(APP));
+    let mut s = session(&[port, other]);
+    s.enable_scripts();
+    s.open(&at(port, "/")).unwrap();
+    s.open(&at(other, "/next")).unwrap();
+    let text = look(&mut s);
+    assert!(text.contains("kept null step null"), "{text}");
+}
+
+#[test]
+fn an_open_page_is_told_when_the_connection_goes_and_comes_back() {
+    let (port, log) = app(|_: &Req| page(APP));
+    let mut s = scripted(port);
+    s.open(&at(port, "/")).unwrap();
+    s.set_network(Network::Offline).unwrap();
+    assert!(look(&mut s).contains("net down"));
+    let asked = log.lock().unwrap().len();
+    assert_eq!(
+        lost(s.open(&at(port, "/next")).unwrap_err()),
+        LinkDown::Offline
+    );
+    assert_eq!(log.lock().unwrap().len(), asked, "nothing left the run");
+    // The page that was open stays open.
+    assert!(look(&mut s).contains("net down"));
+    s.set_network(Network::Online).unwrap();
+    assert!(look(&mut s).contains("net up"));
+}
+
+/// Sends eight requests and says which were lost.
+const EIGHT: &str = r#"<p id=out>working</p><script>(async () => { const lost = [];
+for (let i = 0; i < 8; i++) { try { await fetch('/item' + i); } catch (e) { lost.push(i); } }
+document.querySelector('#out').textContent = 'lost ' + lost.join(' '); })();</script>"#;
+
+#[test]
+fn a_flaky_run_loses_the_same_requests_each_time() {
+    let run = || {
+        let (port, _) = app(|r: &Req| {
+            if r.path == "/" {
+                page(EIGHT)
+            } else {
+                page("item")
+            }
+        });
+        let mut s = scripted(port);
+        s.set_network(Network::Flaky).unwrap();
+        s.open(&at(port, "/")).unwrap();
+        (look(&mut s), s.usage())
+    };
+    let (first, used) = run();
+    // The page is request 1, so requests 4 and 8 are items 2 and 6.
+    assert!(first.contains("lost 2 6"), "{first}");
+    let (second, again) = run();
+    assert!(second.contains("lost 2 6"), "{second}");
+    assert_eq!(used.network_ms, again.network_ms);
+}
+
+#[test]
+fn a_slow_run_says_what_it_cost_without_waiting() {
+    let (port, _) = app(|_: &Req| page(&format!("<h1>Heavy</h1><!--{}-->", "x".repeat(60_000))));
+    let mut s = session(&[port]);
+    s.set_network(Network::TwoG).unwrap();
+    let started = std::time::Instant::now();
+    s.open(&at(port, "/")).unwrap();
+    assert!(started.elapsed().as_secs() < 3);
+    let used = s.usage();
+    assert!(used.data_kb >= 59, "{used:?}");
+    // 60 KB at 12.5 KB a second, after two round trips.
+    assert!(used.network_ms > 6_000, "{used:?}");
+}
+
+const POST_FORM: &str = r#"<form action="/in" method="post"><input name="email" type="email">
+<input name="password" type="password"><button>Sign in</button></form>"#;
+
+const SCRIPT_FORM: &str = r#"<form><input type=email><input type=password><button>Sign in</button></form>
+<script>document.querySelector('form').addEventListener('submit', async (e) => { e.preventDefault();
+try { await fetch('/in', { method: 'POST', body: document.querySelector('[type=password]').value });
+document.body.innerHTML = '<h1>Dashboard</h1>'; } catch (_) {} });</script>"#;
+
+/// With the connection gone, neither kind of form is called refused, and the tries are not spent.
+#[test]
+fn a_sign_in_with_no_connection_is_not_counted_against_the_login() {
+    for form in [POST_FORM, SCRIPT_FORM] {
+        let (port, log) = app(move |r: &Req| {
+            if r.method == "POST" {
+                page("<h1>Dashboard</h1>")
+            } else {
+                page(form)
+            }
+        });
+        let mut s = scripted(port);
+        s.add_profile(
+            Profile::new("demo", &[&format!("http://127.0.0.1:{port}")])
+                .unwrap()
+                .with_secret("user", Secret::new("user", "a@example.com"))
+                .with_secret("pass", Secret::new("pass", PASS)),
+        );
+        s.open(&at(port, "/")).unwrap();
+        s.set_network(Network::Offline).unwrap();
+        for _ in 0..4 {
+            assert_eq!(lost(s.sign_in(None, None).unwrap_err()), LinkDown::Offline);
+        }
+        assert!(log.lock().unwrap().iter().all(|r| r.method == "GET"));
+        s.set_network(Network::Online).unwrap();
+        let done = s.sign_in(None, Some(&at(port, "/"))).unwrap();
+        assert_eq!(done.outcome, SignInOutcome::SignedIn);
+        let seen = format!("{}{:?}", look(&mut s), s.events());
+        assert!(!seen.contains("CANARY"), "{seen}");
+    }
+}
+
+#[test]
+fn an_open_socket_closes_when_the_connection_goes() {
+    let port = ekyuma_fixtures::start();
+    let mut s = scripted(port);
+    s.open(&at(port, "/live")).unwrap();
+    assert!(!look(&mut s).contains("closed"));
+    s.set_network(Network::Offline).unwrap();
+    let text = look(&mut s);
+    // 1006: gone without a closing handshake.
+    assert!(text.contains("closed 1006"), "{text}");
+}

@@ -4,6 +4,7 @@ use url::{Host, Url};
 
 use crate::addr::classify;
 use crate::budget::Budget;
+use crate::link::Link;
 use crate::policy::{Origin, Policy, Scheme, Target};
 use crate::refusal::Refusal;
 use crate::resolve::Resolve;
@@ -43,6 +44,7 @@ pub struct Door<R: Resolve> {
     policy: Policy,
     resolver: R,
     budget: Budget,
+    link: Link,
     hops: u8,
 }
 
@@ -58,12 +60,22 @@ impl<R: Resolve> Door<R> {
             policy,
             resolver,
             budget,
+            link: Link::default(),
             hops: 0,
         }
     }
 
     pub fn budget(&self) -> &Budget {
         &self.budget
+    }
+
+    /// The connection the run is tested over, and what has gone over it.
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    pub fn link_mut(&mut self) -> &mut Link {
+        &mut self.link
     }
 
     pub fn resolver_mut(&mut self) -> &mut R {
@@ -99,6 +111,7 @@ impl<R: Resolve> Door<R> {
 
     /// Count response bytes as they arrive.
     pub fn add_bytes(&mut self, n: u64, now_ms: u64) -> Result<(), Refusal> {
+        self.link.received(n);
         self.budget.add_bytes(n, now_ms)
     }
 

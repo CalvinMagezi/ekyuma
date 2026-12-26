@@ -4,6 +4,16 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.8
+
+Bad networks, and saved data.
+
+- A run can be tested offline, on 2g or 3g, or on a connection that drops every fourth request: `policy.network` at `init`, and the new op `network` to change it during the run. The same steps lose the same requests every time.
+- Such a run's replies carry `data_kb`, the data used so far, and on a slow connection `network_ms`, an estimate of the time it added. Nothing waits for it.
+- A request the connection lost answers `offline` or `dropped`. A sign-in that failed that way is not called refused and does not use up a try. A page that is open is told through `navigator.onLine` and the `online` and `offline` events, and its WebSockets close.
+- `localStorage` and `sessionStorage` are now carried from one page to the next of the same origin. Before, both were empty after every navigation, so an app that kept its sign-in or a basket there lost it.
+- `addEventListener` called without `window.` in front of it now works. Before, it threw, and the script stopped there.
+
 ## 0.1.7
 
 One-step sign-in.

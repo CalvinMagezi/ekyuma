@@ -45,6 +45,32 @@ pub struct Config {
     /// Seed for `Math.random`.
     pub seed: u32,
     pub user_agent: String,
+    /// What `navigator.onLine` says.
+    pub online: bool,
+    /// What this origin's earlier pages stored.
+    pub storage: Storage,
+}
+
+/// The largest `Storage` carried from one page to the next, in bytes.
+const MAX_STORAGE: usize = 8 * 1024 * 1024;
+
+/// `localStorage` and `sessionStorage` of one origin, as the runtime gives and takes them: each a
+/// JSON array of `[key, value]`. A page's values can hold its session token, so `Debug` shows sizes.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Storage {
+    pub local: String,
+    pub session: String,
+}
+
+impl fmt::Debug for Storage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Storage {{ local: {}, session: {} }}",
+            self.local.len(),
+            self.session.len()
+        )
+    }
 }
 
 impl Default for Config {
@@ -53,6 +79,8 @@ impl Default for Config {
             epoch_ms: 1_767_225_600_000, // 2026-01-01T00:00:00Z
             seed: 0x9e37_79b9,
             user_agent: "Ekyuma".to_owned(),
+            online: true,
+            storage: Storage::default(),
         }
     }
 }
@@ -594,6 +622,38 @@ impl ScriptRuntime {
         self.eval(&format!("__ek.fireInput({})", id.0));
         self.pump(net);
         self.take_report()
+    }
+
+    /// The connection went or came back: `navigator.onLine` changes and the window is told.
+    pub fn set_online(&mut self, online: bool, net: &mut dyn Net) -> Report {
+        self.eval(&format!("__ek.setOnline({online})"));
+        self.pump(net);
+        self.take_report()
+    }
+
+    /// The address the page was loaded from.
+    pub fn url(&self) -> Url {
+        STATE.with(|s| {
+            s.borrow()
+                .as_ref()
+                .expect("a runtime owns the state")
+                .url
+                .clone()
+        })
+    }
+
+    /// What the page leaves stored, for the next page of its origin. `None` when the page left
+    /// something this crate cannot carry, so the caller keeps what it had.
+    pub fn storage(&mut self) -> Option<Storage> {
+        let mut read = |kind: &str| {
+            let v = self.eval(&format!("__ek.dumpStorage('{kind}')"))?;
+            let text = v.as_string()?.to_std_string().ok()?;
+            (text.len() <= MAX_STORAGE).then_some(text)
+        };
+        Some(Storage {
+            local: read("local")?,
+            session: read("session")?,
+        })
     }
 
     /// Move the virtual clock forward and run the timers that come due.

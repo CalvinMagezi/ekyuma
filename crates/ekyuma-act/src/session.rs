@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use ekyuma_connect::{Clock, Connector, Method, Request};
+use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{LoadError, NodeId, Page, load_request};
-use ekyuma_net::{Door, Origin, Resolve, display_url};
-use ekyuma_script::ScriptRuntime;
+use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
+use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
 use url::Url;
 
@@ -172,6 +172,22 @@ pub struct Session<R: Resolve> {
     passwords_sent: Vec<Option<u16>>,
     /// Clicks page scripts may still have followed for the current action.
     clicks_left: u8,
+    /// What each origin's pages have stored, for the next page of that origin. Kept in memory.
+    storage: HashMap<String, Storage>,
+    /// The last request the connection lost, until a sign-in asks.
+    lost: Option<LinkDown>,
+}
+
+/// What a run has put on its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    pub network: Network,
+    /// Whether the run ever named its connection.
+    pub named: bool,
+    /// KB sent and received, rounded up.
+    pub data_kb: u64,
+    /// An estimate of the time the slow connections added, one request after another.
+    pub network_ms: u64,
 }
 
 impl<R: Resolve> Session<R> {
@@ -196,6 +212,19 @@ impl<R: Resolve> Session<R> {
             tried: HashMap::new(),
             passwords_sent: Vec::new(),
             clicks_left: 0,
+            storage: HashMap::new(),
+            lost: None,
+        }
+    }
+
+    /// The connection the run is tested over and what has gone over it.
+    pub fn usage(&self) -> Usage {
+        let link = self.door.link();
+        Usage {
+            network: link.network(),
+            named: link.named(),
+            data_kb: link.bytes().div_ceil(1024),
+            network_ms: link.waited_ms(),
         }
     }
 
@@ -691,7 +720,13 @@ impl<R: Resolve> Session<R> {
         }
         let url = target.to_string();
         let answer = self.navigate(&url, req, !post);
-        if carried.password {
+        let lost = match &answer {
+            Err(ActError::Load(LoadError::Fetch(FetchError::Link(d)))) => Some(*d),
+            _ => None,
+        };
+        self.lost = lost.or(self.lost);
+        // A password the connection never took anywhere was not sent.
+        if carried.password && lost.is_none() {
             let status = answer.as_ref().ok().and_then(|o| o.status);
             self.passwords_sent.push(status);
         }

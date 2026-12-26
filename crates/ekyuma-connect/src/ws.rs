@@ -118,6 +118,7 @@ impl Connector {
         if left == 0 {
             return Err(Refusal::TimeBudget.into());
         }
+        door.link_mut().begin()?;
         let (control, mut stream) = self.dial(&pinned, Duration::from_millis(left))?;
         let key = base64(&key_bytes(clock.now_ms()));
         let target = {
@@ -155,6 +156,7 @@ impl Connector {
             .write_all(head.as_bytes())
             .and_then(|()| stream.flush())
             .map_err(|e| map_io(e, None))?;
+        door.link_mut().sent(head.len() as u64);
 
         let mut reader = std::io::BufReader::new(crate::connector::Metered {
             inner: stream,

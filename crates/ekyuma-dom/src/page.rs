@@ -113,10 +113,15 @@ pub fn load_request<R: Resolve>(
     let (resp, pinned) = match result {
         Ok(ok) => ok,
         Err(e) => {
-            if let FetchError::Refused(r) = &e {
+            let code = match &e {
+                FetchError::Refused(r) => Some(r.code()),
+                FetchError::Link(d) => Some(d.code()),
+                _ => None,
+            };
+            if let Some(code) = code {
                 log.push(Event::Refused {
                     url: shown,
-                    code: r.code().to_owned(),
+                    code: code.to_owned(),
                 });
             }
             return Err(e.into());
@@ -186,10 +191,15 @@ pub fn fetch_bytes<R: Resolve>(
     let (resp, _) = match result {
         Ok(ok) => ok,
         Err(e) => {
-            if let FetchError::Refused(r) = &e {
+            let code = match &e {
+                FetchError::Refused(r) => Some(r.code()),
+                FetchError::Link(d) => Some(d.code()),
+                _ => None,
+            };
+            if let Some(code) = code {
                 log.push(Event::Refused {
                     url: shown,
-                    code: r.code().to_owned(),
+                    code: code.to_owned(),
                 });
             }
             return Err(TextError::Fetch(e));

@@ -73,9 +73,8 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         None
     };
     let s0 = match op.as_str() {
-        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart" => {
-            text(args, 1, ctx).ok()
-        }
+        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
+        | "stored" => text(args, 1, ctx).ok(),
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -171,6 +170,11 @@ fn dispatch(
         "seed" => Ok(JsValue::from(f64::from(st.cfg.seed))),
         "epoch" => Ok(JsValue::from(st.cfg.epoch_ms as f64)),
         "useragent" => Ok(string(&st.cfg.user_agent)),
+        "online" => Ok(JsValue::from(st.cfg.online)),
+        "stored" => Ok(string(match one().as_str() {
+            "local" => &st.cfg.storage.local,
+            _ => &st.cfg.storage.session,
+        })),
         "urlpart" => {
             let u = &st.url;
             let v = match one().as_str() {

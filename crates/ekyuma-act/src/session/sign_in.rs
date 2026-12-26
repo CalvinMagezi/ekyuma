@@ -4,8 +4,9 @@
 //!
 //! Visibility is what a snapshot uses, from attributes alone: a form a stylesheet hides still counts.
 
-use ekyuma_dom::{Document, NodeId};
-use ekyuma_net::{Origin, display_url};
+use ekyuma_connect::FetchError;
+use ekyuma_dom::{Document, LoadError, NodeId};
+use ekyuma_net::{LinkDown, Origin, display_url};
 use ekyuma_snapshot::{is_placed, is_shown};
 
 use super::{ActError, Resolve, Session, origin_string};
@@ -240,6 +241,10 @@ fn another_way(said: &str) -> bool {
     .any(|w| said.contains(w))
 }
 
+fn link_error(d: LinkDown) -> ActError {
+    ActError::Load(LoadError::Fetch(FetchError::Link(d)))
+}
+
 impl<R: Resolve> Session<R> {
     /// Sign in with a profile's `user` and `pass`. `profile` may be left out when there is only
     /// one; `url` is the sign-in page, when the lane is not already on it.
@@ -456,9 +461,17 @@ impl<R: Resolve> Session<R> {
         let before = self.tried.get(name).copied().unwrap_or(0);
         self.tried.insert(name.to_owned(), before + 1);
         let mark = self.passwords_sent.len();
+        self.lost = None;
         let outcome = self.type_and_send(name, password, mark);
+        // A connection that failed says nothing about the login.
+        let lost = self
+            .lost
+            .filter(|_| matches!(outcome, Ok(SignInOutcome::Refused)));
         if self.passwords_sent.len() == mark {
             self.tried.insert(name.to_owned(), before);
+            if let Some(d) = lost {
+                return Err(link_error(d));
+            }
             // A code or a robot check can be asked for before anything is sent.
             if matches!(
                 outcome,
@@ -467,7 +480,10 @@ impl<R: Resolve> Session<R> {
                 return Err(ActError::NotSent);
             }
         }
-        outcome
+        match lost {
+            Some(d) => Err(link_error(d)),
+            None => outcome,
+        }
     }
 
     fn type_and_send(

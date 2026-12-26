@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ekyuma_net::{Door, Origin, Pinned, Refusal, Resolve, redact_url};
+use ekyuma_net::{Door, LinkDown, Origin, Pinned, Refusal, Resolve, redact_url};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
@@ -148,6 +148,8 @@ pub enum FetchError {
     Protocol(&'static str),
     /// A header or the method was unusable (a line break in a value, a reserved name).
     BadRequest(&'static str),
+    /// The connection the run is tested over never took the request to the server.
+    Link(LinkDown),
 }
 
 impl fmt::Display for FetchError {
@@ -159,11 +161,19 @@ impl fmt::Display for FetchError {
             FetchError::Io(k) => write!(f, "io: {k}"),
             FetchError::Protocol(m) => write!(f, "protocol: {m}"),
             FetchError::BadRequest(m) => write!(f, "bad request: {m}"),
+            FetchError::Link(LinkDown::Offline) => f.write_str("the run is offline"),
+            FetchError::Link(LinkDown::Dropped) => f.write_str("the connection dropped"),
         }
     }
 }
 
 impl std::error::Error for FetchError {}
+
+impl From<LinkDown> for FetchError {
+    fn from(d: LinkDown) -> Self {
+        FetchError::Link(d)
+    }
+}
 
 impl From<Refusal> for FetchError {
     fn from(r: Refusal) -> Self {
@@ -349,13 +359,16 @@ impl Connector {
             return Err(Refusal::TimeBudget.into());
         }
         let timeout = Duration::from_millis(left);
+        door.link_mut().begin()?;
         let (_tcp, mut stream) = self.dial(pinned, timeout)?;
         let url = pinned.url();
 
+        let request = build_request(url, req)?;
         stream
-            .write_all(&build_request(url, req)?)
+            .write_all(&request)
             .and_then(|_| stream.flush())
             .map_err(|e| map_io(e, None))?;
+        door.link_mut().sent(request.len() as u64);
 
         let mut reader = BufReader::new(Metered {
             inner: stream,
