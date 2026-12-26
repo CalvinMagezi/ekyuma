@@ -21,6 +21,8 @@ pub struct FetchRequest {
     pub mode: &'static str,
     /// `omit`, `same-origin` or `include`, as `Request.credentials`.
     pub credentials: &'static str,
+    /// `follow`, `manual` or `error`, as `Request.redirect`.
+    pub redirect: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,8 +34,22 @@ pub struct FetchResponse {
     pub url: String,
     /// Whether a redirect led there.
     pub redirected: bool,
-    /// `basic`, `cors` or `opaque`, as `Response.type`. An opaque one carries nothing else.
+    /// `basic`, `cors`, `opaque` or `opaqueredirect`, as `Response.type`.
     pub kind: &'static str,
+}
+
+impl FetchResponse {
+    /// A redirect the page asked to be told of rather than taken through: it does not say where to.
+    pub fn held_redirect(url: String) -> Self {
+        Self {
+            status: 0,
+            headers: Vec::new(),
+            body: String::new(),
+            url,
+            redirected: false,
+            kind: "opaqueredirect",
+        }
+    }
 }
 
 /// What a socket tells the page.

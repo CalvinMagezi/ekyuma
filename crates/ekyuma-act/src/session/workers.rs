@@ -202,7 +202,7 @@ impl Workers {
         std::mem::take(&mut self.console)
     }
 
-    fn say(&mut self, level: &str, text: String) {
+    pub(super) fn say(&mut self, level: &str, text: String) {
         if self.console.len() < MAX_CONSOLE {
             self.console.push((level.to_owned(), text));
         }
@@ -307,6 +307,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 destination: "script",
                 mode: "same-origin",
                 credentials: "same-origin",
+                redirect: "error",
                 method: "GET".to_owned(),
                 url: script.to_owned(),
                 headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
@@ -594,6 +595,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 body: req.body.clone(),
                 mode: req.mode,
                 credentials: req.credentials,
+                redirect: req.redirect,
                 destination: req.destination,
             };
             let answer = self.ask(&scope, &request, Some(&client), &page);
@@ -636,6 +638,12 @@ impl<R: Resolve> SessionNet<'_, R> {
                     redirected: redirected || hop > 0,
                 }));
             };
+            // The page asked not to be taken there.
+            match req.redirect {
+                "manual" => return Some(Ok(FetchResponse::held_redirect(req.url.clone()))),
+                "error" => return Some(Err("Failed to fetch".to_owned())),
+                _ => {}
+            }
             if status == 303 || (matches!(status, 301 | 302) && req.method == "POST") {
                 req.method = "GET".to_owned();
                 req.body = None;
@@ -712,6 +720,7 @@ impl<R: Resolve> Session<R> {
                             body: None,
                             mode: "navigate",
                             credentials: "include",
+                            redirect: "manual",
                             destination: "document",
                         },
                         None,
@@ -798,6 +807,7 @@ impl<R: Resolve> Session<R> {
                     body: None,
                     mode: "no-cors",
                     credentials: "include",
+                    redirect: "follow",
                     destination,
                 },
                 Some(&client),

@@ -8,6 +8,8 @@ refused by CI. While the workspace version is 0.0.0 nothing is released.
 
 - A page can no longer read another site with your cookies unless that site says it may. Ekyuma now holds page scripts to the same cross-site rules (CORS) as a browser, preflights included. A test that passed here because nothing was enforced can now fail, as it would in Chrome or Firefox.
 - Page scripts no longer see `Set-Cookie`, so an `HttpOnly` cookie stays out of their reach, and they cannot set `Origin`, `Referer` or `Cookie` themselves.
+- A page can no longer read another site's file by loading it as a script: a data file, or anything a server marks as not a script, is refused, and the window's prototype cannot be swapped to watch what a script reads.
+- `redirect: 'manual'` and `'error'` stop at the redirect, as in a browser, and `crossorigin` on a script tag is honoured.
 - A login a page writes back with its marks changed (as HTML, as JSON, or as a form sends it) is blanked too, and one secret inside another no longer leaves part of itself showing.
 - A run can be recorded and played again with no network: `ekyuma --record FILE`, then `--replay FILE`. The file holds the answers the run got, without cookie values or your logins. It is private: it has what the pages showed.
 - An arrow function inside another arrow function keeps the `this` of the method around it. Before, code like `rows.map((r) => r.map((c) => this.draw(c)))` failed, or read `undefined` without an error.

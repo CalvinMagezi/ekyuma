@@ -1,6 +1,8 @@
 use std::fmt;
 
 use ekyuma_connect::CookieStore;
+#[cfg(feature = "screenshot")]
+use ekyuma_net::Origin;
 use url::{Host, Url};
 
 const MAX_COOKIES: usize = 300;
@@ -47,6 +49,39 @@ impl CookieJar {
 impl fmt::Debug for CookieJar {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "CookieJar({} cookies)", self.cookies.len())
+    }
+}
+
+/// A jar that gives and keeps cookies for one origin only.
+#[cfg(feature = "screenshot")]
+pub(crate) struct OwnCookies<'a> {
+    jar: &'a mut CookieJar,
+    origin: Origin,
+}
+
+#[cfg(feature = "screenshot")]
+impl<'a> OwnCookies<'a> {
+    pub(crate) fn new(jar: &'a mut CookieJar, origin: Origin) -> Self {
+        Self { jar, origin }
+    }
+
+    fn own(&self, url: &Url) -> bool {
+        Origin::of(url).is_ok_and(|o| o == self.origin)
+    }
+}
+
+#[cfg(feature = "screenshot")]
+impl CookieStore for OwnCookies<'_> {
+    fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String> {
+        self.own(url)
+            .then(|| self.jar.cookie_header(url, now_ms))
+            .flatten()
+    }
+
+    fn store(&mut self, url: &Url, set_cookie: &[&str], now_ms: u64) {
+        if self.own(url) {
+            self.jar.store(url, set_cookie, now_ms);
+        }
     }
 }
 

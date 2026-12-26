@@ -97,6 +97,8 @@ pub struct Asker {
     /// for no origin in particular.
     anonymous: bool,
     at: Option<Origin>,
+    /// Whether a redirect is handed back instead of taken.
+    holds: bool,
 }
 
 impl Asker {
@@ -108,11 +110,18 @@ impl Asker {
             tainting: Tainting::Basic,
             anonymous: false,
             at: None,
+            holds: mode == Mode::Navigate,
         }
     }
 
-    pub fn mode(&self) -> Mode {
-        self.mode
+    /// Hand a redirect back instead of following it (`redirect: 'manual'` or `'error'`).
+    pub fn holding_redirects(mut self) -> Self {
+        self.holds = true;
+        self
+    }
+
+    pub(crate) fn holds_redirects(&self) -> bool {
+        self.holds
     }
 
     pub fn tainting(&self) -> Tainting {
@@ -161,8 +170,10 @@ impl Asker {
             if !matches!(hop.method, Method::Get | Method::Post) {
                 return Err("a no-cors request is a GET or a POST");
             }
-            hop.headers
-                .retain(|(k, v)| k.eq_ignore_ascii_case("referer") || safelisted(k, v));
+            hop.headers.retain(|(k, v)| {
+                k.eq_ignore_ascii_case("referer")
+                    || (!k.eq_ignore_ascii_case("range") && safelisted(k, v))
+            });
         }
         if foreign {
             // Another origin is told where the request came from, not which page.
@@ -352,6 +363,16 @@ fn safelisted(name: &str, value: &str) -> bool {
                 .iter()
                 .any(|t| essence.eq_ignore_ascii_case(t))
         }
+        "range" => simple_range(value),
         _ => false,
     }
+}
+
+/// One `bytes=N-` or `bytes=N-M`, which a browser sends without asking first.
+fn simple_range(value: &str) -> bool {
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    value
+        .strip_prefix("bytes=")
+        .and_then(|r| r.split_once('-'))
+        .is_some_and(|(from, to)| !from.is_empty() && digits(from) && digits(to))
 }

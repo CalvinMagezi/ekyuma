@@ -10,7 +10,7 @@ use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
 
 use crate::clock::Clock;
-use crate::cors::{Asker, Blocked, Mode};
+use crate::cors::{Asker, Blocked};
 use crate::http::{self, HttpError};
 use crate::tape::{Exchange, Tape};
 use crate::tls;
@@ -372,7 +372,7 @@ impl Connector {
             });
             if let Some(a) = asker.as_deref() {
                 a.check(&resp).map_err(FetchError::Cors)?;
-                if a.mode() == Mode::Navigate {
+                if a.holds_redirects() {
                     return Ok((resp, pinned));
                 }
             }

@@ -647,12 +647,23 @@ fn dispatch(
                 "include" => "include",
                 _ => return Err(throw("that is not a credentials mode")),
             };
+            // Only a worker passes on a page load. No page can make one.
+            if mode == "navigate" && st.worker.is_none() {
+                return Err(throw("a page cannot make a navigation request"));
+            }
+            let redirect = match text_clone(args, 7).as_str() {
+                "follow" => "follow",
+                "manual" => "manual",
+                "error" => "error",
+                _ => return Err(throw("that is not a redirect mode")),
+            };
             st.pending.push((
                 id,
                 FetchRequest {
                     destination: "",
                     mode,
                     credentials,
+                    redirect,
                     method,
                     url: url.to_string(),
                     headers,

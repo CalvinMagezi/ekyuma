@@ -83,6 +83,8 @@ pub struct WorkerRequest {
     pub mode: &'static str,
     /// `omit`, `same-origin` or `include`.
     pub credentials: &'static str,
+    /// `follow`, `manual` or `error`.
+    pub redirect: &'static str,
     pub destination: &'static str,
 }
 
@@ -399,6 +401,7 @@ impl Worker {
             js_str(request.mode),
             js_str(request.destination),
             js_str(request.credentials),
+            js_str(request.redirect),
         ];
         let (done, report) = self.event("swFetch", args, client, online, 0, net);
         let answer = match done {

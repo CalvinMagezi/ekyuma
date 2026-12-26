@@ -15,10 +15,10 @@ use ekyuma_net::Resolve;
 #[cfg(feature = "screenshot")]
 use ekyuma_render::{Options as ShotOptions, RenderError, Shot};
 use ekyuma_snapshot::Value;
-#[cfg(feature = "screenshot")]
-use url::Url;
 
 use super::{ActError, Session};
+#[cfg(feature = "screenshot")]
+use crate::cookies::OwnCookies;
 use crate::form;
 use crate::profile::Profile;
 
@@ -140,19 +140,20 @@ impl<R: Resolve> Session<R> {
         if let Some(answer) = self.worker_resource(url) {
             return answer;
         }
-        let own = self
+        // Decided at every hop, so a redirect elsewhere takes no cookie along.
+        let mut jar = self
             .page
             .as_ref()
             .and_then(|p| Origin::of(&p.url).ok())
-            .zip(Url::parse(url).ok().and_then(|u| Origin::of(&u).ok()))
-            .is_some_and(|(page, asked)| page == asked);
+            .map(|origin| OwnCookies::new(&mut self.jar, origin));
         fetch_bytes(
             &self.connector,
             &mut self.door,
             url,
             &*self.clock,
             &mut self.log,
-            if own { Some(&mut self.jar) } else { None },
+            jar.as_mut()
+                .map(|j| j as &mut dyn ekyuma_connect::CookieStore),
         )
         .ok()
         .map(|(body, _)| body)

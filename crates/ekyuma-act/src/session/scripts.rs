@@ -380,6 +380,9 @@ impl<R: Resolve> SessionNet<'_, R> {
         };
         let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
         let mut asker = Asker::new(own, mode, credentials);
+        if req.redirect != "follow" {
+            asker = asker.holding_redirects();
+        }
         if let Some(r) = referer(&self.page_url, &url) {
             headers.push(("Referer".into(), r));
         }
@@ -428,7 +431,23 @@ impl<R: Resolve> SessionNet<'_, R> {
         match result {
             Ok((resp, pinned)) => {
                 let ct = resp.header("content-type").map(str::to_owned);
-                // A script tag runs what another origin sends. Nothing else gets to see it.
+                let held = matches!(resp.status, 301 | 302 | 303 | 307 | 308)
+                    && resp.header("location").is_some();
+                if held && req.redirect == "error" {
+                    return Err(UNSAID.to_owned());
+                }
+                // A worker is told where a held redirect leads, to pass it on. A page is not.
+                if held && req.redirect == "manual" && !self.workers.busy {
+                    return Ok(FetchResponse::held_redirect(req.url.clone()));
+                }
+                // A script tag runs what another origin sends, if it is offered as a script at all.
+                if asker.tainting() == Tainting::Opaque
+                    && req.destination == "script"
+                    && !may_run(ct.as_deref(), resp.header("x-content-type-options"))
+                {
+                    return Err("a script of this type is not run from another origin".to_owned());
+                }
+                // Nothing else gets to see what an opaque answer holds.
                 if asker.tainting() == Tainting::Opaque && req.destination != "script" {
                     return Ok(FetchResponse {
                         status: 0,
@@ -446,6 +465,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                     url: pinned.url().to_string(),
                     redirected: steps.iter().filter(|s| s.method != "OPTIONS").count() > 1,
                     kind: match asker.tainting() {
+                        _ if held && req.redirect == "manual" => "opaqueredirect",
                         Tainting::Basic => "basic",
                         _ => "cors",
                     },
@@ -454,14 +474,61 @@ impl<R: Resolve> SessionNet<'_, R> {
             Err(e) => {
                 if let Some(code) = refusal_code(&e) {
                     self.log.push(Event::Refused {
-                        url: shown,
+                        url: shown.clone(),
                         code: code.to_owned(),
                     });
                 }
-                Err(e.to_string())
+                if let FetchError::Cors(why) = &e {
+                    self.workers
+                        .say("error", format!("request blocked: {why} ({shown})"));
+                }
+                // Why another origin's request failed says something about that origin: where it
+                // redirected the signed-in user, or how it answered. The page is not told.
+                let foreign = asker.tainting() != Tainting::Basic
+                    || steps.iter().any(|s| (300..400).contains(&s.status));
+                Err(if foreign && !matches!(e, FetchError::Link(_)) {
+                    UNSAID.to_owned()
+                } else {
+                    e.to_string()
+                })
             }
         }
     }
+}
+
+/// What a page is told of a failure it may not know the reason for.
+const UNSAID: &str = "Failed to fetch";
+
+/// Whether another origin's answer may run as a classic script: what a browser refuses, so that a
+/// data file or a page cannot be read by running it.
+fn may_run(content_type: Option<&str>, options: Option<&str>) -> bool {
+    let essence = content_type
+        .and_then(|c| c.split(';').next())
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let script = matches!(
+        essence.as_str(),
+        "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+            | "application/ecmascript"
+    );
+    if script {
+        return true;
+    }
+    let data = ["image/", "audio/", "video/"]
+        .iter()
+        .any(|p| essence.starts_with(p))
+        || matches!(
+            essence.as_str(),
+            "text/csv" | "text/html" | "text/xml" | "application/xml" | "application/json"
+        )
+        || essence.ends_with("+json")
+        || essence.ends_with("+xml");
+    let nosniff = options.is_some_and(|o| o.trim().eq_ignore_ascii_case("nosniff"));
+    !data && !nosniff
 }
 
 /// What the log calls a request that never got an answer from the server.

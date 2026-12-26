@@ -47,6 +47,22 @@ fn bank(r: &Req) -> String {
             headers.push(("Access-Control-Allow-Methods", "PUT".to_owned()));
         }
         "/lib.js" => return typed("text/javascript", "window.lib = 'ran';"),
+        // Signed-in data that happens to read as JavaScript.
+        "/sheet.csv" | "/words.txt" => {
+            let kind = if path.ends_with("csv") {
+                "text/csv"
+            } else {
+                "text/plain"
+            };
+            return typed(kind, "payee,Alice_Smith,rent_900");
+        }
+        "/moved" => {
+            return reply(
+                "302 Found",
+                &[("Location", "http://alice.example.net/".to_owned())],
+                "",
+            );
+        }
         "/mod.js" => return typed("text/javascript", "export const v = 'module';"),
         "/shared.js" => {
             return reply(
@@ -85,6 +101,7 @@ fn run(
     );
     let (port, log) = app(move |r: &Req| match r.path.as_str() {
         "/" => typed("text/html", &html.replace("__B__", &b)),
+        "/away" => reply("302 Found", &[("Location", "/mine".to_owned())], ""),
         "/report" => typed("text/plain", ""),
         "/mine" => reply(
             "200 OK",
@@ -278,4 +295,155 @@ fn a_service_worker_reads_no_more_than_its_page() {
             "fetched: failed"
         ]
     );
+}
+
+#[test]
+fn a_page_cannot_read_a_file_by_running_it_as_a_script() {
+    let (report, _) = run(
+        r#"(async () => {
+  const names = [];
+  const trap = new Proxy(Object.create(null), { has: (_t, k) => { if (typeof k === 'string') names.push(k); return true; }, get: () => undefined });
+  const tries = {
+    object: () => Object.setPrototypeOf(window, trap),
+    reflect: () => { if (!Reflect.setPrototypeOf(window, trap)) throw new TypeError(); },
+    accessor: () => { window.__proto__ = trap; },
+    borrowed: () => Object.getOwnPropertyDescriptor(Object.prototype, '__proto__').set.call(window, trap),
+    root: () => Object.setPrototypeOf(Object.prototype, trap),
+  };
+  for (const [name, f] of Object.entries(tries)) {
+    try { f(); out.push(name + ': changed'); } catch (e) { out.push(name + ': ' + e.name); }
+  }
+  const load = (path) => new Promise((ok) => {
+    const s = document.createElement('script'); s.src = B + path; document.head.appendChild(s); setTimeout(ok, 200);
+  });
+  await load('/words.txt');
+  await load('/sheet.csv');
+  out.push('read: ' + names.filter((n) => /Alice|rent|payee/.test(n)).length);
+  done();
+})();"#,
+        &[],
+    );
+    assert_eq!(
+        report.lines().collect::<Vec<_>>(),
+        [
+            "object: TypeError",
+            "reflect: TypeError",
+            "accessor: TypeError",
+            "borrowed: TypeError",
+            "root: TypeError",
+            "read: 0",
+        ]
+    );
+}
+
+#[test]
+fn a_page_learns_nothing_of_where_another_site_sends_its_user() {
+    let (report, seen) = run(
+        r#"(async () => {
+  const why = (url, init) => fetch(url, init).then((r) => r.type + ' ' + r.status + ' ' + r.headers.get('location'), (e) => e.message);
+  out.push('moved: ' + await why(B + '/moved', { mode: 'no-cors', credentials: 'include' }));
+  out.push('unasked: ' + await why(B + '/private'));
+  out.push('held: ' + await why(B + '/moved?held', { redirect: 'manual', mode: 'no-cors' }));
+  out.push('own held: ' + await why('/away', { redirect: 'manual' }));
+  out.push('own refused: ' + await why('/away', { redirect: 'error' }));
+  try { await fetch(new Request('/away', { mode: 'navigate' })); out.push('navigate: sent'); } catch (e) { out.push('navigate: ' + e.name); }
+  done();
+})();"#,
+        &[],
+    );
+    assert_eq!(
+        report.lines().collect::<Vec<_>>(),
+        [
+            "moved: Failed to fetch",
+            "unasked: Failed to fetch",
+            "held: opaqueredirect 0 null",
+            "own held: opaqueredirect 0 null",
+            "own refused: Failed to fetch",
+            "navigate: TypeError",
+        ]
+    );
+    assert!(seen.lock().unwrap().iter().any(|r| r.path == "/moved"));
+}
+
+#[test]
+fn the_crossorigin_attribute_says_whether_a_script_needs_leave_and_takes_cookies() {
+    // Sign in first, then load each script as the page is parsed.
+    let (report, seen) = run(
+        r#"fetch(B + '/login', { credentials: 'include' }).then(() => {
+  const s = document.createElement('script'); s.src = '/loads.js'; document.head.appendChild(s);
+});</script><script>"#,
+        &[(
+            "/loads.js",
+            "text/javascript",
+            "const add = (src, crossorigin) => { const s = document.createElement('script'); if (crossorigin !== null) s.setAttribute('crossorigin', crossorigin); s.src = src; document.head.appendChild(s); }; add('__B__/lib.js?plain', null); add('__B__/lib.js?anonymous', ''); add('__B__/lib.js?credentials', 'use-credentials'); read('__B__/open', { headers: { Range: 'bytes=0-3' } }).then((t) => { out.push('range: ' + t); done(); });",
+        )],
+    );
+    assert_eq!(report, "range: a stranger's view");
+    let seen = seen.lock().unwrap();
+    let asked = |path: &str| {
+        let r = seen.iter().find(|r| r.path == path).unwrap();
+        (
+            r.headers.contains_key("cookie"),
+            r.headers.contains_key("origin"),
+        )
+    };
+    assert_eq!(asked("/lib.js?plain"), (true, false));
+    assert_eq!(asked("/lib.js?anonymous"), (false, true));
+    assert_eq!(asked("/lib.js?credentials"), (true, true));
+    assert!(seen.iter().all(|r| r.method != "OPTIONS"));
+}
+
+const PASSING: &str = r#"
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => e.respondWith(fetch(e.request, { cache: 'no-store' })));
+"#;
+
+#[test]
+fn a_worker_that_passes_a_sign_in_redirect_on_still_gets_the_page_there() {
+    let (other, _) = app(|_: &Req| typed("text/html", "<h1>Sign in elsewhere</h1>"));
+    let away = format!("http://127.0.0.1:{other}/");
+    let to = away.clone();
+    let (port, _) = app(move |r: &Req| match r.path.as_str() {
+        "/sw.js" => typed("text/javascript", PASSING),
+        "/account" => reply("302 Found", &[("Location", to.clone())], ""),
+        _ => typed(
+            "text/html",
+            "<p>home</p><script>navigator.serviceWorker.register('/sw.js')</script>",
+        ),
+    });
+    let mut s = session(&[port, other]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let outcome = s.open(&format!("http://127.0.0.1:{port}/account")).unwrap();
+    assert_eq!(outcome.url, away);
+    assert!(s.snapshot(2_000).unwrap().contains("Sign in elsewhere"));
+}
+
+/// A picture is drawn with the page's own cookies, and a redirect elsewhere takes none along.
+#[cfg(feature = "screenshot")]
+#[test]
+fn a_stylesheet_redirected_to_another_site_is_fetched_without_cookies() {
+    let (other, seen) = app(bank);
+    let to = format!("http://127.0.0.1:{other}/private");
+    let (port, mine) = app(move |r: &Req| match r.path.as_str() {
+        "/s.css" => reply("302 Found", &[("Location", to.clone())], ""),
+        // A cookie for the host, which the jar would send to any port of it.
+        _ => reply(
+            "200 OK",
+            &[
+                ("Content-Type", "text/html".to_owned()),
+                ("Set-Cookie", "who=owner; Path=/".to_owned()),
+            ],
+            "<link rel=stylesheet href=/s.css><p>x</p>",
+        ),
+    });
+    let mut s = session(&[port, other]);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    s.screenshot(Default::default()).unwrap();
+    let mine = mine.lock().unwrap();
+    let own = mine.iter().find(|r| r.path == "/s.css").unwrap();
+    assert!(own.headers.contains_key("cookie"));
+    let seen = seen.lock().unwrap();
+    assert!(!seen.is_empty());
+    assert!(seen.iter().all(|r| !r.headers.contains_key("cookie")));
 }

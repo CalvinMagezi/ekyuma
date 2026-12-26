@@ -708,11 +708,20 @@ impl ScriptRuntime {
                 }
                 _ => continue,
             }
+            let (mode, credentials) = STATE.with(|s| {
+                let b = s.borrow();
+                let st = b.as_ref().expect("state");
+                match st.doc.attr(id, "crossorigin") {
+                    None => ("no-cors", "include"),
+                    named => ("cors", cors_credentials(named)),
+                }
+            });
             let code = match src {
                 Some(Ok(u)) => match net.fetch(FetchRequest {
                     destination: "script",
-                    mode: "no-cors",
-                    credentials: "include",
+                    mode,
+                    credentials,
+                    redirect: "follow",
                     method: "GET".to_owned(),
                     url: u.to_string(),
                     headers: Vec::new(),
@@ -762,7 +771,7 @@ impl ScriptRuntime {
     /// is the one place a router's lazy route chunk (behind a long table of dynamic imports that
     /// are not fetched ahead) is spelled out. Each one is fetched with the static graph under it.
     fn preload_hinted_modules(&mut self, net: &mut dyn Net) {
-        let hrefs: Vec<String> = STATE.with(|s| {
+        let hrefs: Vec<(String, &'static str)> = STATE.with(|s| {
             let b = s.borrow();
             let st = b.as_ref().expect("state");
             let base = st.base();
@@ -776,11 +785,10 @@ impl ScriptRuntime {
                     })
                 })
                 .filter_map(|n| {
-                    st.doc
-                        .attr(n, "href")
-                        .and_then(|h| base.join(h.trim()).ok())
+                    let url = base.join(st.doc.attr(n, "href")?.trim()).ok()?;
+                    let credentials = cors_credentials(st.doc.attr(n, "crossorigin"));
+                    Some((url.to_string(), credentials))
                 })
-                .map(|u| u.to_string())
                 .collect()
         });
         let mut errors = Vec::new();
@@ -793,20 +801,22 @@ impl ScriptRuntime {
     /// A `<script type=module>`: fetch it and everything it can import, then evaluate it. Modules run
     /// after the page's classic scripts, in order, before `DOMContentLoaded`.
     fn run_module_script(&mut self, id: NodeId, net: &mut dyn Net) {
-        let (src, inline, page_url) = STATE.with(|s| {
+        let (src, inline, page_url, credentials) = STATE.with(|s| {
             let b = s.borrow();
             let st = b.as_ref().expect("state");
             (
                 st.doc.attr(id, "src").map(|u| st.base().join(u.trim())),
                 st.doc.text_content(id),
                 st.base().to_string(),
+                cors_credentials(st.doc.attr(id, "crossorigin")),
             )
         });
         let (key, source) = match src {
             Some(Ok(u)) => match net.fetch(FetchRequest {
                 destination: "script",
                 mode: "cors",
-                credentials: "same-origin",
+                credentials,
+                redirect: "follow",
                 method: "GET".to_owned(),
                 url: u.to_string(),
                 headers: Vec::new(),
@@ -837,7 +847,7 @@ impl ScriptRuntime {
         };
         self.modules.insert(&key, source.clone());
         let mut errors = Vec::new();
-        modules::prefetch(&self.modules, &key, &source, net, &mut errors);
+        modules::prefetch(&self.modules, &key, &source, credentials, net, &mut errors);
         for e in errors {
             self.note_error(&e);
         }
@@ -1029,6 +1039,14 @@ impl ScriptRuntime {
 impl Drop for ScriptRuntime {
     fn drop(&mut self) {
         STATE.with(|s| *s.borrow_mut() = None);
+    }
+}
+
+/// Whether a `crossorigin` attribute asks for cookies to go to another origin, too.
+fn cors_credentials(attribute: Option<&str>) -> &'static str {
+    match attribute {
+        Some(v) if v.eq_ignore_ascii_case("use-credentials") => "include",
+        _ => "same-origin",
     }
 }
 
