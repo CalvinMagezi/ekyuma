@@ -1225,6 +1225,8 @@ fn a_page_that_measures_for_ever_stops_being_laid_out() {
     assert!(report.unsupported.iter().any(|w| w.contains("layout")));
 }
 
+mod idb;
+
 #[test]
 fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     let (rt, report) = run("<p id=a></p><script>
