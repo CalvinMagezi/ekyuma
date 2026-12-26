@@ -4,22 +4,23 @@
 //!
 //! Visibility is what a snapshot uses, from attributes alone: a form a stylesheet hides still counts.
 
-use std::time::Instant;
-
+use ekyuma_core::Event;
 use ekyuma_dom::{Document, NodeId};
 use ekyuma_net::{Origin, display_url};
-use ekyuma_snapshot::is_shown;
+use ekyuma_snapshot::{is_placed, is_shown};
 
 use super::{ActError, Resolve, Session, origin_string};
 use crate::form;
 
-/// Refusals one lane may collect with one login. A site locks an account after a few.
-const MAX_REFUSED: u8 = 3;
+/// Times one lane may send a login without getting in. A site locks an account after a few.
+const MAX_TRIES: u8 = 3;
 /// How long a page with scripts gets to draw its form, and to answer once the form is sent.
-const FORM_WAIT_MS: u128 = 10_000;
+const FORM_WAIT_MS: u64 = 10_000;
 /// A page that still asks for the password this long after it was sent has said no.
-const SETTLED_MS: u128 = 6_000;
+const SETTLED_MS: u64 = 6_000;
 const STEP_MS: u32 = 250;
+/// Most looks at a page that never goes quiet, for a clock that does not move.
+const MAX_LOOKS: u32 = 200;
 
 /// How the site answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,46 +71,113 @@ fn passwords(doc: &Document) -> Vec<NodeId> {
         .collect()
 }
 
-/// The box for the account name: one that says so, or the only text box beside a password.
-fn user_box(doc: &Document) -> Option<NodeId> {
-    let inputs: Vec<NodeId> = shown(doc, "input")
+/// Boxes a name can be typed into.
+fn typable(doc: &Document) -> Vec<NodeId> {
+    shown(doc, "input")
         .into_iter()
         .filter(|n| {
             matches!(
                 lower(doc, *n, "type").as_str(),
                 "" | "text" | "email" | "tel"
-            )
+            ) && !lower(doc, *n, "name").contains("search")
+                && !lower(doc, *n, "id").contains("search")
         })
-        .collect();
-    let says = |n: NodeId| {
-        let complete = lower(doc, n, "autocomplete");
-        let named = [lower(doc, n, "name"), lower(doc, n, "id")];
-        complete.contains("username")
-            || complete.contains("email")
-            || lower(doc, n, "type") == "email"
-            || named
-                .iter()
-                .any(|a| a.contains("email") || a.contains("user") || a.contains("login"))
-    };
-    inputs
-        .iter()
-        .copied()
-        .find(|n| says(*n))
-        .or_else(|| (!passwords(doc).is_empty() && inputs.len() == 1).then(|| inputs[0]))
+        .collect()
 }
 
+fn says_account(doc: &Document, n: NodeId) -> bool {
+    let complete = lower(doc, n, "autocomplete");
+    let named = [lower(doc, n, "name"), lower(doc, n, "id")];
+    complete.contains("username")
+        || complete.contains("email")
+        || lower(doc, n, "type") == "email"
+        || named.iter().any(|a| {
+            ["email", "user", "login", "identifier", "account"]
+                .iter()
+                .any(|w| a.contains(w))
+        })
+}
+
+fn within(doc: &Document, id: NodeId, above: NodeId) -> bool {
+    let mut at = doc.parent(id);
+    while let Some(n) = at {
+        if n == above {
+            return true;
+        }
+        at = doc.parent(n);
+    }
+    false
+}
+
+/// The box for the account name. Beside a password it is looked for only where the password is: in
+/// its form, or without one in the nearest part of the page around it that has a box. Alone (the
+/// account first) it is one that says so, in a form that signs in before any other.
+fn user_box(doc: &Document, password: Option<NodeId>) -> Option<NodeId> {
+    let all = typable(doc);
+    let Some(password) = password else {
+        let signs_in = |n: NodeId| {
+            form::owner(doc, n).is_some_and(|f| {
+                form::controls(doc, f)
+                    .into_iter()
+                    .any(|c| goes_on(&words(doc, c)))
+            })
+        };
+        return all
+            .iter()
+            .copied()
+            .find(|n| lower(doc, *n, "autocomplete").contains("username"))
+            .or_else(|| {
+                all.iter()
+                    .copied()
+                    .find(|n| says_account(doc, *n) && signs_in(*n))
+            })
+            .or_else(|| all.iter().copied().find(|n| says_account(doc, *n)));
+    };
+    let near: Vec<NodeId> = match form::owner(doc, password) {
+        Some(f) => all
+            .into_iter()
+            .filter(|n| form::owner(doc, *n) == Some(f))
+            .collect(),
+        None => {
+            let mut at = doc.parent(password);
+            loop {
+                let Some(above) = at else { break Vec::new() };
+                let inside: Vec<NodeId> = all
+                    .iter()
+                    .copied()
+                    .filter(|n| within(doc, *n, above))
+                    .collect();
+                if !inside.is_empty() {
+                    break inside;
+                }
+                at = doc.parent(above);
+            }
+        }
+    };
+    near.iter()
+        .copied()
+        .find(|n| says_account(doc, *n))
+        .or_else(|| (near.len() == 1).then(|| near[0]))
+}
+
+/// A box for a one-time code. A box merely called `code` (a coupon) is one only if it takes digits.
 fn code_box(doc: &Document) -> bool {
     shown(doc, "input").into_iter().any(|n| {
-        let (name, id) = (lower(doc, n, "name"), lower(doc, n, "id"));
+        let named = [lower(doc, n, "name"), lower(doc, n, "id")];
+        let numeric = lower(doc, n, "inputmode") == "numeric";
         lower(doc, n, "autocomplete") == "one-time-code"
-            || name.contains("otp")
-            || name == "code"
-            || id.contains("otp")
+            || named.iter().any(|a| {
+                a.split(|c: char| !c.is_ascii_alphanumeric())
+                    .any(|w| matches!(w, "otp" | "totp" | "mfa" | "2fa" | "otpcode"))
+                    || a.contains("verification")
+                    || (numeric && a.contains("code"))
+            })
     })
 }
 
 fn robot_check(doc: &Document) -> bool {
-    shown(doc, "iframe").into_iter().any(|n| {
+    let frames = doc.elements_by_tag("iframe").into_iter();
+    frames.filter(|n| is_placed(doc, *n)).any(|n| {
         let src = lower(doc, n, "src");
         (src.contains("/recaptcha/") && src.contains("bframe"))
             || src.contains("hcaptcha.com")
@@ -136,6 +204,18 @@ fn says_sign_in(said: &str) -> bool {
         said,
         "sign in" | "signin" | "log in" | "login" | "log on" | "logon"
     )
+}
+
+/// What a button that moves a sign-in along says.
+fn goes_on(said: &str) -> bool {
+    says_sign_in(said) || matches!(said, "continue" | "next")
+}
+
+/// A button that only shows or hides what was typed.
+fn toggle(said: &str) -> bool {
+    ["show", "hide", "reveal", "toggle"]
+        .iter()
+        .any(|w| said.starts_with(w))
 }
 
 /// A button that signs in some other way, or does something else.
@@ -178,7 +258,7 @@ impl<R: Resolve> Session<R> {
         if p.secret("user").is_none() || p.secret("pass").is_none() {
             return Err(ActError::UnknownSecret);
         }
-        if self.refused.get(&name).copied().unwrap_or(0) >= MAX_REFUSED {
+        if self.tried.get(&name).copied().unwrap_or(0) >= MAX_TRIES {
             return Err(ActError::TooManyTries);
         }
         match url {
@@ -186,7 +266,7 @@ impl<R: Resolve> Session<R> {
                 self.open(url)?;
             }
             None if self.page.is_none() => {
-                let first = p.first_origin().map(origin_string);
+                let first = p.origins().first().map(origin_string);
                 let first = first.ok_or(ActError::SecretOrigin)?;
                 self.open(&format!("{first}/"))?;
             }
@@ -194,15 +274,14 @@ impl<R: Resolve> Session<R> {
         }
 
         let outcome = self.fill_and_send(&name)?;
-        match outcome {
-            SignInOutcome::Refused => *self.refused.entry(name.clone()).or_insert(0) += 1,
-            SignInOutcome::SignedIn => {
-                self.refused.remove(&name);
-            }
-            _ => {}
+        if outcome == SignInOutcome::SignedIn {
+            self.tried.remove(&name);
         }
         self.log_action("sign_in", &format!("{name} {}", outcome.word()));
-        let url = self.page().map(|p| display_url(&p.url)).unwrap_or_default();
+        let url = self
+            .page()
+            .map(|p| self.scrub(&display_url(&p.url)))
+            .unwrap_or_default();
         Ok(SignIn {
             outcome,
             login: name,
@@ -226,22 +305,23 @@ impl<R: Resolve> Session<R> {
 
     /// Let a page with scripts run on until `done` or nothing more can happen.
     fn wait_until(&mut self, done: impl Fn(&Document) -> bool) -> Result<bool, ActError> {
-        let started = Instant::now();
-        loop {
+        let started = self.clock.now_ms();
+        for _ in 0..MAX_LOOKS {
             if done(self.document()?) {
                 return Ok(true);
             }
             let step = self.wait(STEP_MS)?;
             let quiet = !step.changed && step.waited_ms < 50;
-            if quiet || started.elapsed().as_millis() > FORM_WAIT_MS {
-                return Ok(done(self.document()?));
+            if quiet || self.clock.now_ms().saturating_sub(started) > FORM_WAIT_MS {
+                break;
             }
         }
+        Ok(done(self.document()?))
     }
 
     /// Get to a password box or an account box, following the page's own "Sign in" link once.
     fn find_form(&mut self) -> Result<(), ActError> {
-        let has_form = |d: &Document| !passwords(d).is_empty() || user_box(d).is_some();
+        let has_form = |d: &Document| !passwords(d).is_empty() || user_box(d, None).is_some();
         if passwords(self.document()?).is_empty() {
             let doc = self.document()?;
             let link = shown(doc, "a")
@@ -267,21 +347,49 @@ impl<R: Resolve> Session<R> {
         Ok(())
     }
 
-    /// Send the form `field` is in: its own button when there is one, else as Enter would.
+    /// Send the form `field` is in: with the button that says so, else its first submit button,
+    /// else as Enter would.
     fn send(&mut self, field: NodeId) -> Result<(), ActError> {
         let doc = self.document()?;
         let usable = |b: &NodeId| {
             is_shown(doc, *b) && doc.attr(*b, "disabled").is_none() && !another_way(&words(doc, *b))
         };
+        let pressable = |c: &NodeId| {
+            doc.tag(*c) == Some("button")
+                || (doc.tag(*c) == Some("input")
+                    && matches!(
+                        lower(doc, *c, "type").as_str(),
+                        "submit" | "button" | "image"
+                    ))
+        };
         match form::owner(doc, field) {
             Some(f) => {
-                let button = form::controls(doc, f)
+                let buttons: Vec<NodeId> = form::controls(doc, f)
                     .into_iter()
-                    .filter(|c| form::is_submit_control(doc, *c))
-                    .find(usable);
+                    .filter(pressable)
+                    .collect();
+                let find = |want: &dyn Fn(NodeId) -> bool| {
+                    buttons
+                        .iter()
+                        .copied()
+                        .filter(|b| usable(b))
+                        .find(|b| want(*b))
+                };
+                let button = find(&|b| says_sign_in(&words(doc, b)))
+                    .or_else(|| find(&|b| goes_on(&words(doc, b))))
+                    .or_else(|| {
+                        find(&|b| form::is_submit_control(doc, b) && !toggle(&words(doc, b)))
+                    });
+                // Enter sends a form with no button of its own. One whose buttons we cannot tell
+                // apart is the page's to send, so it is not posted behind its back.
+                let blocked = buttons.iter().any(|b| {
+                    let said = words(doc, *b);
+                    !another_way(&said) && !toggle(&said)
+                });
                 match button {
                     Some(b) => self.click(b)?,
-                    None => self.request_submit(f, None)?,
+                    None if !blocked => self.request_submit(f, None)?,
+                    None => return Err(ActError::NoForm),
                 };
             }
             // No form: a page that sends it itself has a button that says what it does.
@@ -289,10 +397,7 @@ impl<R: Resolve> Session<R> {
                 let button = shown(doc, "button")
                     .into_iter()
                     .filter(|b| usable(b))
-                    .find(|b| {
-                        let said = words(doc, *b);
-                        says_sign_in(&said) || matches!(said.as_str(), "continue" | "next")
-                    })
+                    .find(|b| goes_on(&words(doc, *b)))
                     .ok_or(ActError::NoForm)?;
                 self.click(button)?;
             }
@@ -300,25 +405,34 @@ impl<R: Resolve> Session<R> {
         Ok(())
     }
 
-    /// Type a secret into a box, unless the page fixed what it holds.
+    /// Type a secret into a box, unless the page fixed what it holds. A page that moves while it
+    /// is typed into ends the attempt: its boxes are no longer the ones that were found.
     fn enter(&mut self, field: NodeId, profile: &str, label: &str) -> Result<(), ActError> {
         let doc = self.document()?;
         if doc.attr(field, "readonly").is_some() || doc.attr(field, "disabled").is_some() {
             return Ok(());
         }
+        let epoch = self.epoch;
         self.type_secret(field, profile, label, label)?;
+        if self.epoch != epoch {
+            return Err(ActError::PageMoved);
+        }
         Ok(())
+    }
+
+    fn password_box(&self) -> Result<Option<NodeId>, ActError> {
+        Ok(passwords(self.document()?).first().copied())
     }
 
     fn fill_and_send(&mut self, name: &str) -> Result<SignInOutcome, ActError> {
         self.allowed_here(name)?;
         self.find_form()?;
         self.allowed_here(name)?;
-        let user = user_box(self.document()?);
+        let user = user_box(self.document()?, self.password_box()?);
         if let Some(user) = user {
             self.enter(user, name, "user")?;
         }
-        if passwords(self.document()?).is_empty() {
+        if self.password_box()?.is_none() {
             // The account first, the password on the next page.
             let user = user.ok_or(ActError::NoForm)?;
             self.send(user)?;
@@ -330,16 +444,50 @@ impl<R: Resolve> Session<R> {
             }
         }
         self.allowed_here(name)?;
-        let password = *passwords(self.document()?)
-            .first()
-            .ok_or(ActError::NoPasswordBox)?;
+        let password = self.password_box()?.ok_or(ActError::NoPasswordBox)?;
         self.enter(password, name, "pass")?;
+        // Typing can redraw the box.
+        let password = self.password_box()?.unwrap_or(password);
+        // Counted before it is sent, so no answer and no failure gets a try for free.
+        let before = self.tried.get(name).copied().unwrap_or(0);
+        self.tried.insert(name.to_owned(), before + 1);
+        let mark = self.log.events().len();
+        let epoch = self.epoch;
         self.send(password)?;
-        self.answer()
+        let outcome = self.answer(password, epoch, mark)?;
+        let asked = self.log.events()[mark..]
+            .iter()
+            .any(|e| matches!(e, Event::Request { .. }));
+        if !asked && self.sockets.is_empty() {
+            self.tried.insert(name.to_owned(), before);
+            return Err(ActError::NotSent);
+        }
+        Ok(outcome)
     }
 
-    fn answer(&mut self) -> Result<SignInOutcome, ActError> {
-        let sent = Instant::now();
+    /// The status the login itself was answered with: the first request that was not a `GET`.
+    fn posted_status(&self, mark: usize) -> Option<u16> {
+        let mut events = self.log.events()[mark..].iter();
+        let url = events.find_map(|e| match e {
+            Event::Request { method, url } if method != "GET" => Some(url),
+            _ => None,
+        })?;
+        events.find_map(|e| match e {
+            Event::Response { url: u, status } if u == url => Some(*status),
+            _ => None,
+        })
+    }
+
+    /// `password` is the box that was filled, on the document numbered `epoch`. `mark` is where
+    /// the event log stood before the form was sent.
+    fn answer(
+        &mut self,
+        password: NodeId,
+        epoch: u32,
+        mark: usize,
+    ) -> Result<SignInOutcome, ActError> {
+        let sent = self.clock.now_ms();
+        let mut looks = 0;
         loop {
             let doc = self.document()?;
             if code_box(doc) {
@@ -348,19 +496,37 @@ impl<R: Resolve> Session<R> {
             if robot_check(doc) {
                 return Ok(SignInOutcome::RobotCheck);
             }
-            let asks = !passwords(doc).is_empty();
-            let status = self.page.as_ref().map_or(0, |p| p.status);
-            if !asks && matches!(status, 401 | 403) {
+            // The box that was filled still asks, whatever its `type` says now.
+            let asks = !passwords(doc).is_empty()
+                || (self.epoch == epoch && shown(doc, "input").contains(&password));
+            // Only a new document's status speaks of the login: the old one's is the form's.
+            let page_status = match &self.page {
+                Some(p) if self.epoch != epoch => p.status,
+                _ => 0,
+            };
+            let failed = page_status >= 400 || self.posted_status(mark).is_some_and(|s| s >= 400);
+            if !asks && failed {
                 return Ok(SignInOutcome::Refused);
             }
             let step = self.wait(STEP_MS)?;
+            looks += 1;
             let quiet = !step.changed && step.waited_ms < 50;
-            let late = sent.elapsed().as_millis() > SETTLED_MS;
+            let late = self.clock.now_ms().saturating_sub(sent) > SETTLED_MS || looks >= MAX_LOOKS;
             if quiet || late {
-                return Ok(if passwords(self.document()?).is_empty() {
-                    SignInOutcome::SignedIn
-                } else {
+                let doc = self.document()?;
+                let asks = !passwords(doc).is_empty()
+                    || (self.epoch == epoch && shown(doc, "input").contains(&password));
+                // A page that offers to sign in, or to try again, did not let us in.
+                let offers = ["a", "button"].iter().any(|tag| {
+                    shown(doc, tag).into_iter().any(|n| {
+                        let said = words(doc, n);
+                        says_sign_in(&said) || said.starts_with("try again")
+                    })
+                });
+                return Ok(if asks || offers {
                     SignInOutcome::Refused
+                } else {
+                    SignInOutcome::SignedIn
                 });
             }
         }

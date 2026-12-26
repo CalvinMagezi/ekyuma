@@ -78,7 +78,7 @@ pub enum ActError {
     BadSize,
     /// The drawing engine could not draw this page.
     RenderFailed,
-    /// A password would have been put in an address, where servers and histories keep it.
+    /// A secret would have been put in an address, where servers and histories keep it.
     SecretInAddress,
     /// The page asks for more than one password, so it is not a plain sign-in form.
     NotASignIn,
@@ -86,8 +86,12 @@ pub enum ActError {
     NoForm,
     /// The account name was taken and no password was asked for.
     NoPasswordBox,
-    /// The site refused this login too often to try again.
+    /// The login was sent too often without getting in to try again.
     TooManyTries,
+    /// The page navigated while the login was being typed.
+    PageMoved,
+    /// Sending the sign-in form made no request.
+    NotSent,
 }
 
 impl fmt::Display for ActError {
@@ -112,7 +116,7 @@ impl fmt::Display for ActError {
             ActError::BadSize => f.write_str("the width or height is outside the limits"),
             ActError::RenderFailed => f.write_str("this page could not be drawn"),
             ActError::SecretInAddress => {
-                f.write_str("the form would put a password in the address, so it is not sent")
+                f.write_str("the form would put a secret in the address, so it is not sent")
             }
             ActError::NotASignIn => f.write_str(
                 "this page asks for more than one password: open the sign-in page itself",
@@ -124,8 +128,12 @@ impl fmt::Display for ActError {
                 "the page took the account name and did not ask for a password: look at the page",
             ),
             ActError::TooManyTries => f.write_str(
-                "the site has refused this login three times, so it is not tried again",
+                "this login was sent three times without getting in, so it is not tried again",
             ),
+            ActError::PageMoved => {
+                f.write_str("the page moved while the login was being typed: look at the page")
+            }
+            ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
         }
     }
 }
@@ -158,8 +166,11 @@ pub struct Session<R: Resolve> {
     sockets: HashMap<u32, ekyuma_connect::WebSocket>,
     /// How deep script-driven navigation has chained.
     chain: u8,
-    /// How often the site has refused each profile's login.
-    refused: HashMap<String, u8>,
+    /// How often each profile's password was sent without getting in.
+    tried: HashMap<String, u8>,
+    /// Forms whose `submit` listeners are running, by document, so they cannot send themselves
+    /// again from inside one.
+    submitting: Vec<(u32, NodeId)>,
 }
 
 impl<R: Resolve> Session<R> {
@@ -181,7 +192,8 @@ impl<R: Resolve> Session<R> {
             runtime: None,
             sockets: HashMap::new(),
             chain: 0,
-            refused: HashMap::new(),
+            tried: HashMap::new(),
+            submitting: Vec::new(),
         }
     }
 
@@ -241,7 +253,8 @@ impl<R: Resolve> Session<R> {
         result
     }
 
-    fn scrub(&self, text: &str) -> String {
+    /// `text` with every known secret blanked out. For anything a caller will read.
+    pub fn scrub(&self, text: &str) -> String {
         let scrubbed = self
             .profiles
             .values()
@@ -271,7 +284,9 @@ impl<R: Resolve> Session<R> {
         Outcome {
             navigated,
             status: page.map(|p| p.status),
-            url: page.map(|p| display_url(&p.url)).unwrap_or_default(),
+            url: page
+                .map(|p| self.scrub(&display_url(&p.url)))
+                .unwrap_or_default(),
         }
     }
 
@@ -620,16 +635,12 @@ impl<R: Resolve> Session<R> {
         target.set_fragment(None);
         let post = attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
 
-        let password_typed = form::controls(doc, form).into_iter().any(|c| {
-            self.secret_fields.contains_key(&c)
-                && doc
-                    .attr(c, "type")
-                    .is_some_and(|t| t.eq_ignore_ascii_case("password"))
-        });
-        if !post && password_typed {
+        let fields = form::collect(doc, form, submitter, &self.typed, &self.secret_fields);
+        // Decided by what the field holds, not by its `type`, which a page script can change.
+        let secret = |f: &form::Field| matches!(f.value, FieldValue::Secret { .. });
+        if !post && fields.iter().any(secret) {
             return Err(ActError::SecretInAddress);
         }
-        let fields = form::collect(doc, form, submitter, &self.typed, &self.secret_fields);
         let page_origin = Origin::of(&page.url).map_err(|_| ActError::SecretOrigin)?;
         let target_origin = Origin::of(&target).map_err(|_| ActError::SecretOrigin)?;
         let page_url = page.url.clone();
@@ -637,6 +648,7 @@ impl<R: Resolve> Session<R> {
         // The only place a secret's value is read: after both the page and the destination are
         // checked against the profile's origins, straight into the encoder.
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        let mut only_to: Option<Vec<Origin>> = None;
         for f in &fields {
             match &f.value {
                 FieldValue::Text(t) => {
@@ -647,6 +659,7 @@ impl<R: Resolve> Session<R> {
                     if !p.allows(&page_origin) || !p.allows(&target_origin) {
                         return Err(ActError::SecretOrigin);
                     }
+                    narrow(&mut only_to, p);
                     let s = p.secret(label).ok_or(ActError::UnknownSecret)?;
                     ser.append_pair(&f.name, s.expose());
                 }
@@ -663,6 +676,7 @@ impl<R: Resolve> Session<R> {
                     "application/x-www-form-urlencoded".into(),
                 )],
                 body: encoded.into_bytes(),
+                only_to: only_to.unwrap_or_default(),
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));
@@ -675,6 +689,14 @@ impl<R: Resolve> Session<R> {
         }
         let url = target.to_string();
         self.navigate(&url, req, !post)
+    }
+}
+
+/// Keep in `only_to` what every profile whose secret is being sent allows.
+fn narrow(only_to: &mut Option<Vec<Origin>>, p: &Profile) {
+    match only_to {
+        Some(list) => list.retain(|o| p.allows(o)),
+        None => *only_to = Some(p.origins().to_vec()),
     }
 }
 

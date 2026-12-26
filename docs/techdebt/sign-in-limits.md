@@ -4,8 +4,10 @@
 
 - Visibility is read from attributes, as in a snapshot. A form hidden only by a stylesheet counts as
   shown, so a page that keeps a hidden sign-up form beside its sign-in form answers `not_a_sign_in`.
-- "Signed in" means the password box is gone and the status is not 401 or 403. A page that replaces
-  its form with an error and no password box reads as signed in: look at the page afterwards.
+- "Signed in" means the password box is gone, the login was not answered with a status of 400 or
+  more, and the page offers no "Log in" or "Try again". A page that replaces its form with an error
+  in other words still reads as signed in: look at the page afterwards.
+- A signed-in page that keeps a "Log in" link reads as refused.
 - Without scripts, a form drawn by the page is not there, and the answer is `no_form`.
 - It reads English button words ("Sign in", "Log in").
 - It does not press "Continue with Google" and the like, type one-time codes or pass robot checks.

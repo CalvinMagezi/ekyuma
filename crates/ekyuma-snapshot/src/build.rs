@@ -112,6 +112,12 @@ pub fn is_shown(doc: &Document, id: NodeId) -> bool {
     true
 }
 
+/// Like [`is_shown`], for an element a snapshot leaves out by its tag (a frame): whether the page
+/// itself puts it in view.
+pub fn is_placed(doc: &Document, id: NodeId) -> bool {
+    doc.element(id).is_some_and(|e| !hidden(e)) && doc.parent(id).is_none_or(|p| is_shown(doc, p))
+}
+
 fn skipped_tag(tag: &str) -> bool {
     matches!(
         tag,

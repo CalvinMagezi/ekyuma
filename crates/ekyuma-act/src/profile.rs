@@ -56,9 +56,9 @@ impl Profile {
         &self.name
     }
 
-    /// Where a sign-in starts when no address is given.
-    pub(crate) fn first_origin(&self) -> Option<&Origin> {
-        self.origins.first()
+    /// The origins it lists. The first is where a sign-in starts when no address is given.
+    pub(crate) fn origins(&self) -> &[Origin] {
+        &self.origins
     }
 
     pub(crate) fn allows(&self, origin: &Origin) -> bool {

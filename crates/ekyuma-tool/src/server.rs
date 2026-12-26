@@ -67,6 +67,8 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::NoForm => "no_form".to_owned(),
         ActError::NoPasswordBox => "no_password_box".to_owned(),
         ActError::TooManyTries => "too_many_tries".to_owned(),
+        ActError::PageMoved => "page_moved".to_owned(),
+        ActError::NotSent => "not_sent".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -169,6 +171,18 @@ pub fn serve<R: BufRead, W: Write>(
 
 use std::io::Read;
 
+/// An event as it is answered: a page's address can repeat a login, so every string is scrubbed.
+fn scrubbed(s: &Live, v: Value) -> Value {
+    match v {
+        Value::String(t) => Value::String(s.scrub(&t)),
+        Value::Array(a) => Value::Array(a.into_iter().map(|v| scrubbed(s, v)).collect()),
+        Value::Object(o) => {
+            Value::Object(o.into_iter().map(|(k, v)| (k, scrubbed(s, v))).collect())
+        }
+        other => other,
+    }
+}
+
 fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> String {
     if let Op::Init { policy, profiles } = op {
         let scripts = policy.scripts;
@@ -250,6 +264,7 @@ fn handle(session: &mut Option<Live>, id: &Value, op: Op, limits: &Limits) -> St
             let list: Vec<Value> = events[from..]
                 .iter()
                 .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+                .map(|v| scrubbed(s, v))
                 .collect();
             ok(id, json!({ "events": list, "next": events.len() }))
         }

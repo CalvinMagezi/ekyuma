@@ -18,6 +18,8 @@ use super::{ActError, CookieJar, Outcome, Profile, Resolve, Session, origin_stri
 use crate::form;
 use std::collections::HashMap;
 
+/// Clicks a page's script may ask for that are followed from one action.
+const MAX_CLICKS: usize = 16;
 /// How much virtual time a page gets to settle after it loads, and after each action.
 const SETTLE_LOAD_MS: u32 = 2_000;
 const SETTLE_ACT_MS: u32 = 1_000;
@@ -90,7 +92,13 @@ impl<R: Resolve> SessionNet<'_, R> {
     /// Replace each placeholder in `text` with the secret it names, for a request to `target`.
     /// The page may have written it raw or percent-encoded as a form does; both are replaced, each
     /// in its own encoding. `json` escapes the secret for a JSON string.
-    fn substitute(&self, text: &str, target: &Origin, json: bool) -> Result<String, String> {
+    fn substitute(
+        &self,
+        text: &str,
+        target: &Origin,
+        json: bool,
+        only_to: &mut Option<Vec<Origin>>,
+    ) -> Result<String, String> {
         const OPEN: &str = "\u{E000}secret:";
         const CLOSE: char = '\u{E001}';
         const OPEN_ENC: &str = "%EE%80%80secret%3A";
@@ -132,6 +140,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 return Err("the profile does not allow its secrets on this origin".to_owned());
             }
             let secret = p.secret(label).ok_or("the profile has no such secret")?;
+            super::narrow(only_to, p);
             if encoded {
                 out.push_str(
                     &url::form_urlencoded::byte_serialize(secret.expose().as_bytes())
@@ -252,6 +261,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             k.eq_ignore_ascii_case("content-type") && v.to_ascii_lowercase().contains("json")
         });
         let mut headers = Vec::new();
+        let mut only_to = None;
         for (k, v) in &req.headers {
             if k.eq_ignore_ascii_case("cookie")
                 || k.eq_ignore_ascii_case("host")
@@ -259,10 +269,12 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             {
                 continue;
             }
-            headers.push((k.clone(), self.substitute(v, &target, false)?));
+            headers.push((k.clone(), self.substitute(v, &target, false, &mut only_to)?));
         }
         let body = match &req.body {
-            Some(b) => self.substitute(b, &target, json)?.into_bytes(),
+            Some(b) => self
+                .substitute(b, &target, json, &mut only_to)?
+                .into_bytes(),
             None => Vec::new(),
         };
         let method = match req.method.as_str() {
@@ -286,6 +298,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             method,
             headers,
             body,
+            only_to: only_to.unwrap_or_default(),
         };
         let shown = redact_url(&url);
         let mut steps = Vec::new();
@@ -547,7 +560,7 @@ impl<R: Resolve> Session<R> {
             self.submit(form, None)?;
             return Ok(true);
         }
-        for id in report.clicks {
+        for id in report.clicks.into_iter().take(MAX_CLICKS) {
             let before = self.epoch;
             self.activate(id)?;
             if self.epoch != before {
@@ -605,6 +618,22 @@ impl<R: Resolve> Session<R> {
         if self.runtime.is_none() {
             return self.submit(form, submitter);
         }
+        let key = (self.epoch, form);
+        if self.submitting.contains(&key) {
+            // As in a browser, a form that is telling the page it is being sent is not sent again.
+            return Ok(self.outcome(false));
+        }
+        self.submitting.push(key);
+        let sent = self.submit_heard(form, submitter);
+        self.submitting.pop();
+        sent
+    }
+
+    fn submit_heard(
+        &mut self,
+        form: NodeId,
+        submitter: Option<NodeId>,
+    ) -> Result<Outcome, ActError> {
         self.feed_runtime();
         let (prevented, report) = self
             .with_runtime(|rt, net| {

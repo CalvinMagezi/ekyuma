@@ -4,7 +4,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ekyuma_net::{Door, Pinned, Refusal, Resolve, redact_url};
+use ekyuma_net::{Door, Origin, Pinned, Refusal, Resolve, redact_url};
 use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
@@ -48,6 +48,10 @@ pub struct Request {
     /// `Connection` and `Accept-Encoding` are the connector's and are refused here.
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// Set when the headers or body carry a login: the only origins they may be sent to. A
+    /// redirect elsewhere loses the headers, and is refused if it would take the body along.
+    /// Empty for a request that carries none.
+    pub only_to: Vec<Origin>,
 }
 
 /// Header values (cookies, tokens) and the body (form fields, which may hold a secret) are never
@@ -75,6 +79,7 @@ impl Request {
             method: Method::Get,
             headers: Vec::new(),
             body: Vec::new(),
+            only_to: Vec::new(),
         }
     }
 }
@@ -290,6 +295,16 @@ impl Connector {
                 req.body.clear();
                 req.headers
                     .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+            }
+            if !req.only_to.is_empty()
+                && !Origin::of(pinned.url()).is_ok_and(|o| req.only_to.contains(&o))
+            {
+                if !req.body.is_empty() {
+                    return Err(FetchError::Protocol(
+                        "a redirect would have sent a login to another origin",
+                    ));
+                }
+                req.headers.clear();
             }
         }
     }
