@@ -113,12 +113,14 @@
       finish(id, 'response', String(res.url || ''), res.status, String(res.statusText || ''), out, await res.text());
     }).catch((e) => finish(id, 'failed', why(e)));
   };
-  api.swMessage = (data) => {
+  api.swMessage = (id, data, port) => {
     const ev = new ExtendableEvent('message');
     ev.data = clone.fromText(data);
     ev.source = client;
     ev.origin = new URL(bridge.script()).origin;
-    ev.ports = [];
+    // The page's end of a `MessageChannel`: what is posted here arrives at its other end.
+    ev.ports = port ? [{ postMessage: (d) => { bridge.sw('post', clone.toText(d), port); }, start() {}, close() {} }] : [];
     dispatch(ev);
+    Promise.all(ev.__waits).then(() => finish(id, 'ok'), (e) => finish(id, 'failed', why(e)));
   };
 })(globalThis);

@@ -16,8 +16,13 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
   caches hold 48 MB. They last as long as the run.
 - A worker runs only while it is asked something. It has no `importScripts` (which rules out apps
   built to load Workbox that way), no module workers, no IndexedDB, no WebSocket, no push,
-  notifications or background sync. A form sent with POST goes straight to
+  notifications or background sync. `register` answers once the worker has installed, where a
+  browser answers sooner. A page's request does not say what it is for beyond `script`, so a worker
+  that routes by `destination` sees a module script as `no-cors`. A form sent with POST goes straight to
   the server, so a worker never sees what was typed into a form.
+- A server that sends a password back in its answer shows the page the real value, and a page or a
+  worker can keep it. The snapshot and the log still blank it. A worker's Cache Storage now carries
+  it to the origin's next page.
 - `localStorage`, `sessionStorage` and IndexedDB are carried between pages of an origin, in memory.
   They end with the run, so a phone that loses power cannot be tested.
 - IndexedDB runs in the page. It holds 8 million characters and runs 100,000 requests a page, far

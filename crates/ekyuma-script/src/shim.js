@@ -1119,7 +1119,9 @@ class EventTarget {
   class Response {
     constructor(body, init) {
       init = init || {};
-      this.__body = body == null ? '' : body && body.__t !== undefined ? body.__t : String(body);
+      // Bytes are read back as the text they came from: bodies here are text.
+      this.__body = body == null ? '' : body && body.__t !== undefined ? body.__t
+        : body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new g.TextDecoder().decode(body) : String(body);
       this.status = init.status === undefined ? 200 : init.status;
       if (this.status !== 0 && !(this.status >= 101 && this.status <= 599)) throw new RangeError('A response status is between 200 and 599');
       this.statusText = init.statusText || '';
@@ -1171,8 +1173,6 @@ class EventTarget {
     }
     static error() { const r = new Response(null, { status: 0 }); r.type = 'error'; return r; }
     static redirect(url, status) { return new Response(null, { status: status || 302, headers: { location: new g.URL(url, N('base')).href } }); }
-    arrayBuffer() { return Promise.reject(new TypeError('binary bodies are not supported')); }
-    blob() { return Promise.reject(new TypeError('binary bodies are not supported')); }
   }
   class URLSearchParams {
     constructor(init) {

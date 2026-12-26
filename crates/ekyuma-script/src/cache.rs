@@ -22,6 +22,13 @@ pub struct CacheStore {
 
 pub type CacheHandle = Rc<RefCell<CacheStore>>;
 
+impl CacheStore {
+    /// Whether nothing was ever opened here, or all of it deleted.
+    pub fn is_empty(&self) -> bool {
+        self.caches.is_empty()
+    }
+}
+
 struct Cache {
     name: String,
     entries: Vec<Entry>,

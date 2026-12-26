@@ -14,6 +14,8 @@ pub struct FetchRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// What the answer is for, as a service worker is told: `script`, or empty for `fetch`.
+    pub destination: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +177,15 @@ impl ScriptRuntime {
                 PageEvent::Waiting { script, scope } => ("waiting", script, scope),
                 PageEvent::Activated { script, scope } => ("activated", script, scope),
                 PageEvent::Message(data) => ("message", data, &empty),
+                PageEvent::Port { port, data } => {
+                    let args = [
+                        js_str("port"),
+                        js_str(data),
+                        JsValue::from(f64::from(*port)),
+                    ];
+                    self.call_api("workerEvent", &args);
+                    continue;
+                }
             };
             self.call_api("workerEvent", &[js_str(kind), js_str(a), js_str(b)]);
         }

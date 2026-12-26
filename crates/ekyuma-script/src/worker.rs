@@ -18,8 +18,11 @@ const MAX_WAIT_MS: u32 = 30_000;
 const MAX_WAIT_ROUNDS: u32 = 500;
 /// The largest reply a worker may read, so that it can cache an app's files.
 pub(crate) const MAX_WORKER_BODY: usize = 8 * 1024 * 1024;
-/// The most messages one event may post.
+/// The most messages held for the page, and the most text in them.
 const MAX_POSTS: usize = 100;
+const MAX_POSTED: usize = 4 * 1024 * 1024;
+/// Virtual time a worker's timers are run after it has handled a message.
+const LINGER_MS: u32 = 1_000;
 
 /// What a page asks the host to do about workers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,10 +39,12 @@ pub enum PageCall {
         scope: String,
     },
     /// `postMessage` to a worker of the registration at `scope`, the waiting one when `waiting`.
-    /// `data` is a structured clone as text.
+    /// `data` is a structured clone as text. `port` is the page's number for a `MessagePort` sent
+    /// along, 0 for none.
     Post {
         scope: String,
         waiting: bool,
+        port: u32,
         data: String,
     },
 }
@@ -60,6 +65,11 @@ pub enum PageEvent {
         scope: String,
     },
     Message(String),
+    /// Something sent back on a port the page gave a worker.
+    Port {
+        port: u32,
+        data: String,
+    },
 }
 
 /// A request put to a worker.
@@ -125,7 +135,8 @@ pub struct WorkerState {
     pub script: String,
     /// The page's address, when there is a page.
     pub(crate) client: Option<String>,
-    pub(crate) posts: Vec<String>,
+    /// What it posted: the page's port number (0 for `client.postMessage`) and the data.
+    pub(crate) posts: Vec<(u32, String)>,
     pub(crate) skip: bool,
     pub(crate) claim: bool,
     pub(crate) done: Option<(u32, Done)>,
@@ -195,8 +206,11 @@ pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 Ok(JsValue::undefined())
             }
             "post" => {
-                if worker.posts.len() < MAX_POSTS {
-                    worker.posts.push(text(args, 2));
+                let data = text(args, 2);
+                let port = args.get(3).and_then(JsValue::as_number).unwrap_or(0.0) as u32;
+                let held: usize = worker.posts.iter().map(|(_, d)| d.len()).sum();
+                if worker.posts.len() < MAX_POSTS && held + data.len() <= MAX_POSTED {
+                    worker.posts.push((port, data));
                 }
                 Ok(JsValue::undefined())
             }
@@ -281,6 +295,7 @@ impl Worker {
         args: Vec<JsValue>,
         client: Option<&str>,
         online: bool,
+        linger: u32,
         net: &mut dyn Net,
     ) -> (Option<Done>, Report) {
         self.next += 1;
@@ -322,13 +337,25 @@ impl Worker {
                 report.merge(rt.advance(step, net));
                 spent += step;
             };
+            // A reply a message handler sends after a short wait still arrives.
+            let mut after = 0;
+            let mut turns = 0;
+            while let Some(due) = rt.next_due() {
+                let step = due.max(1);
+                turns += 1;
+                if after + step > linger || turns > MAX_WAIT_ROUNDS {
+                    break;
+                }
+                report.merge(rt.advance(step, net));
+                after += step;
+            }
             report.merge(rt.take_report());
             (done, report)
         })
     }
 
     fn lifecycle(&mut self, kind: &str, net: &mut dyn Net) -> (Result<(), String>, Report) {
-        let (done, report) = self.event("swLifecycle", vec![js_str(kind)], None, true, net);
+        let (done, report) = self.event("swLifecycle", vec![js_str(kind)], None, true, 0, net);
         let out = match done {
             Some(Done::Ok) => Ok(()),
             Some(Done::Failed(why)) => Err(why),
@@ -367,7 +394,7 @@ impl Worker {
             js_str(request.mode),
             js_str(request.destination),
         ];
-        let (done, report) = self.event("swFetch", args, client, online, net);
+        let (done, report) = self.event("swFetch", args, client, online, 0, net);
         let answer = match done {
             Some(Done::Answer(a)) => a,
             Some(Done::Failed(why)) => Answer::Failed(why),
@@ -376,26 +403,25 @@ impl Worker {
         (answer, report)
     }
 
-    /// Deliver a page's `postMessage`.
+    /// Deliver a page's `postMessage`, with the number of the port it sent along, if any.
     pub fn message(
         &mut self,
         data: &str,
+        port: u32,
         client: Option<&str>,
         online: bool,
         net: &mut dyn Net,
     ) -> Report {
-        self.run(|rt| {
-            STATE.with(|s| {
-                if let Some(w) = s.borrow_mut().as_mut().and_then(|s| s.worker.as_mut()) {
-                    w.client = client.map(str::to_owned);
-                }
-            });
-            let mut report = rt.set_online(online, net);
-            rt.call_api("swMessage", &[js_str(data)]);
-            rt.pump(net);
-            report.merge(rt.take_report());
-            report
-        })
+        let args = vec![js_str(data), JsValue::from(f64::from(port))];
+        self.event("swMessage", args, client, online, LINGER_MS, net)
+            .1
+    }
+
+    /// The time is now `epoch_ms`: a worker outlives the moment it started.
+    pub fn set_clock(&mut self, epoch_ms: i64) {
+        if let Some(st) = self.parked.as_mut() {
+            st.cfg.epoch_ms = epoch_ms - st.now_ms;
+        }
     }
 
     fn state<T>(&mut self, f: impl FnOnce(&mut WorkerState) -> T) -> Option<T> {
@@ -403,7 +429,7 @@ impl Worker {
     }
 
     /// What the worker posted to the page since last asked.
-    pub fn take_posts(&mut self) -> Vec<String> {
+    pub fn take_posts(&mut self) -> Vec<(u32, String)> {
         self.state(|w| std::mem::take(&mut w.posts))
             .unwrap_or_default()
     }

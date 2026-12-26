@@ -12,6 +12,8 @@
 
   const registrations = new Map(); // by scope
   const waiting = new Map(); // host call number to what to do with its answer
+  const ports = new Map(); // ports sent to a worker, by number
+  let lastPort = 0;
   let controller = null;
   let readyNow;
   const ready = new Promise((yes) => { readyNow = yes; });
@@ -36,8 +38,14 @@
       this.onerror = null;
       this.__scope = scope;
     }
-    postMessage(data) {
-      const to = (this.state === 'installed' ? 'w' : 'a') + this.__scope;
+    postMessage(data, transfer) {
+      const sent = Array.isArray(transfer) ? transfer : (transfer && transfer.transfer) || [];
+      let port = 0;
+      if (sent[0] && typeof sent[0].postMessage === 'function' && ports.size < 1000) {
+        port = ++lastPort;
+        ports.set(port, sent[0]);
+      }
+      const to = (this.state === 'installed' ? 'w' : 'a') + port + ' ' + this.__scope;
       call('post', clone.toText(data), to).catch(() => {});
     }
     __become(state) {
@@ -111,8 +119,6 @@
       if (options && options.type === 'module') return Promise.reject(new TypeError('Module service workers are not supported by this engine'));
       const origin = new URL(bridge.base()).origin;
       if (script.origin !== origin || scope.origin !== origin) return Promise.reject(new DOMException('A worker and its scope must be of the page’s own origin', 'SecurityError'));
-      const directory = script.pathname.slice(0, script.pathname.lastIndexOf('/') + 1);
-      if (!scope.pathname.startsWith(directory)) return Promise.reject(new DOMException('The scope is above the worker script', 'SecurityError'));
       // The host answers once the worker has installed, after saying what became of it.
       return call('register', script.href, scope.href).then(() => registrationAt(scope.href));
     }
@@ -143,7 +149,9 @@
     const w = waiting.get(id);
     waiting.delete(id);
     if (!w) return;
-    if (ok) w[0](); else w[1](new TypeError(message));
+    if (ok) w[0]();
+    else if (message.startsWith('SecurityError: ')) w[1](new DOMException(message.slice(15), 'SecurityError'));
+    else w[1](new TypeError(message));
   };
   api.workerEvent = (kind, a, b) => {
     if (kind === 'controller') {
@@ -153,6 +161,9 @@
       newer(a, b);
     } else if (kind === 'activated') {
       activated(a, b);
+    } else if (kind === 'port') {
+      const port = ports.get(b);
+      if (port) port.postMessage(clone.fromText(a));
     } else if (kind === 'message') {
       const ev = new Event('message');
       ev.data = clone.fromText(a);

@@ -92,8 +92,9 @@ pub enum ActError {
     PageMoved,
     /// Sending the sign-in form made no request.
     NotSent,
-    /// The page's service worker failed the navigation.
-    Worker(String),
+    /// The page's service worker failed the navigation. What it said is page text, so it is in
+    /// the log's console lines and not here.
+    Worker,
 }
 
 impl fmt::Display for ActError {
@@ -136,7 +137,7 @@ impl fmt::Display for ActError {
                 f.write_str("the page moved while the login was being typed: look at the page")
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
-            ActError::Worker(why) => write!(f, "the service worker failed the navigation: {why}"),
+            ActError::Worker => f.write_str("the page's service worker failed the navigation"),
         }
     }
 }
@@ -361,23 +362,20 @@ impl<R: Resolve> Session<R> {
     fn navigate(&mut self, url: &str, req: Request, arrival: Arrival) -> Result<Outcome, ActError> {
         let get = req.method == Method::Get && req.body.is_empty();
         let page = match self.served_by_worker(url, get) {
-            Some(page) => page?,
-            None => {
-                let page = load_request(
-                    &self.connector,
-                    &mut self.door,
-                    url,
-                    req,
-                    &*self.clock,
-                    &mut self.log,
-                    Some(&mut self.jar),
-                )
-                .map_err(ActError::Load)?;
-                // A redirect may have left one worker's scope for another's.
-                self.workers.control(&page.url);
-                page
-            }
+            workers::Served::Page(page) => page?,
+            workers::Served::Network(url) => load_request(
+                &self.connector,
+                &mut self.door,
+                &url,
+                req,
+                &*self.clock,
+                &mut self.log,
+                Some(&mut self.jar),
+            )
+            .map_err(ActError::Load)?,
         };
+        // Only now is the page replaced: a load that failed left the old one and its worker.
+        self.workers.control(&page.url);
         self.epoch += 1;
         let entry = history::Entry {
             url: page.url.clone(),

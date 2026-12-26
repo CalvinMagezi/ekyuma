@@ -242,10 +242,16 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
                 "unregister" => PageCall::Unregister { scope: a },
                 "update" => PageCall::Update { scope: a },
                 "post" => {
-                    let (kind, scope) = b.split_at(b.len().min(1));
+                    if a.len() > crate::net::MAX_BODY {
+                        return Some(Err(throw("the message is larger than 1 MB")));
+                    }
+                    // `a7 https://...`: the active or waiting worker, the port, and the scope.
+                    let (to, scope) = b.split_once(' ').unwrap_or_default();
+                    let (kind, port) = to.split_at(to.len().min(1));
                     PageCall::Post {
                         scope: scope.to_owned(),
                         waiting: kind == "w",
+                        port: port.parse().unwrap_or(0),
                         data: a,
                     }
                 }
@@ -628,6 +634,7 @@ fn dispatch(
             st.pending.push((
                 id,
                 FetchRequest {
+                    destination: "",
                     method,
                     url: url.to_string(),
                     headers,

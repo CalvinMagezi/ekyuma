@@ -204,10 +204,10 @@ fn a_worker_answers_a_message_and_has_no_page() {
     let caches = CacheHandle::default();
     let mut net = files();
     let mut worker = start(&caches, SHELL, &mut net);
-    worker.message("[[\"v\",7],7]", Some(APP), true, &mut net);
+    worker.message("[[\"v\",7],7]", 0, Some(APP), true, &mut net);
     let posts = worker.take_posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
-    assert!(posts[0].contains("undefined"), "{posts:?}");
+    assert!(posts[0].1.contains("undefined"), "{posts:?}");
 }
 
 #[test]

@@ -2,6 +2,8 @@
 //! requests put to it. A worker's own requests take the same road as a page's, through the policy
 //! door, the cookie jar and the secret rules.
 
+use std::rc::Rc;
+
 use ekyuma_dom::{LoadError, Page, page_from};
 use ekyuma_net::{Network, Origin, redact_url};
 use ekyuma_script::{
@@ -15,8 +17,13 @@ use super::{ActError, Resolve, Session, origin_string};
 
 /// Most registrations one run holds.
 const MAX_REGISTRATIONS: usize = 8;
-/// Most origins with caches in one run.
+/// Most origins that may have something in their caches at once.
 const MAX_CACHE_ORIGINS: usize = 8;
+/// The most held for the page until it is next told, and the text in it.
+const MAX_EVENTS: usize = 200;
+const MAX_EVENT_BYTES: usize = 4 * 1024 * 1024;
+/// Redirects a worker's answers are followed through.
+const MAX_HOPS: u8 = 5;
 const MAX_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
 /// Most worker log lines held until the session next takes them.
 const MAX_CONSOLE: usize = 200;
@@ -25,8 +32,8 @@ const MAX_CONSOLE: usize = 200;
 pub(super) struct Workers {
     registrations: Vec<Registration>,
     caches: Vec<(String, CacheHandle)>,
-    /// What the page has not been told yet.
-    events: Vec<PageEvent>,
+    /// What a page has not been told yet, each with the origin it is for.
+    events: Vec<(String, PageEvent)>,
     /// What workers logged, kept by the session once secrets are blanked.
     console: Vec<(String, String)>,
     /// The scope of the registration that controls the page.
@@ -68,6 +75,24 @@ fn origin_of(url: &Url) -> Option<String> {
     Origin::of(url).ok().map(|o| origin_string(&o))
 }
 
+/// Where a redirecting answer points.
+fn redirect_to(status: u16, headers: &[(String, String)], from: &Url) -> Option<Url> {
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return None;
+    }
+    let (_, to) = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("location"))?;
+    from.join(to).ok()
+}
+
+fn size_of(event: &PageEvent) -> usize {
+    match event {
+        PageEvent::Message(data) | PageEvent::Port { data, .. } => data.len(),
+        _ => 0,
+    }
+}
+
 fn without_fragment(url: &Url) -> String {
     let mut u = url.clone();
     u.set_fragment(None);
@@ -78,6 +103,11 @@ impl Workers {
     fn caches_of(&mut self, origin: &str) -> Option<CacheHandle> {
         if let Some((_, c)) = self.caches.iter().find(|(o, _)| o == origin) {
             return Some(c.clone());
+        }
+        // An origin that only looked, and holds nothing, gives up its place.
+        if self.caches.len() >= MAX_CACHE_ORIGINS {
+            self.caches
+                .retain(|(_, c)| Rc::strong_count(c) > 1 || !c.borrow().is_empty());
         }
         if self.caches.len() >= MAX_CACHE_ORIGINS {
             return None;
@@ -126,13 +156,37 @@ impl Workers {
         self.registrations.iter_mut().find(|r| r.scope == scope)
     }
 
-    /// A page at `url` is now shown: which registration controls it.
+    /// A page at `url` is now the one shown: which registration controls it. What was waiting to
+    /// be told to a page of another origin is dropped.
     pub(super) fn control(&mut self, url: &Url) {
         self.controller = self.matching(url);
+        let origin = origin_of(url);
+        self.events.retain(|(o, _)| Some(o) == origin.as_ref());
     }
 
-    pub(super) fn take_events(&mut self) -> Vec<PageEvent> {
+    /// Forget what was to be told: the page it was for is gone, or never came.
+    fn forget_events(&mut self) {
+        self.events.clear();
+    }
+
+    fn tell(&mut self, scope: &str, event: PageEvent) {
+        let held: usize = self.events.iter().map(|(_, e)| size_of(e)).sum();
+        if self.events.len() >= MAX_EVENTS || held + size_of(&event) > MAX_EVENT_BYTES {
+            return;
+        }
+        if let Some(origin) = Url::parse(scope).ok().and_then(|u| origin_of(&u)) {
+            self.events.push((origin, event));
+        }
+    }
+
+    /// What the page of `url` has not heard. What is for another origin is not its to hear.
+    pub(super) fn take_events(&mut self, url: &Url) -> Vec<PageEvent> {
+        let origin = origin_of(url);
         std::mem::take(&mut self.events)
+            .into_iter()
+            .filter(|(o, _)| Some(o) == origin.as_ref())
+            .map(|(_, e)| e)
+            .collect()
     }
 
     pub(super) fn take_console(&mut self) -> Vec<(String, String)> {
@@ -163,26 +217,42 @@ impl<R: Resolve> SessionNet<'_, R> {
         self.door.link().network() != Network::Offline
     }
 
-    /// Run a worker: while it does, what is asked for goes to the network and not back to it.
-    fn in_worker<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+    /// Run a worker. While it does, what is asked for goes to the network and not back to it,
+    /// and is asked in the worker's own name: its origin, and no other page's, is what a secret
+    /// or an `Origin` header is judged by.
+    fn in_worker<T>(&mut self, script: &Url, f: impl FnOnce(&mut Self) -> T) -> T {
+        let page = std::mem::replace(&mut self.page_url, script.clone());
         self.workers.busy = true;
         let out = f(self);
         self.workers.busy = false;
+        self.page_url = page;
         out
     }
 
-    /// Take what a worker said while it ran.
-    fn heard(&mut self, scope: &str, running: &mut Running) {
-        for data in running.worker.take_posts() {
-            self.workers.events.push(PageEvent::Message(data));
+    fn now_ms(&self) -> i64 {
+        EPOCH_BASE_MS + self.clock.now_ms() as i64
+    }
+
+    /// Take what a worker said while it ran. Returns whether it took the page over just now.
+    fn heard(&mut self, scope: &str, running: &mut Running) -> bool {
+        for (port, data) in running.worker.take_posts() {
+            let event = if port == 0 {
+                PageEvent::Message(data)
+            } else {
+                PageEvent::Port { port, data }
+            };
+            self.workers.tell(scope, event);
         }
-        if running.worker.take_claim() && self.page_url.as_str().starts_with(scope) {
+        // Claiming a page it already holds says nothing new.
+        let claimed = running.worker.take_claim()
+            && self.page_url.as_str().starts_with(scope)
+            && self.workers.controller.as_deref() != Some(scope);
+        if claimed {
             self.workers.controller = Some(scope.to_owned());
-            self.workers.events.push(PageEvent::Controller(Some((
-                running.script.clone(),
-                scope.to_owned(),
-            ))));
+            let event = PageEvent::Controller(Some((running.script.clone(), scope.to_owned())));
+            self.workers.tell(scope, event);
         }
+        claimed
     }
 
     /// `navigator.serviceWorker.register`. As in a browser, a script already registered is not
@@ -223,14 +293,9 @@ impl<R: Resolve> SessionNet<'_, R> {
         {
             return Err("a worker and its scope must be of the page's own origin".to_owned());
         }
-        let path = script_url.path();
-        let directory = &path[..=path.rfind('/').unwrap_or(0)];
-        if !scope_url.path().starts_with(directory) {
-            return Err("the scope is above the worker script".to_owned());
-        }
-
         let response = self
             .network_fetch(FetchRequest {
+                destination: "script",
                 method: "GET".to_owned(),
                 url: script.to_owned(),
                 headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
@@ -252,6 +317,21 @@ impl<R: Resolve> SessionNet<'_, R> {
         if !javascript {
             return Err("the worker script was not served as JavaScript".to_owned());
         }
+        // A script's scope is its own folder, unless its server allows a wider one.
+        let path = script_url.path();
+        let allowed = response
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("service-worker-allowed"))
+            .and_then(|(_, v)| script_url.join(v).ok())
+            .filter(|u| u.origin() == script_url.origin())
+            .map_or_else(
+                || path[..=path.rfind('/').unwrap_or(0)].to_owned(),
+                |u| u.path().to_owned(),
+            );
+        if !scope_url.path().starts_with(&allowed) {
+            return Err("SecurityError: the scope is above the worker script".to_owned());
+        }
         if response.body.len() > MAX_SCRIPT_BYTES {
             return Err("the worker script is larger than 2 MB".to_owned());
         }
@@ -270,7 +350,7 @@ impl<R: Resolve> SessionNet<'_, R> {
         }
 
         let config = Config {
-            epoch_ms: EPOCH_BASE_MS + self.clock.now_ms() as i64,
+            epoch_ms: self.now_ms(),
             user_agent: "Ekyuma".to_owned(),
             online: self.online(),
             service: Service {
@@ -283,7 +363,8 @@ impl<R: Resolve> SessionNet<'_, R> {
             },
             ..Config::default()
         };
-        let worker = self.in_worker(|net| {
+        let name = script_url.clone();
+        let started = self.in_worker(&name, |net| {
             let (mut worker, report) = Worker::start(script_url, &response.body, config, net)
                 .map_err(|e| e.to_string())?;
             let threw = report.errors.first().cloned();
@@ -293,9 +374,20 @@ impl<R: Resolve> SessionNet<'_, R> {
             }
             let (installed, report) = worker.install(net);
             net.workers.note(report);
-            installed.map_err(|why| format!("the worker failed to install: {why}"))?;
-            Ok::<_, String>(worker)
+            Ok::<_, String>(installed.map(|()| worker))
         })?;
+        // As in a browser, a failed install does not refuse the registration: the worker is
+        // dropped, and the one before it stays.
+        let worker = match started {
+            Ok(worker) => worker,
+            Err(why) => {
+                self.workers.say(
+                    "error",
+                    format!("service worker: the worker failed to install: {why}"),
+                );
+                return Ok(());
+            }
+        };
         let mut running = Running {
             script: script.to_owned(),
             source: response.body,
@@ -318,13 +410,15 @@ impl<R: Resolve> SessionNet<'_, R> {
                 true
             }
         };
-        if first || skip {
-            self.activate(scope);
-        } else {
-            self.workers.events.push(PageEvent::Waiting {
+        if !first {
+            let event = PageEvent::Waiting {
                 script: script.to_owned(),
                 scope: scope.to_owned(),
-            });
+            };
+            self.workers.tell(scope, event);
+        }
+        if first || skip {
+            self.activate(scope);
         }
         Ok(())
     }
@@ -341,25 +435,28 @@ impl<R: Resolve> SessionNet<'_, R> {
         let Some(mut running) = self.workers.at(scope).and_then(|r| r.waiting.take()) else {
             return;
         };
-        let (activated, report) = self.in_worker(|net| running.worker.activate(net));
+        let Ok(name) = Url::parse(&running.script) else {
+            return;
+        };
+        running.worker.set_clock(self.now_ms());
+        let (activated, report) = self.in_worker(&name, |net| running.worker.activate(net));
         self.workers.note(report);
         // A worker that fails to activate is still the active one, as in a browser.
         if let Err(why) = activated {
             self.workers
                 .say("error", format!("service worker: activate failed: {why}"));
         }
-        self.workers.events.push(PageEvent::Activated {
+        let event = PageEvent::Activated {
             script: running.script.clone(),
             scope: scope.to_owned(),
-        });
+        };
+        self.workers.tell(scope, event);
         let held = self.workers.controller.as_deref() == Some(scope);
-        self.heard(scope, &mut running);
+        let claimed = self.heard(scope, &mut running);
         // A page the old worker controlled is the new one's now.
-        if held {
-            self.workers.events.push(PageEvent::Controller(Some((
-                running.script.clone(),
-                scope.to_owned(),
-            ))));
+        if held && !claimed {
+            let event = PageEvent::Controller(Some((running.script.clone(), scope.to_owned())));
+            self.workers.tell(scope, event);
         }
         if let Some(reg) = self.workers.at(scope) {
             reg.active = Some(running);
@@ -367,7 +464,7 @@ impl<R: Resolve> SessionNet<'_, R> {
     }
 
     /// `postMessage` from the page.
-    pub(super) fn post(&mut self, scope: &str, waiting: bool, data: &str) {
+    pub(super) fn post(&mut self, scope: &str, waiting: bool, port: u32, data: &str) {
         let origin = origin_of(&self.page_url);
         let Some(reg) = self
             .workers
@@ -384,10 +481,17 @@ impl<R: Resolve> SessionNet<'_, R> {
         let Some(mut running) = slot.take() else {
             return;
         };
-        let client = self.page_url.to_string();
-        let online = self.online();
-        let report = self.in_worker(|net| running.worker.message(data, Some(&client), online, net));
-        self.workers.note(report);
+        if let Ok(name) = Url::parse(&running.script) {
+            let client = self.page_url.to_string();
+            let online = self.online();
+            running.worker.set_clock(self.now_ms());
+            let report = self.in_worker(&name, |net| {
+                running
+                    .worker
+                    .message(data, port, Some(&client), online, net)
+            });
+            self.workers.note(report);
+        }
         self.heard(scope, &mut running);
         let skip = running.worker.wants_to_skip_waiting();
         if let Some(reg) = self.workers.at(scope) {
@@ -402,25 +506,38 @@ impl<R: Resolve> SessionNet<'_, R> {
         }
     }
 
-    /// Put a request of the controlled page to its worker. `None` when no worker is in the way.
-    fn ask(&mut self, request: &WorkerRequest, client: Option<&str>) -> Option<Answer> {
+    /// Put a request to the worker of `scope`, for a page at `asker`. `None` when no worker of
+    /// the asker's own origin is there to take it.
+    fn ask(
+        &mut self,
+        scope: &str,
+        request: &WorkerRequest,
+        client: Option<&str>,
+        asker: &Url,
+    ) -> Option<Answer> {
         if self.workers.busy {
             return None;
         }
-        let scope = self.workers.controller.clone()?;
-        let mut running = self.workers.at(&scope)?.active.take()?;
-        let online = self.online();
-        let (answer, report) =
-            self.in_worker(|net| running.worker.fetch(request, client, online, net));
-        self.workers.note(report);
-        self.heard(&scope, &mut running);
-        if let Some(reg) = self.workers.at(&scope) {
+        let origin = origin_of(asker)?;
+        let reg = self.workers.at(scope).filter(|r| r.origin == origin)?;
+        let mut running = reg.active.take()?;
+        let answer = Url::parse(&running.script).ok().map(|name| {
+            let online = self.online();
+            running.worker.set_clock(self.now_ms());
+            let (answer, report) = self.in_worker(&name, |net| {
+                running.worker.fetch(request, client, online, net)
+            });
+            self.workers.note(report);
+            answer
+        });
+        self.heard(scope, &mut running);
+        if let Some(reg) = self.workers.at(scope) {
             reg.active = Some(running);
         }
         let shown = Url::parse(&request.url)
             .map(|u| redact_url(&u))
             .unwrap_or_default();
-        match &answer {
+        match answer.as_ref()? {
             Answer::Network => {}
             Answer::Response { status, .. } => self.workers.say(
                 "worker",
@@ -430,7 +547,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 .workers
                 .say("error", format!("the service worker failed {shown}: {why}")),
         }
-        Some(answer)
+        answer
     }
 
     /// A page's request, if its worker takes it.
@@ -438,56 +555,92 @@ impl<R: Resolve> SessionNet<'_, R> {
         &mut self,
         req: &FetchRequest,
     ) -> Option<Result<FetchResponse, String>> {
-        let url = Url::parse(&req.url).ok()?;
+        let scope = self.workers.controller.clone()?;
+        let mut url = Url::parse(&req.url).ok()?;
         if !matches!(url.scheme(), "http" | "https") {
             return None;
         }
-        let request = WorkerRequest {
-            url: without_fragment(&url),
-            method: req.method.clone(),
-            headers: req
+        let page = self.page_url.clone();
+        let client = page.to_string();
+        let mut req = req.clone();
+        for hop in 0..MAX_HOPS {
+            let mut headers: Vec<(String, String)> = req
                 .headers
                 .iter()
                 .filter(|(k, _)| {
                     !k.eq_ignore_ascii_case("cookie") && !k.eq_ignore_ascii_case("host")
                 })
                 .cloned()
-                .collect(),
-            body: req.body.clone(),
-            mode: "cors",
-            destination: "",
-        };
-        let client = self.page_url.to_string();
-        match self.ask(&request, Some(&client))? {
-            Answer::Network => None,
-            Answer::Response {
-                url,
-                status,
-                headers,
-                body,
-            } => Some(Ok(FetchResponse {
-                status,
-                headers,
-                body,
-                url: if url.is_empty() { request.url } else { url },
-            })),
-            Answer::Failed(why) => {
-                Some(Err(format!("the service worker failed the request: {why}")))
+                .collect();
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("accept"))
+            {
+                headers.push(("accept".to_owned(), "*/*".to_owned()));
             }
+            let request = WorkerRequest {
+                url: without_fragment(&url),
+                method: req.method.clone(),
+                headers,
+                body: req.body.clone(),
+                mode: if req.destination == "script" {
+                    "no-cors"
+                } else {
+                    "cors"
+                },
+                destination: req.destination,
+            };
+            let answer = self.ask(&scope, &request, Some(&client), &page);
+            let (status, headers, body, from) = match answer {
+                // A redirect the worker gave that leads where it has nothing to say.
+                None | Some(Answer::Network) if hop > 0 => return Some(self.network_fetch(req)),
+                None | Some(Answer::Network) => return None,
+                Some(Answer::Failed(why)) => {
+                    return Some(Err(format!("the service worker failed the request: {why}")));
+                }
+                Some(Answer::Response {
+                    url,
+                    status,
+                    headers,
+                    body,
+                }) => (status, headers, body, url),
+            };
+            let Some(next) = redirect_to(status, &headers, &url) else {
+                return Some(Ok(FetchResponse {
+                    status,
+                    headers,
+                    body,
+                    url: if from.is_empty() { request.url } else { from },
+                }));
+            };
+            if status == 303 || (matches!(status, 301 | 302) && req.method == "POST") {
+                req.method = "GET".to_owned();
+                req.body = None;
+            }
+            url = next;
+            req.url = url.to_string();
         }
+        Some(Err(
+            "the service worker redirected too many times".to_owned()
+        ))
     }
 
-    /// A page at `url` is about to be loaded. A waiting worker takes over if no page it would
-    /// replace is open, and the new page is put under the registration that holds it.
-    fn arriving(&mut self, url: &Url) {
-        let scope = self.workers.matching(url);
-        if let Some(scope) = &scope
-            && self.workers.controller.as_ref() != Some(scope)
-        {
-            self.activate(scope);
+    /// A page at `url` is about to be loaded: the registration that would hold it. A waiting
+    /// worker takes over first if no page it would replace is open.
+    fn arriving(&mut self, url: &Url) -> Option<String> {
+        let scope = self.workers.matching(url)?;
+        if self.workers.controller.as_ref() != Some(&scope) {
+            self.activate(&scope);
         }
-        self.workers.controller = scope;
+        Some(scope)
     }
+}
+
+/// How a navigation goes on: with what its service worker gave, or to the network.
+pub(super) enum Served {
+    Page(Result<Page, ActError>),
+    /// Ask the server for this address: the one asked for, or where the worker redirected.
+    Network(String),
 }
 
 impl<R: Resolve> Session<R> {
@@ -511,60 +664,69 @@ impl<R: Resolve> Session<R> {
     /// Load `url` from its service worker, if one controls it and answers. `get` is whether the
     /// navigation is a plain one: a form's body holds what was typed, secrets included, and is
     /// sent only to the server.
-    pub(super) fn served_by_worker(
-        &mut self,
-        url: &str,
-        get: bool,
-    ) -> Option<Result<Page, ActError>> {
-        if !self.scripts_enabled {
-            return None;
+    pub(super) fn served_by_worker(&mut self, url: &str, get: bool) -> Served {
+        let network = |url: &str| Served::Network(url.to_owned());
+        if !self.scripts_enabled || !get {
+            return network(url);
         }
-        let url = Url::parse(url).ok()?;
-        let answer = {
-            let mut net = self.net();
-            // The worker is asked in its own name: there is no page yet.
-            net.page_url = url.clone();
-            net.arriving(&url);
-            if !get || !secure(&url) {
-                None
-            } else {
-                net.ask(
-                    &WorkerRequest {
-                        url: without_fragment(&url),
-                        method: "GET".to_owned(),
-                        headers: vec![(
-                            "Accept".to_owned(),
-                            "text/html,application/xhtml+xml,*/*;q=0.8".to_owned(),
-                        )],
-                        body: None,
-                        mode: "navigate",
-                        destination: "document",
-                    },
-                    None,
-                )
-            }
+        let Ok(mut at) = Url::parse(url) else {
+            return network(url);
         };
-        self.log_workers();
-        match answer? {
-            Answer::Network => None,
-            Answer::Failed(why) => Some(Err(ActError::Worker(self.scrub(&why)))),
-            Answer::Response {
-                status,
-                headers,
-                body,
-                ..
-            } => {
-                let shown = redact_url(&url);
-                self.log
-                    .push(ekyuma_core::Event::Navigate { url: shown.clone() });
-                self.log
-                    .push(ekyuma_core::Event::Response { url: shown, status });
-                Some(
-                    page_from(url, status, headers, &body)
-                        .map_err(|e: LoadError| ActError::Load(e)),
-                )
+        for _ in 0..MAX_HOPS {
+            self.workers.forget_events();
+            let answer = {
+                let mut net = self.net();
+                match net.arriving(&at).filter(|_| secure(&at)) {
+                    Some(scope) => net.ask(
+                        &scope,
+                        &WorkerRequest {
+                            url: without_fragment(&at),
+                            method: "GET".to_owned(),
+                            headers: vec![(
+                                "accept".to_owned(),
+                                "text/html,application/xhtml+xml,*/*;q=0.8".to_owned(),
+                            )],
+                            body: None,
+                            mode: "navigate",
+                            destination: "document",
+                        },
+                        None,
+                        &at,
+                    ),
+                    None => None,
+                }
+            };
+            self.log_workers();
+            let (status, headers, body) = match answer {
+                None | Some(Answer::Network) => return Served::Network(at.into()),
+                Some(Answer::Failed(_)) => {
+                    self.workers.forget_events();
+                    return Served::Page(Err(ActError::Worker));
+                }
+                Some(Answer::Response {
+                    status,
+                    headers,
+                    body,
+                    ..
+                }) => (status, headers, body),
+            };
+            let shown = redact_url(&at);
+            self.log
+                .push(ekyuma_core::Event::Navigate { url: shown.clone() });
+            self.log
+                .push(ekyuma_core::Event::Response { url: shown, status });
+            match redirect_to(status, &headers, &at) {
+                Some(next) => at = next,
+                None => {
+                    return Served::Page(
+                        page_from(at, status, headers, &body)
+                            .map_err(|e: LoadError| ActError::Load(e)),
+                    );
+                }
             }
         }
+        self.workers.forget_events();
+        Served::Page(Err(ActError::Worker))
     }
 
     /// A stylesheet or other file of the page's from its worker, if it takes the request. Only text
@@ -575,19 +737,31 @@ impl<R: Resolve> Session<R> {
         if !self.scripts_enabled || !matches!(url.scheme(), "http" | "https") {
             return None;
         }
+        let extension = url.path().rsplit('.').next().unwrap_or_default();
+        let (destination, accept) = match extension.to_ascii_lowercase().as_str() {
+            "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif" | "svg" | "ico" => {
+                ("image", "image/*,*/*;q=0.8")
+            }
+            "woff" | "woff2" | "ttf" | "otf" => ("font", "*/*"),
+            _ => ("style", "text/css,*/*;q=0.1"),
+        };
         let answer = {
             let mut net = self.net();
-            let client = net.page_url.to_string();
+            let scope = net.workers.controller.clone()?;
+            let page = net.page_url.clone();
+            let client = page.to_string();
             net.ask(
+                &scope,
                 &WorkerRequest {
                     url: without_fragment(&url),
                     method: "GET".to_owned(),
-                    headers: vec![("Accept".to_owned(), "text/css,*/*;q=0.1".to_owned())],
+                    headers: vec![("accept".to_owned(), accept.to_owned())],
                     body: None,
                     mode: "no-cors",
-                    destination: "style",
+                    destination,
                 },
                 Some(&client),
+                &page,
             )
         };
         self.log_workers();

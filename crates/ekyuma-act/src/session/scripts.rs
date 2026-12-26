@@ -306,9 +306,10 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             PageCall::Post {
                 scope,
                 waiting,
+                port,
                 data,
             } => {
-                self.post(&scope, waiting, &data);
+                self.post(&scope, waiting, port, &data);
                 Ok(())
             }
         }
@@ -318,7 +319,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         if self.workers.busy {
             return Vec::new();
         }
-        self.workers.take_events()
+        self.workers.take_events(&self.page_url)
     }
 
     fn fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String> {
