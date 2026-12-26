@@ -199,7 +199,10 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
                     .and_then(|st| st.cfg.service.caches.clone())
             });
             return Some(match store {
-                Some(store) => crate::cache::op(&store, args, ctx),
+                Some(store) => {
+                    let own = STATE.with(|s| s.borrow().as_ref().map(|st| st.url.origin()))?;
+                    crate::cache::op(&store, &own, args, ctx)
+                }
                 None => Err(throw("SecurityError: caches are only for secure pages")),
             });
         }

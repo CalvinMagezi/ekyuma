@@ -55,15 +55,17 @@ fn hand_back(mut r: FetchResponse, own: &url::Origin) -> FetchResponse {
         .headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case("content-type"));
-    if r.redirected
-        && ekyuma_dom::is_html(content_type.map(|(_, v)| v.as_str()))
-        && !Url::parse(&r.url).is_ok_and(|u| u.origin() == *own)
-    {
+    if r.redirected && foreign_page(content_type.map(|(_, v)| v.as_str()), &r.url, own) {
         r.status = 302;
         r.headers = vec![("location".to_owned(), r.url.clone())];
         r.body.clear();
     }
     r
+}
+
+/// Whether what came from `url` is a page of another origin than `own`.
+pub(crate) fn foreign_page(content_type: Option<&str>, url: &str, own: &url::Origin) -> bool {
+    ekyuma_dom::is_html(content_type) && !Url::parse(url).is_ok_and(|u| u.origin() == *own)
 }
 
 pub trait Net {

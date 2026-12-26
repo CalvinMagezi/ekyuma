@@ -1,6 +1,7 @@
 //! The Cache API's storage, held by the host so a page and its service worker see the same
 //! entries, and so they outlive both. `cache.js` is the API over it and does the matching.
 
+use crate::net::foreign_page;
 use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
@@ -133,7 +134,12 @@ fn quota() -> boa_engine::JsError {
 }
 
 /// `__ek('cache', verb, ...)`.
-pub(crate) fn op(store: &CacheHandle, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn op(
+    store: &CacheHandle,
+    own: &url::Origin,
+    args: &[JsValue],
+    ctx: &mut Context,
+) -> JsResult<JsValue> {
     let verb = text(args, 1);
     let name = text(args, 2);
     let (request_headers, headers) = if verb == "put" {
@@ -216,7 +222,7 @@ pub(crate) fn op(store: &CacheHandle, args: &[JsValue], ctx: &mut Context) -> Js
             JsValue::undefined()
         }
         "put" => {
-            let entry = Entry {
+            let mut entry = Entry {
                 url: text(args, 3),
                 method: text(args, 4),
                 request_headers,
@@ -227,6 +233,18 @@ pub(crate) fn op(store: &CacheHandle, args: &[JsValue], ctx: &mut Context) -> Js
                 response_url: text(args, 10),
                 redirected: args.get(11).is_some_and(JsValue::to_boolean),
             };
+            // The page and its worker share the store, so what a redirect fetched from another
+            // origin is kept as the redirect alone, or the worker could serve it as its own.
+            let content_type = entry
+                .headers
+                .chunks(2)
+                .find(|h| h[0].eq_ignore_ascii_case("content-type"))
+                .map(|h| h[1].as_str());
+            if entry.redirected && foreign_page(content_type, &entry.response_url, own) {
+                entry.status = 302;
+                entry.headers = vec!["location".to_owned(), entry.response_url.clone()];
+                entry.body.clear();
+            }
             // A cache deleted while the response was on its way keeps nothing.
             if let Some(cache) = at.map(|at| &mut store.caches[at]) {
                 if cache.entries.len() >= MAX_ENTRIES || store.bytes + entry.size() > MAX_BYTES {

@@ -414,6 +414,9 @@ self.addEventListener('fetch', (e) => {
   // Answers built anew, which forget they were redirected.
   if (path === '/rewrapped') {
     e.respondWith(byAddress().then((res) => new Response(res.body, res)));
+  } else if (path === '/paged') {
+    // What the page itself kept, built anew the way apps clean a redirected answer.
+    e.respondWith(caches.match(e.request).then(async (res) => res ? new Response(await res.blob(), { headers: res.headers, status: res.status }) : fetch(e.request.url)));
   } else if (path === '/cleaned') {
     e.respondWith(byAddress().then(async (res) => new Response(await res.text(), { headers: res.headers })));
   } else {
@@ -431,8 +434,12 @@ fn a_redirect_behind_a_worker_loads_the_page_at_its_own_address() {
     let (other, _) = app(|_: &Req| page("<p>elsewhere</p><input type=password aria-label=pw>"));
     let (port, _) = app(move |r: &Req| match r.path.as_str() {
         "/sw.js" => file("text/javascript", PASS_THROUGH),
-        "/out" | "/kept" | "/rewrapped" | "/cleaned" => common::redirect(&at(other, "/"), None),
-        _ => page("<p>home</p><script>navigator.serviceWorker.register('/sw.js');</script>"),
+        "/out" | "/kept" | "/rewrapped" | "/cleaned" | "/paged" => {
+            common::redirect(&at(other, "/"), None)
+        }
+        _ => page(
+            "<p>home</p><script>navigator.serviceWorker.register('/sw.js'); caches.open('p').then((c) => c.add('/paged'));</script>",
+        ),
     });
     let mut s = session(&[port, other]);
     s.enable_scripts();
@@ -444,7 +451,7 @@ fn a_redirect_behind_a_worker_loads_the_page_at_its_own_address() {
     );
     s.open(&at(port, "/")).unwrap();
     // Passed to `fetch` as it is, fetched by address, and then from the cache that kept it.
-    for path in ["/out", "/kept", "/kept", "/rewrapped", "/cleaned"] {
+    for path in ["/out", "/kept", "/kept", "/rewrapped", "/paged", "/cleaned"] {
         let outcome = s.open(&at(port, path)).unwrap();
         // One that kept only the words has an empty page of its own, with nothing of the other's.
         if path == "/cleaned" {
