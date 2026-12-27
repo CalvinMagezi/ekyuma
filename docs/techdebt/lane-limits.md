@@ -13,8 +13,9 @@ fails, a call into the engine never comes back. So pages are read in a second pr
 and the one the host started answers `page_crashed` or `page_hung` (after `--max-request-secs`, 50 by
 default) and starts a new lane. What that costs:
 
-- The new lane has the run's `init` and `network`, and nothing else: no page, cookies, stored data or
-  log. Its request and byte budgets start again. A run gets three new lanes, then ends.
+- The new lane has the run's `init` and `network`, and nothing else: no page, cookies, stored data,
+  or log, and none of the files the run was handed. Its request and byte budgets start again. A run gets
+  three new lanes, then ends.
 - Tries at a login are counted in the lane, so a restarted run that has already asked to `sign_in`
   three times is refused a fourth.
 - A request that is only slow, on a very poor connection, looks the same as one that hangs. A host
