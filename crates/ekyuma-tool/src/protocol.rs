@@ -76,6 +76,12 @@ pub enum Op {
         #[serde(default)]
         full_page: bool,
     },
+    /// The whole page as a PDF of A4 sheets, in base64: a picture of it, with no text to select.
+    /// Width is the window's (default 1280).
+    Pdf {
+        #[serde(default)]
+        width: Option<u32>,
+    },
     /// A file the run kept, in base64. `file` is its number from a `downloads` list in a reply.
     Download {
         file: usize,
@@ -88,11 +94,15 @@ pub enum Op {
         #[serde(default)]
         url: Option<String>,
     },
-    /// Change the connection the run is tested over: `online`, `3g`, `2g`, `flaky` or `offline`.
+    /// Change the connection the run is tested over: `online`, `3g`, `2g`, `flaky`, `lossy` or
+    /// `offline`.
     /// On a slow one the page's answers arrive on its own clock, so its timeouts can fire first.
     Network {
         network: String,
     },
+    /// What the run has spent: data, requests, cache reuses and the heaviest addresses. What
+    /// broke is `problems`.
+    Usage,
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]

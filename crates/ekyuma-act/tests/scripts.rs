@@ -334,6 +334,96 @@ fn a_cancelled_link_click_does_not_navigate_and_an_ordinary_one_does() {
     assert!(go.navigated);
 }
 
+#[test]
+fn ticking_a_box_is_a_click_to_the_page() {
+    let (port, _) = app(|_| {
+        page(
+            "<input type=checkbox id=c><label for=c>News</label><p id=o>heard</p><script>\
+             const c = document.getElementById('c');\
+             c.addEventListener('click', () => { document.getElementById('o').textContent += ' click:' + c.checked; });\
+             </script>",
+        )
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let tick = |s: &mut Session<StaticResolver>, checked| {
+        let snap = s.snapshot(10_000).unwrap();
+        s.act(Action::Check {
+            reference: reference(&snap, "checkbox"),
+            checked,
+        })
+        .unwrap();
+        s.snapshot(10_000).unwrap()
+    };
+    assert!(tick(&mut s, true).contains("heard click:true\""));
+    // Already ticked: nothing more happens.
+    assert!(tick(&mut s, true).contains("heard click:true\""));
+    let off = tick(&mut s, false);
+    assert!(off.contains("heard click:true click:false"), "{off}");
+    assert!(off.contains("unchecked"), "{off}");
+    // A click on the box or its label ticks it once, not twice.
+    click(&mut s, "checkbox");
+    let on = s.snapshot(10_000).unwrap();
+    assert!(on.contains("click:false click:true\""), "{on}");
+    assert!(on.contains("checkbox \"News\" checked"), "{on}");
+}
+
+#[test]
+fn a_button_that_disables_itself_or_a_box_that_locks_is_not_refused() {
+    let (port, log) = app(|_| {
+        page(
+            "<form method=post action=/save><button onclick=\"this.disabled = true\">Save</button></form>\
+             <input type=checkbox id=c><label for=c>News</label><select id=s name=s><option>x</option></select>\
+             <script>document.getElementById('c').onchange = (e) => { e.target.disabled = true; };</script>",
+        )
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    s.act(Action::Check {
+        reference: reference(&snap, "checkbox"),
+        checked: true,
+    })
+    .unwrap();
+    // As in a browser, a button disabled by its own listener sends nothing.
+    click(&mut s, "button \"Save\"");
+    assert!(!log.lock().unwrap().iter().any(|r| r.method == "POST"));
+}
+
+#[test]
+fn a_secret_reaches_its_origin_under_any_profile_name() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/save" => page("<h1>Saved</h1>"),
+        _ => page(
+            "<form><label>Password <input type=password name=p></label><button>Send</button></form><script>\
+             document.querySelector('form').addEventListener('submit', (ev) => { ev.preventDefault();\
+             fetch('/save', { method: 'POST', body: new URLSearchParams(new FormData(ev.target)) }); });</script>",
+        ),
+    });
+    let mut s = scripted_session(port);
+    let origin = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("my shop (test)~'!", &[&origin])
+            .unwrap()
+            .with_secret("pass", Secret::new("pass", "word-CANARY-9")),
+    );
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    s.act(Action::FillSecret {
+        reference: reference(&snap, "Password"),
+        profile: "my shop (test)~'!".into(),
+        secret: "pass".into(),
+    })
+    .unwrap();
+    click(&mut s, "button \"Send\"");
+    let posted = log
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|r| r.method == "POST" && r.body.contains("p=word-CANARY-9"));
+    assert!(posted, "{:?}", s.events().events());
+}
+
 const WIDGETS: &str = r#"<title>Widgets</title><p id=out>nothing</p>
 <div id=plain>Delivery</div>
 <div id=prop>By property</div>

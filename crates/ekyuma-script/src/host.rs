@@ -2,8 +2,8 @@
 //! operation on the document in [`STATE`].
 
 use boa_engine::object::builtins::JsArray;
-use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue};
-use ekyuma_dom::{EditError, NodeId, NodeKind};
+use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Source};
+use ekyuma_dom::{EditError, Namespace, NodeId, NodeKind};
 
 use url::Url;
 
@@ -65,6 +65,10 @@ fn ids(list: Vec<NodeId>, ctx: &mut Context) -> JsResult<JsValue> {
     Ok(arr.into())
 }
 
+fn strings<const N: usize>(parts: [String; N], ctx: &mut Context) -> JsValue {
+    JsArray::from_iter(parts.iter().map(|p| string(p)), ctx).into()
+}
+
 pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = text(args, 0, ctx)?;
     // Workers and caches read their own arguments and borrow the state themselves.
@@ -76,6 +80,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         && !matches!(
             op.as_str(),
             "insert"
+                | "createns"
                 | "append"
                 | "clone"
                 | "qs"
@@ -90,8 +95,8 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         None
     };
     let s0 = match op.as_str() {
-        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
-        | "storedkey" | "storedvalue" | "pushstate" | "replacestate" | "dialog" => {
+        "create" | "createns" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav"
+        | "urlpart" | "storedkey" | "storedvalue" | "pushstate" | "replacestate" | "dialog" => {
             text(args, 1, ctx).ok()
         }
         _ => None,
@@ -195,6 +200,10 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
     let with =
         |f: &dyn Fn(&mut crate::State) -> JsValue| STATE.with(|s| s.borrow_mut().as_mut().map(f));
     let answer = match op {
+        // The database's source, as the function it evaluates to. Read when a page first asks for
+        // its database, so a page that never does pays nothing for it. Only the shim holds this
+        // native, so a page cannot ask.
+        "database" => return Some(ctx.eval(Source::from_bytes(crate::IDB))),
         "cache" => {
             let store = STATE.with(|s| {
                 s.borrow()
@@ -405,6 +414,24 @@ fn dispatch(
             let n = st.doc.create_element(&one()).map_err(edit_err)?;
             Ok(opt(Some(n)))
         }
+        "createns" => {
+            let ns = if num(args, 2)? == 2.0 {
+                Namespace::Svg
+            } else {
+                Namespace::MathMl
+            };
+            let n = st.doc.create_element_ns(&one(), ns).map_err(edit_err)?;
+            Ok(opt(Some(n)))
+        }
+        "ns" => {
+            let n = node(args, 1, st)?;
+            let ns = st.doc.element(n).map(ekyuma_dom::Element::namespace);
+            Ok(JsValue::from(match ns {
+                Some(Namespace::Svg) => 2,
+                Some(Namespace::MathMl) => 3,
+                _ => 1,
+            }))
+        }
         "textnode" => Ok(opt(Some(st.doc.create_text(&one()).map_err(edit_err)?))),
         "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),
         "fragment" => Ok(opt(Some(st.doc.create_fragment().map_err(edit_err)?))),
@@ -521,7 +548,14 @@ fn dispatch(
             if let Some(token) = st.secret_fields.get(&n.0) {
                 return Ok(string(token));
             }
-            Ok(st.values.get(&n.0).map_or(JsValue::null(), |v| string(v)))
+            let written = st.values.get(&n.0).filter(|v| *v != crate::UNSET);
+            Ok(written.map_or(JsValue::null(), |v| string(v)))
+        }
+        "unsetvalue" => {
+            let n = node(args, 1, st)?;
+            st.values.insert(n.0, crate::UNSET.to_owned());
+            st.fields += 1;
+            Ok(JsValue::undefined())
         }
         "setvalue" => {
             let n = node(args, 1, st)?;
@@ -695,6 +729,12 @@ fn dispatch(
                 "error" => "error",
                 _ => return Err(throw("that is not a redirect mode")),
             };
+            // `reload` asks the server and keeps what it says; here it only asks.
+            let cache = match text_clone(args, 8).as_str() {
+                "no-store" => "no-store",
+                "no-cache" | "reload" => "no-cache",
+                _ => "default",
+            };
             st.pending.push((
                 id,
                 FetchRequest {
@@ -702,6 +742,7 @@ fn dispatch(
                     mode,
                     credentials,
                     redirect,
+                    cache,
                     method,
                     url: url.to_string(),
                     headers,
@@ -784,39 +825,19 @@ fn dispatch(
                 .get(2)
                 .filter(|v| !v.is_undefined() && !v.is_null())
                 .map(|_| text_clone(args, 2));
-            let parsed = match base {
-                Some(b) => Url::parse(&b).and_then(|b| b.join(&raw)),
-                None => Url::parse(&raw),
-            }
-            .map_err(|_| throw("Invalid URL"))?;
-            let host = parsed.host_str().unwrap_or("").to_owned();
-            let port = parsed.port().map(|p| p.to_string()).unwrap_or_default();
-            let parts = [
-                parsed.as_str().to_owned(),
-                parsed.origin().ascii_serialization(),
-                format!("{}:", parsed.scheme()),
-                if port.is_empty() {
-                    host.clone()
-                } else {
-                    format!("{host}:{port}")
-                },
-                host,
-                port,
-                parsed.path().to_owned(),
-                parsed
-                    .query()
-                    .filter(|q| !q.is_empty())
-                    .map(|q| format!("?{q}"))
-                    .unwrap_or_default(),
-                parsed
-                    .fragment()
-                    .filter(|f| !f.is_empty())
-                    .map(|f| format!("#{f}"))
-                    .unwrap_or_default(),
-                parsed.username().to_owned(),
-                parsed.password().unwrap_or("").to_owned(),
-            ];
-            Ok(JsArray::from_iter(parts.iter().map(|p| string(p)), ctx).into())
+            crate::urls::parse(&raw, base.as_deref())
+                .map(|p| strings(p, ctx))
+                .ok_or_else(|| throw("Invalid URL"))
+        }
+        "urlset" => {
+            let (href, part, value) = (
+                text_clone(args, 1),
+                text_clone(args, 2),
+                text_clone(args, 3),
+            );
+            crate::urls::set(&href, &part, &value)
+                .map(|p| strings(p, ctx))
+                .ok_or_else(|| throw("Invalid URL"))
         }
         _ => Err(throw(format!("unknown host operation {op}"))),
     }

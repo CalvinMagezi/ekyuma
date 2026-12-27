@@ -4,7 +4,7 @@ use std::io::{BufRead, Write};
 use ekyuma_act::{
     ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError,
 };
-use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
+use ekyuma_connect::{Clock, Connector, FetchError, MonotonicClock, SteppedClock, SystemResolver};
 use ekyuma_core::{Problems, Secret};
 use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
@@ -65,7 +65,7 @@ fn with_dialogs(s: &mut Live, mut result: Value) -> Value {
     result
 }
 
-const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky or offline";
+const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky, lossy or offline";
 
 /// A reply's result with what the run has cost its connection so far. Only a run that named its
 /// connection hears it, so one that never did sees the replies it always saw.
@@ -79,6 +79,24 @@ fn with_usage(s: &Live, mut result: Value) -> Value {
         result["network_ms"] = json!(used.network_ms);
     }
     result
+}
+
+/// What the run has spent.
+fn usage(s: &Live) -> Value {
+    let a = s.account();
+    let heaviest: Vec<Value> = a
+        .heaviest
+        .iter()
+        .map(|l| json!({ "url": l.url, "kb": l.bytes.div_ceil(1024), "times": l.times }))
+        .collect();
+    json!({
+        "network": a.usage.network.name(),
+        "data_kb": a.usage.data_kb,
+        "network_ms": a.usage.network_ms,
+        "requests": a.requests,
+        "from_cache": a.from_cache,
+        "heaviest": heaviest,
+    })
 }
 
 fn act_error(id: &Value, e: &ActError) -> String {
@@ -363,8 +381,12 @@ fn handle(
                     .collect(),
             );
         }
-        let clock = MonotonicClock::new();
-        let mut s = Session::new(connector, Door::new(policy, names, 0), Box::new(clock));
+        // A recorded run keeps its own time, so that its replay can keep the same.
+        let clock: Box<dyn Clock> = match tape {
+            Some(_) => Box::new(SteppedClock::new()),
+            None => Box::new(MonotonicClock::new()),
+        };
+        let mut s = Session::new(connector, Door::new(policy, names, 0), clock);
         if scripts {
             s.enable_scripts();
         }
@@ -479,6 +501,7 @@ fn handle(
             height,
             full_page,
         } => screenshot(s, id, width, height, full_page),
+        Op::Pdf { width } => pdf(s, id, width),
         Op::Network { network } => match Network::from_name(&network) {
             Some(n) => match s.set_network(n) {
                 Ok(()) => ok(id, with_usage(s, json!({ "network": n.name() }))),
@@ -486,6 +509,7 @@ fn handle(
             },
             None => err(id, "bad_request", NOT_A_NETWORK),
         },
+        Op::Usage => ok(id, scrubbed(s, usage(s))),
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());
@@ -536,6 +560,29 @@ fn screenshot(
         ),
         Err(e) => act_error(id, &e),
     }
+}
+
+#[cfg(feature = "screenshot")]
+fn pdf(s: &mut Live, id: &Value, width: Option<u32>) -> String {
+    use base64::Engine as _;
+
+    match s.pdf(width) {
+        Ok((shot, pdf)) => ok(
+            id,
+            json!({
+                "pdf": base64::engine::general_purpose::STANDARD.encode(&pdf.bytes),
+                "pages": pdf.pages,
+                "missing": shot.missing,
+                "cut": shot.cut,
+            }),
+        ),
+        Err(e) => act_error(id, &e),
+    }
+}
+
+#[cfg(not(feature = "screenshot"))]
+fn pdf(_: &mut Live, id: &Value, _: Option<u32>) -> String {
+    err(id, "unsupported", "this build cannot draw pictures")
 }
 
 #[cfg(not(feature = "screenshot"))]

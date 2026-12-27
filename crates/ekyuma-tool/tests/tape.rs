@@ -8,6 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -81,7 +82,13 @@ struct Worker {
 
 impl Worker {
     fn start(args: &[&str]) -> Self {
+        Self::start_in("UTC", args)
+    }
+
+    /// On a machine set to the time zone `zone`.
+    fn start_in(zone: &str, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+            .env("TZ", zone)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -205,4 +212,111 @@ fn a_recorded_run_plays_again_without_the_app_and_holds_no_login() {
         .unwrap();
     assert_eq!(status.code(), Some(2));
     std::fs::remove_file(&file).unwrap();
+}
+
+/// A page that shows the time, and puts it in an address it asks for after a while.
+const TIMED: &str = r#"<p id="loaded"></p><p id="later">waiting</p><script>
+document.getElementById('loaded').textContent =
+  'loaded at ' + Date.now() + ', hour ' + new Date().getHours();
+setTimeout(async () => {
+  const answer = await fetch('/data?t=' + Date.now());
+  document.getElementById('later').textContent =
+    'got ' + await answer.text() + ' at ' + Date.now() + ' after ' + performance.now();
+}, 3000);
+</script>"#;
+
+fn timed_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let (kind, body) = if head.starts_with(b"GET /data") {
+                ("text/plain", "news")
+            } else {
+                ("text/html", TIMED)
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// Open the timed page, wait for its timer and read it, in the time zone `zone` and taking `pause`
+/// between the steps.
+fn timed_journey(args: &[&str], port: u16, zone: &str, pause: Duration) -> (Value, String) {
+    let origin = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start_in(zone, args);
+    let init = w.ask(json!({"id":1,"op":"init",
+        "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
+    assert!(init.get("error").is_none(), "{init}");
+    thread::sleep(pause);
+    let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+    assert!(open.get("error").is_none(), "{open}");
+    thread::sleep(pause);
+    let waited = w.ask(json!({"id":3,"op":"wait","ms":10000}));
+    (waited, w.snapshot())
+}
+
+#[test]
+fn a_replay_tells_the_page_the_times_the_recording_did() {
+    let port = timed_app();
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-clock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    let pause = Duration::from_millis(250);
+    let recorded = timed_journey(&["--record", file], port, "UTC", pause);
+    assert!(recorded.1.contains("got news at "), "{}", recorded.1);
+    for (zone, pause) in [("UTC", 0), ("Asia/Kolkata", 600)] {
+        let pause = Duration::from_millis(pause);
+        let replayed = timed_journey(&["--replay", file], port, zone, pause);
+        assert_eq!(replayed, recorded);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_lost_answer_is_recorded_and_costs_the_same_played_again() {
+    let (port, asked) = app();
+    let origin = format!("http://127.0.0.1:{port}");
+    let file = std::env::temp_dir().join(format!("ekyuma-lossy-{}.tape", std::process::id()));
+    let path = file.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let mut w = Worker::start(args);
+        w.ask(json!({"id":1,"op":"init",
+            "policy":{"scope":"listed","allow_private":[origin],"network":"lossy"}}));
+        for _ in 0..5 {
+            w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+        }
+        let mut used = w.ask(json!({"id":3,"op":"usage"}))["result"].clone();
+        used["broke"] = w.ask(json!({"id":4,"op":"problems"}))["result"]["requests"].clone();
+        used
+    };
+    let live = run(&["--record", path]);
+    assert_eq!(asked.load(Ordering::SeqCst), 5);
+    assert_eq!(live["broke"][0]["error"], "refused: answer_lost", "{live}");
+    let again = run(&["--replay", path]);
+    assert_eq!(asked.load(Ordering::SeqCst), 5, "a replay asks nothing");
+    let _ = std::fs::remove_file(&file);
+    // The time is added up as the bytes arrive, so it can round a millisecond apart.
+    let mut same = again.clone();
+    same["network_ms"] = live["network_ms"].clone();
+    assert_eq!(live, same);
+    let apart = live["network_ms"]
+        .as_u64()
+        .unwrap()
+        .abs_diff(again["network_ms"].as_u64().unwrap());
+    assert!(apart <= 10, "{live} {again}");
 }

@@ -13,7 +13,7 @@ use ekyuma_dom::{Document, NodeId, NodeKind};
 use ekyuma_net::Origin;
 use ekyuma_net::Resolve;
 #[cfg(feature = "screenshot")]
-use ekyuma_render::{Options as ShotOptions, RenderError, Shot};
+use ekyuma_render::{Options as ShotOptions, RenderError, Shot, pdf::Pdf};
 use ekyuma_snapshot::Value;
 
 use super::{ActError, Session};
@@ -132,6 +132,22 @@ impl<R: Resolve> Session<R> {
         Ok(shot)
     }
 
+    /// The whole page, as far as a picture goes, as a PDF of A4 sheets. It is the screenshot cut
+    /// into sheets, so what a screenshot blanks and refuses, this does too.
+    #[cfg(feature = "screenshot")]
+    pub fn pdf(&mut self, width: Option<u32>) -> Result<(Shot, Pdf), ActError> {
+        let defaults = ShotOptions::default();
+        let width = width.unwrap_or(defaults.width);
+        let shot = self.screenshot(ShotOptions {
+            width,
+            // Never a window taller than a sheet, or a short page would run onto a second one.
+            height: defaults.height.min(ekyuma_render::pdf::sheet_rows(width)),
+            full_page: true,
+        })?;
+        let pdf = ekyuma_render::pdf::from_png(&shot.png).map_err(|_| ActError::RenderFailed)?;
+        Ok((shot, pdf))
+    }
+
     /// Bytes for a stylesheet, image or font the drawing asks for: through the door, counted and
     /// logged like every other request. Cookies go only to the page's own origin, which is stricter
     /// than a browser: a picture of another site's signed-in image is not wanted.
@@ -139,6 +155,9 @@ impl<R: Resolve> Session<R> {
     pub(super) fn resource(&mut self, url: &str) -> Option<Vec<u8>> {
         if let Some(answer) = self.worker_resource(url) {
             return answer;
+        }
+        if let Some(origin) = self.page.as_ref().and_then(|p| Origin::of(&p.url).ok()) {
+            self.connector.set_site(&super::origin_string(&origin));
         }
         // Decided at every hop, so a redirect elsewhere takes no cookie along.
         let mut jar = self

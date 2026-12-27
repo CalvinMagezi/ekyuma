@@ -92,6 +92,18 @@ fn classify_v6(ip: Ipv6Addr) -> AddrClass {
         return classify_v4(v4);
     }
     let s = ip.segments();
+    // `::a.b.c.d` (IPv4-compatible) is long retired: nothing public is written so.
+    if s[..6] == [0; 6] {
+        return AddrClass::Reserved;
+    }
+    // IPv4-translated (`::ffff:0:a.b.c.d`) leads where the IPv4 address does.
+    if s[..4] == [0; 4] && s[4] == 0xffff && s[5] == 0 {
+        return classify_v4(embedded(s[6], s[7]));
+    }
+    // A network's own NAT64 prefix leads to whatever that network chose.
+    if s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 1 {
+        return AddrClass::Private;
+    }
     // NAT64 64:ff9b::/96 carries the IPv4 address in the last 32 bits.
     if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
         return classify_v4(embedded(s[6], s[7]));
@@ -106,6 +118,9 @@ fn classify_v6(ip: Ipv6Addr) -> AddrClass {
         AddrClass::LinkLocal
     } else if (s[0] & 0xfe00) == 0xfc00 {
         AddrClass::UniqueLocal
+    } else if (s[0] & 0xffc0) == 0xfec0 {
+        // Site-local: retired, and still routed inside some networks.
+        AddrClass::Private
     } else if s[0] == 0x2001 && s[1] == 0x0db8 {
         AddrClass::Documentation
     } else {
@@ -125,6 +140,16 @@ mod tests {
 
     fn class(s: &str) -> AddrClass {
         classify(s.parse().unwrap())
+    }
+
+    #[test]
+    fn addresses_that_lead_inside_a_network_are_not_public() {
+        assert_eq!(class("::ffff:0:10.0.0.1"), AddrClass::Private);
+        assert_eq!(class("::ffff:0:169.254.169.254"), AddrClass::LinkLocal);
+        assert_eq!(class("::7f00:1"), AddrClass::Reserved);
+        assert_eq!(class("64:ff9b:1::a00:1"), AddrClass::Private);
+        assert_eq!(class("fec0::1"), AddrClass::Private);
+        assert_eq!(class("2606:4700::1111"), AddrClass::Public);
     }
 
     #[test]

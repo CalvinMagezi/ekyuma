@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 
 use ekyuma_connect::{
-    Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
-    WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
+    Asker, CacheUse, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request,
+    Tainting, WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
-use ekyuma_core::{Event, EventLog};
+use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
@@ -97,6 +97,15 @@ pub(super) fn hide_placeholders(text: &str) -> String {
     out
 }
 
+/// A profile and label as a page sent them inside a form or an address: percent-encoded, with `+`
+/// for a space. Which characters get encoded differs between `URLSearchParams` and
+/// `encodeURIComponent`, so all of them are decoded.
+fn decoded(name: &str) -> String {
+    url::form_urlencoded::parse(name.as_bytes())
+        .next()
+        .map_or_else(String::new, |(k, _)| k.into_owned())
+}
+
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -151,10 +160,7 @@ impl<R: Resolve> SessionNet<'_, R> {
             let after = &rest[at + if encoded { OPEN_ENC.len() } else { OPEN.len() }..];
             let (name, remaining) = if encoded {
                 let end = after.find(CLOSE_ENC).ok_or("a broken secret placeholder")?;
-                (
-                    after[..end].replace("%2F", "/").replace("%2f", "/"),
-                    &after[end + CLOSE_ENC.len()..],
-                )
+                (decoded(&after[..end]), &after[end + CLOSE_ENC.len()..])
             } else {
                 let end = after.find(CLOSE).ok_or("a broken secret placeholder")?;
                 (after[..end].to_owned(), &after[end + CLOSE.len_utf8()..])
@@ -457,7 +463,14 @@ impl<R: Resolve> SessionNet<'_, R> {
             headers,
             body,
             only_to: carried.only_to.unwrap_or_default(),
+            cache: match req.cache {
+                "no-store" => CacheUse::Skip,
+                _ if mode == Mode::Navigate => CacheUse::Document,
+                "no-cache" => CacheUse::Revalidate,
+                _ => CacheUse::Default,
+            },
         };
+        self.connector.set_site(&origin_string(&asker_origin));
         // A worker passing a page load on asks as whoever started the load did.
         let asking = match (mode, &self.initiator) {
             (Mode::Navigate, Some(from)) => Asking::page_load(from.clone()),
@@ -492,6 +505,12 @@ impl<R: Resolve> SessionNet<'_, R> {
             self.passwords_sent.push(status);
         }
         for st in &steps {
+            if st.cached {
+                self.log.push(Event::Cached {
+                    url: st.url.clone(),
+                });
+                continue;
+            }
             self.log.push(Event::Request {
                 method: st.method.to_owned(),
                 url: st.url.clone(),
@@ -635,6 +654,9 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
 /// The most storage one run holds for all the origins it visits, in bytes.
 const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
 
+/// The shortest a console line the runtime has cut can be.
+const LONG_LINE: usize = 200;
+
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
 
@@ -648,7 +670,7 @@ impl<R: Resolve> SessionNet<'_, R> {
         let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
         let mut headers = vec![("Origin".to_owned(), origin_string(&own))];
         let lane = Lane::new(self.jar, Asking::part(own));
-        if let Some(c) = lane.cookie_header(&http, Method::Get, self.clock.now_ms()) {
+        if let Some(c) = lane.cookie_header(&http, Method::Get, self.clock.page_ms()) {
             headers.push(("Cookie".to_owned(), c));
         }
         let shown = redact_url(&Url::parse(url).map_err(|_| "a bad address".to_owned())?);
@@ -721,8 +743,16 @@ impl<R: Resolve> Session<R> {
             let mut net = self.net();
             f(&mut rt, &mut net)
         };
+        self.keep_time(&rt);
         self.runtime = Some(rt);
         Some(out)
+    }
+
+    /// Bring the run's clock up to the page's, whose timers ran ahead of it, so that the next
+    /// page does not start before this one ended. Only a stepped clock moves.
+    fn keep_time(&self, rt: &ScriptRuntime) {
+        let page = rt.date_now_ms() - EPOCH_BASE_MS;
+        self.clock.reach(u64::try_from(page).unwrap_or(0));
     }
 
     /// What the open page's scripts listen to for a click, so a snapshot can offer it.
@@ -807,6 +837,8 @@ impl<R: Resolve> Session<R> {
         // The previous page's runtime goes before a new one starts.
         if let Some(mut old) = self.runtime.take() {
             self.keep_storage(&mut old);
+            drop(old);
+            ekyuma_script::collect_garbage();
         }
         self.sockets.clear(); // and its sockets, which close with it
         if !self.scripts_enabled {
@@ -826,7 +858,7 @@ impl<R: Resolve> Session<R> {
         let cfg = Config {
             layout,
             service,
-            epoch_ms: EPOCH_BASE_MS + self.clock.now_ms() as i64,
+            epoch_ms: EPOCH_BASE_MS + self.clock.page_ms() as i64,
             user_agent: "Ekyuma".to_owned(),
             online: self.door.link().network() != Network::Offline,
             storage: Origin::of(&page.url)
@@ -855,12 +887,19 @@ impl<R: Resolve> Session<R> {
             r.merge(rt.listen(LISTEN_LOAD_MS, &mut net));
             r
         };
+        self.keep_time(&rt);
         self.runtime = Some(rt);
         self.after_scripts(report)
     }
 
     pub(super) fn console(&mut self, level: &str, text: &str) {
-        let text = self.scrub(text);
+        // The script runtime cuts a long line before it gets here, through anything in it.
+        let cut = text.chars().count() >= LONG_LINE;
+        let mut text = self.scrub(text);
+        if cut {
+            let secrets: Vec<_> = self.profiles.values().flat_map(Profile::secrets).collect();
+            text = scrub_cut(&secrets, &text, true);
+        }
         self.log.push(Event::Console {
             level: level.to_owned(),
             text,
@@ -924,10 +963,14 @@ impl<R: Resolve> Session<R> {
                     .is_some_and(|t| t.eq_ignore_ascii_case("file"))
             });
             if file_box {
-                if t.is_empty() {
+                if t.is_empty() || t == ekyuma_script::UNSET {
                     self.attached.remove(&id);
                 }
-            } else if !secret.contains(&id) {
+            } else if secret.contains(&id) {
+                continue;
+            } else if t == ekyuma_script::UNSET {
+                self.typed.remove(&id);
+            } else {
                 self.typed.insert(id, Value::Text(t));
             }
         }
@@ -1035,6 +1078,7 @@ impl<R: Resolve> Session<R> {
             return self.click_default(id);
         }
         self.feed_runtime();
+        let was_disabled = self.is_disabled(id);
         let (prevented, report) = self
             .with_runtime(|rt, net| {
                 let (prevented, mut r) = if by_key {
@@ -1052,11 +1096,19 @@ impl<R: Resolve> Session<R> {
         if navigated || self.epoch != epoch {
             return Ok(self.outcome(true));
         }
-        // A listener that already fetched a file is done: the default action would ask twice.
-        if prevented || self.downloads.count() != files {
+        // A listener that already fetched a file is done: the default action would ask twice. One
+        // that disables what was clicked (a button that stops a second send) leaves it with
+        // nothing more to do: the click happened, so this is not the `disabled` refusal.
+        if prevented || self.downloads.count() != files || (!was_disabled && self.is_disabled(id)) {
             return Ok(self.outcome(false));
         }
         self.activate(id)
+    }
+
+    fn is_disabled(&self, id: NodeId) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| p.document.attr(id, "disabled").is_some())
     }
 
     /// What a click does when nothing cancelled it. A submit button sends its form the way a
@@ -1151,15 +1203,28 @@ impl<R: Resolve> Session<R> {
         self.after_scripts(report).map(|_| ())
     }
 
-    /// Wait up to `ms` of real time for the page to do something on its own: a message on a socket,
-    /// a timer, a navigation. Returns how long it waited and whether anything happened. A page with
-    /// nothing that could happen (no socket, no timer) returns at once.
+    /// Wait up to `ms` for the page to do something on its own: a message on a socket, a timer, a
+    /// navigation. Returns how long it waited and whether anything happened. A page with nothing
+    /// that could happen (no socket, no timer) returns at once.
+    ///
+    /// The time is real time, except on a stepped clock: there it is counted in steps of the
+    /// page's own time, so a recorded run and its replay fire the same timers on any machine.
     pub fn wait(&mut self, ms: u32) -> Result<WaitOutcome, ActError> {
         let ms = ms.min(MAX_WAIT_MS);
+        let stepped = self.clock.stepped();
         let started = std::time::Instant::now();
+        let from = self.clock.page_ms();
+        let mut steps_ms = 0;
+        let waited = |steps_ms: u32| {
+            if stepped {
+                steps_ms
+            } else {
+                started.elapsed().as_millis().min(u128::from(MAX_WAIT_MS)) as u32
+            }
+        };
         let mut changed = false;
         loop {
-            let left = u128::from(ms).saturating_sub(started.elapsed().as_millis()) as u32;
+            let left = ms.saturating_sub(waited(steps_ms));
             if left == 0 || self.runtime.is_none() {
                 break;
             }
@@ -1173,16 +1238,25 @@ impl<R: Resolve> Session<R> {
                 break;
             }
             self.feed_runtime();
-            let step = left.min(100);
+            // A stepped wait listens as long as it counts, so that a socket whose server
+            // takes real time is still waited for.
+            let step = left.min(if stepped { 50 } else { 100 });
+            let listen = if timers && !stepped {
+                10.min(step)
+            } else {
+                step
+            };
             let report = self
                 .with_runtime(|rt, net| {
-                    let mut r = rt.listen(if timers { 10.min(step) } else { step }, net);
+                    let mut r = rt.listen(listen, net);
                     if timers {
                         r.merge(rt.advance(step.min(50), net));
                     }
                     r
                 })
                 .expect("checked");
+            steps_ms += step;
+            self.clock.reach(from + u64::from(steps_ms));
             let happened = report.messages > 0
                 || report.timers_fired > 0
                 || report.navigation.is_some()
@@ -1195,7 +1269,7 @@ impl<R: Resolve> Session<R> {
             }
         }
         Ok(WaitOutcome {
-            waited_ms: started.elapsed().as_millis().min(u128::from(MAX_WAIT_MS)) as u32,
+            waited_ms: waited(steps_ms),
             changed,
         })
     }

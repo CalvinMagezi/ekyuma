@@ -1,3 +1,5 @@
+use ekyuma_core::{is_unseen, one_line};
+
 use crate::{SnapNode, Snapshot};
 
 /// Which part of a page's text is wanted.
@@ -30,9 +32,10 @@ pub fn render(s: &Snapshot, max_chars: usize) -> String {
 
 /// Every line of the page. [`view`] picks what to show of it.
 pub fn full(s: &Snapshot) -> String {
-    let title = s.title.as_deref().unwrap_or("");
+    // The title is quoted like any page text, so that it cannot pose as the address after it.
+    let title = q(s.title.as_deref().unwrap_or(""));
     let mut lines = vec![
-        format!("page \"{title}\" {} [epoch {}]", s.url, s.epoch),
+        format!("page {title} {} [epoch {}]", address(&s.url), s.epoch),
         format!("visibility: {}", s.visibility),
     ];
     for n in &s.nodes {
@@ -205,9 +208,7 @@ fn short_lists(body: &[&str]) -> Vec<String> {
 fn q(s: &str) -> String {
     format!(
         "\"{}\"",
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
-            .replace('\n', " ")
+        one_line(s).replace('\\', "\\\\").replace('"', "\\\"")
     )
 }
 
@@ -225,6 +226,31 @@ fn only_text(n: &SnapNode) -> Option<&str> {
         }
         _ => None,
     }
+}
+
+/// An address as one word. Its query is shown decoded, so it can hold anything a page chose,
+/// spaces and what looks like a reference among them.
+fn address(url: &str) -> String {
+    // Brackets are part of an IPv6 host. After the host they could pose as a reference.
+    let host = url.find("://").map_or(0, |at| at + 3);
+    let after = url[host..]
+        .find(['/', '?'])
+        .filter(|_| host > 0)
+        .map_or(host, |at| host + at);
+    let mut out = String::with_capacity(url.len());
+    for (at, c) in url.char_indices() {
+        let bracket = matches!(c, '[' | ']') && at >= after;
+        if c.is_control() || c.is_whitespace() || is_unseen(c) || c == '"' || bracket {
+            let mut bytes = [0; 4];
+            for b in c.encode_utf8(&mut bytes).bytes() {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    // The mark `display_url` puts in place of a credential is ours.
+    out.replace("=%5Bredacted%5D", "=[redacted]")
 }
 
 fn node_lines(n: &SnapNode, depth: usize, out: &mut Vec<String>) {
@@ -274,7 +300,7 @@ pub(crate) fn line(n: &SnapNode) -> String {
         l.push_str(" hidden");
     }
     if let Some(h) = &n.href {
-        l.push_str(&format!(" -> {h}"));
+        l.push_str(&format!(" -> {}", address(h)));
     }
     if let Some(r) = &n.reference {
         l.push_str(&format!(" [{r}]"));

@@ -15,11 +15,12 @@ mod upload;
 pub use cookies::CookieJar;
 pub use ekyuma_dom::LoadError;
 #[cfg(feature = "screenshot")]
-pub use ekyuma_render::{Options as ShotOptions, Shot};
+pub use ekyuma_render::{Options as ShotOptions, Shot, pdf::Pdf};
 pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
 pub use session::{
-    ActError, Action, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo, DownloadLimits, Downloaded,
-    MAX_DOWNLOAD_BYTES, Outcome, Picture, Session, SignIn, SignInOutcome, Usage, WaitOutcome,
+    Account, ActError, Action, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo, DownloadLimits,
+    Downloaded, Line, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session, SignIn, SignInOutcome, Usage,
+    WaitOutcome,
 };
 pub use upload::{MAX_UPLOAD_BYTES, Upload, UploadError};

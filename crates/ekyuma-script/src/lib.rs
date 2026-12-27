@@ -17,6 +17,7 @@ mod host;
 mod modules;
 mod net;
 mod timing;
+mod urls;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
@@ -36,6 +37,9 @@ use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
 const ACT: &str = include_str!("act.js");
+const ELEMENTS: &str = include_str!("elements.js");
+const CLONE: &str = include_str!("clone.js");
+/// Not run with the others: see `clone.js`.
 const IDB: &str = include_str!("idb.js");
 const CACHE: &str = include_str!("cache.js");
 const PAGE_WORKERS: &str = include_str!("page_workers.js");
@@ -391,7 +395,7 @@ impl State {
         // a text box and a text area the same whatever they hold.
         for (id, value) in &self.values {
             let id = NodeId(*id);
-            if self.doc.tag(id) != Some("select") {
+            if value == UNSET || self.doc.tag(id) != Some("select") {
                 continue;
             }
             for option in self.doc.descendants(id) {
@@ -432,6 +436,9 @@ impl Clock for VirtualClock {
         })
     }
 }
+
+/// What a field's value is after `form.reset()`: nothing written, so the page's own shows.
+pub const UNSET: &str = "\u{0}unset";
 
 /// What fields hold, as scripts and the agent left them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -551,8 +558,9 @@ impl ScriptRuntime {
             .and_then(|()| {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
-                    .and_then(|_| rt.ctx.eval(Source::from_bytes(IDB)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
                     .map(|_| ())
@@ -594,7 +602,8 @@ impl ScriptRuntime {
         });
     }
 
-    /// Values and checked states as scripts left them, for the session to keep.
+    /// Values and checked states as scripts left them, for the session to keep. A value of
+    /// [`UNSET`] says the field was reset.
     pub fn values(&self) -> FieldState {
         STATE.with(|s| {
             let b = s.borrow();
@@ -770,6 +779,7 @@ impl ScriptRuntime {
                     mode,
                     credentials,
                     redirect: "follow",
+                    cache: "default",
                     method: "GET".to_owned(),
                     url: u.to_string(),
                     headers: Vec::new(),
@@ -865,6 +875,7 @@ impl ScriptRuntime {
                 mode: "cors",
                 credentials,
                 redirect: "follow",
+                cache: "default",
                 method: "GET".to_owned(),
                 url: u.to_string(),
                 headers: Vec::new(),
@@ -1093,6 +1104,11 @@ impl ScriptRuntime {
         }
     }
 
+    /// What `Date.now()` answers in the page now.
+    pub fn date_now_ms(&self) -> i64 {
+        VirtualClock.system_time_millis()
+    }
+
     pub(crate) fn array(&mut self, items: Vec<JsValue>) -> JsValue {
         boa_engine::object::builtins::JsArray::from_iter(items, &mut self.ctx).into()
     }
@@ -1124,6 +1140,13 @@ impl Drop for ScriptRuntime {
     fn drop(&mut self) {
         STATE.with(|s| *s.borrow_mut() = None);
     }
+}
+
+/// Free what the runtimes that have been dropped on this thread held. The engine collects only when
+/// enough has been allocated since it last did, so without this a page that was left can still be
+/// there while the next one is built, and the most a lane ever holds goes by chance.
+pub fn collect_garbage() {
+    boa_engine::gc::force_collect();
 }
 
 /// Whether a `crossorigin` attribute asks for cookies to go to another origin, too.

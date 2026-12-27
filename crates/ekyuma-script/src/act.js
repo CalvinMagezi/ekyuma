@@ -95,23 +95,8 @@
     if (mouse) fire(el, MouseEvent, 'mouseup', MOUSE);
     // One that took the element away on the way down gets no click.
     if (!el.isConnected) return true;
-    const stopped = applyOf(clickNow, api, [id]);
-    if (!stopped) press(el);
-    return stopped;
+    return applyOf(clickNow, api, [id]);
   };
-  // A click on a label is a click on the box it names, or puts the cursor in its field.
-  function press(el) {
-    const label = el.closest('label');
-    if (!label || el.closest('input, select, textarea, button, a')) return;
-    const named = label.getAttribute('for');
-    const field = named === null ? label.querySelector('input, select, textarea') : g.document.getElementById(named);
-    // Only a real field: anything else could sit inside the label and be pressed again and again.
-    if (!field || (field.localName !== 'input' && field.localName !== 'select' && field.localName !== 'textarea')) return;
-    const type = String(field.getAttribute('type') || '').toLowerCase();
-    if (type === 'checkbox' || type === 'radio') api.click(field.__id);
-    else if (takesFocus(field)) move(field);
-  }
-
   // Enter or Space on a button: the page hears a click and no mouse.
   api.keyClick = (id) => {
     fresh();
@@ -175,8 +160,9 @@
     return true;
   }
   // `requestSubmit` ends in `submit` too.
-  const submitNative = element.submit;
-  element.submit = function submit() { if (!shut(this, null)) applyOf(submitNative, this, []); };
+  const form = g.HTMLFormElement.prototype;
+  const submitNative = form.submit;
+  form.submit = function submit() { if (!shut(this, null)) applyOf(submitNative, this, []); };
   const sendNow = api.submitForm;
   api.submitForm = (form, submitter) => {
     if (applyOf(sendNow, api, [form, submitter])) return true;

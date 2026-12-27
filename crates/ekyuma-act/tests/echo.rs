@@ -343,3 +343,25 @@ fn a_form_holding_a_label_in_place_of_the_password_is_not_sent() {
     );
     assert!(log.lock().unwrap().iter().all(|r| r.path != "/confirm"));
 }
+
+#[test]
+fn a_cut_through_a_secret_leaves_nothing_of_it() {
+    // The user name is shown to the page, which can put it across any cut.
+    let body = format!(
+        r#"<p>{}ada@example.com and more</p><script>console.log('y'.repeat(190) + 'ada@example.com');</script>"#,
+        "x".repeat(290)
+    );
+    let (port, _) = app(move |_| page(&body));
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    let origin = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("demo", &[&origin])
+            .unwrap()
+            .with_secret("user", Secret::new("user", "ada@example.com")),
+    );
+    s.open(&format!("{origin}/")).unwrap();
+    let all = format!("{}{:?}", s.snapshot(10_000).unwrap(), s.events().events());
+    assert!(!all.contains("ada@"), "{all}");
+    assert_eq!(all.matches("[secret:user]").count(), 2, "{all}");
+}
