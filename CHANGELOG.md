@@ -16,6 +16,8 @@ Security:
 
 Pages and agents:
 
+- A recorded run and its replay now show pages the same times, so an app that puts the time in a request replays.
+- On a Mac, a page that holds more than 2 GB is now stopped and reported, instead of filling the machine.
 - React 19 and Solid pages work instead of rendering blank, and `sign_in` works on pages with an optional code box.
 - `form.elements`, `form.reset()` and radio buttons behave as in a browser, and a button that disables itself when pressed is no longer reported as refused.
 - Agents can press tabs, menus, suggestions, switches and other controls a page builds itself, and a disabled control no longer reacts to a click.
