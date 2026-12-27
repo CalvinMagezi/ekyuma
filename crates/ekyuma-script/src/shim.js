@@ -36,7 +36,9 @@
   const foreign = (node) => others && beside(node.ownerDocument || node);
   // A node that leaves a tree stays in that tree's document, so which one is noted as it goes.
   const keepOwner = (op, a) => {
-    const going = op === 'detach' ? [a[0]] : op === 'settext' || op === 'setinner' ? kidsOf(a[0]) : ek('type', a[1]) === 11 ? kidsOf(a[1]) : [a[1]];
+    // `innerHTML` on a template replaces what its contents hold.
+    const emptied = () => (op === 'setinner' && ek('content', a[0]) >= 0 ? ek('content', a[0]) : a[0]);
+    const going = op === 'detach' ? [a[0]] : op === 'settext' || op === 'setinner' ? kidsOf(emptied()) : ek('type', a[1]) === 11 ? kidsOf(a[1]) : [a[1]];
     for (const id of going) {
       if (ek('parent', id) < 0) continue;
       const node = wrap(id);
@@ -433,6 +435,15 @@ class EventTarget {
     const b = N('box', el.__id);
     return b === null ? null : { shown: b[0], x: b[1], y: b[2], width: b[3], height: b[4], left: b[5], top: b[6], offsetWidth: b[7], offsetHeight: b[8], clientWidth: b[9], clientHeight: b[10], scrollWidth: b[11], scrollHeight: b[12], display: b[13], visible: b[14], position: b[15] };
   }
+  // `html` read as `context` would read it, so that inside SVG or MathML it stays what it is.
+  const readAs = (context, html) => {
+    const d = context.ownerDocument || context;
+    const element = context.nodeType === 1;
+    const holder = element && context.__ns ? d.createElementNS(context.namespaceURI, context.localName)
+      : d.createElement(element && context.localName !== 'html' && !context.localName.includes('-') ? context.localName : 'body');
+    holder.innerHTML = String(html);
+    return [...(holder.localName === 'template' ? holder.content : holder).childNodes];
+  };
   const NAMESPACES = [null, 'http://www.w3.org/1999/xhtml', 'http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML'];
   const attrName = (el, n) => (el.__ns ? String(n) : String(n).toLowerCase());
   class Element extends Node {
@@ -488,8 +499,8 @@ class EventTarget {
     hasAttributeNS(_ns, n) { return this.hasAttribute(n); }
     hasAttributes() { return this.attributes.length > 0; }
     insertAdjacentHTML(pos, html) {
-      const t = document.createElement('template'); t.innerHTML = String(html);
-      const kids = [...t.content.childNodes];
+      const outside = pos === 'beforebegin' || pos === 'afterend';
+      const kids = readAs(outside ? this.parentNode || this : this, html);
       if (pos === 'beforeend') for (const k of kids) this.appendChild(k);
       else if (pos === 'afterbegin') { const f = this.firstChild; for (const k of kids) this.insertBefore(k, f); }
       else if (pos === 'beforebegin') { const p = this.parentNode; if (p) for (const k of kids) p.insertBefore(k, this); }
@@ -498,17 +509,14 @@ class EventTarget {
     insertAdjacentElement(pos, el) { if (pos === 'beforeend') this.appendChild(el); else if (pos === 'afterbegin') this.insertBefore(el, this.firstChild); else if (pos === 'beforebegin' && this.parentNode) this.parentNode.insertBefore(el, this); else if (pos === 'afterend' && this.parentNode) this.parentNode.insertBefore(el, this.nextSibling); return el; }
     toggleAttribute(n, force) { const has = this.hasAttribute(n); const want = force === undefined ? !has : !!force; if (want && !has) this.setAttribute(n, ''); if (!want && has) this.removeAttribute(n); return want; }
     getAttributeNames() { return this.attributes.map((a) => a.name); }
-    get innerHTML() { return N('inner', this.__id); }
-    set innerHTML(v) { N('setinner', this.__id, String(v)); }
-    get outerHTML() { return N('outer', this.__id); }
+    get innerHTML() { return N('inner', this.__id, foreign(this)); }
+    set innerHTML(v) { N('setinner', this.__id, String(v), foreign(this)); }
+    get outerHTML() { return N('outer', this.__id, foreign(this)); }
     set outerHTML(v) {
       const p = this.parentNode;
       if (!p) return;
       if (documents.has(p)) throw new Error('NoModificationAllowedError: a document holds one element');
-      // The markup is read as the parent would read it.
-      const holder = this.ownerDocument.createElement(p.nodeType === 1 && !p.localName.includes('-') ? p.localName : 'body');
-      holder.innerHTML = String(v);
-      this.replaceWith(...holder.childNodes);
+      this.replaceWith(...readAs(p, v));
     }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }

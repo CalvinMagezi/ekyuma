@@ -337,11 +337,12 @@ impl Report {
 
 impl State {
     /// `node` and every node under it, when a move of it may have to be noted: a script.
-    pub(crate) fn moved(&self, node: NodeId) -> Vec<NodeId> {
+    /// The script that takes it in counts too.
+    pub(crate) fn moved(&self, parent: NodeId, node: NodeId) -> Vec<NodeId> {
         if !self.doc.has_beside() {
             return Vec::new();
         }
-        let mut all = vec![node];
+        let mut all = vec![parent, node];
         all.extend(self.doc.descendants_and_templates(node));
         all.retain(|n| self.doc.tag(*n) == Some("script"));
         all
@@ -350,9 +351,15 @@ impl State {
     /// As in a browser, a script put into a document beside the page is used up there: it does not
     /// run either when it is moved into the page.
     pub(crate) fn started(&mut self, parent: NodeId, scripts: &[NodeId]) {
-        if !scripts.is_empty() && self.doc.is_beside(parent) {
-            self.no_run.extend(scripts.iter().map(|n| n.0));
+        if scripts.is_empty() || !self.doc.is_connected_beside(parent) {
+            return;
         }
+        // One with nothing to run is not used up: it runs once it is given something.
+        let holds = |n: &NodeId| {
+            self.doc.attr(*n, "src").is_some() || !self.doc.text_content(*n).is_empty()
+        };
+        let used: Vec<u32> = scripts.iter().filter(|n| holds(n)).map(|n| n.0).collect();
+        self.no_run.extend(used);
     }
 
     /// What relative addresses resolve against.

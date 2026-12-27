@@ -499,13 +499,7 @@ fn dispatch(
             Ok(string(tag.unwrap_or("")))
         }
         "parent" => Ok(opt(st.doc.parent(node(args, 1, st)?))),
-        "top" => {
-            let mut at = node(args, 1, st)?;
-            while let Some(up) = st.doc.parent(at) {
-                at = up;
-            }
-            Ok(opt(Some(at)))
-        }
+        "top" => Ok(opt(Some(st.doc.top_of(node(args, 1, st)?)))),
         "first" => Ok(opt(st.doc.first_child(node(args, 1, st)?))),
         "last" => Ok(opt(st.doc.last_child(node(args, 1, st)?))),
         "next" => Ok(opt(st.doc.next_sibling(node(args, 1, st)?))),
@@ -554,7 +548,7 @@ fn dispatch(
         ))),
         "append" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
-            let moved = st.moved(c);
+            let moved = st.moved(p, c);
             st.doc.append_child(p, c).map_err(edit_err)?;
             st.started(p, &moved);
             Ok(JsValue::undefined())
@@ -563,7 +557,7 @@ fn dispatch(
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
             let r = num(args, 3)?;
             let reference = (r >= 0.0).then(|| node(args, 3, st)).transpose()?;
-            let moved = st.moved(c);
+            let moved = st.moved(p, c);
             st.doc.insert_before(p, c, reference).map_err(edit_err)?;
             st.started(p, &moved);
             Ok(JsValue::undefined())
@@ -612,13 +606,27 @@ fn dispatch(
         "settext" => {
             let n = node(args, 1, st)?;
             st.doc.set_text_content(n, &two()).map_err(edit_err)?;
+            if st.doc.has_beside() && st.doc.tag(n) == Some("script") {
+                st.started(n, &[n]);
+            }
             Ok(JsValue::undefined())
         }
-        "inner" => Ok(string(&st.doc.inner_html(node(args, 1, st)?))),
-        "outer" => Ok(string(&st.doc.outer_html(node(args, 1, st)?))),
+        "inner" => {
+            let n = node(args, 1, st)?;
+            let beside = args.get(2).is_some_and(JsValue::to_boolean);
+            Ok(string(&st.doc.inner_html_as(n, beside)))
+        }
+        "outer" => {
+            let n = node(args, 1, st)?;
+            let beside = args.get(2).is_some_and(JsValue::to_boolean);
+            Ok(string(&st.doc.outer_html_as(n, beside)))
+        }
         "setinner" => {
             let n = node(args, 1, st)?;
-            st.doc.set_inner_html(n, &two()).map_err(edit_err)?;
+            let beside = args.get(3).is_some_and(JsValue::to_boolean);
+            st.doc
+                .set_inner_html_as(n, &two(), beside)
+                .map_err(edit_err)?;
             // Scripts made by innerHTML never run, as in a browser.
             for d in st.doc.descendants_and_templates(n) {
                 if st.doc.tag(d) == Some("script") {

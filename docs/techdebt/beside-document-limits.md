@@ -19,3 +19,6 @@ left out:
   document. A sanitizer's output differs from Chromium's in that only.
 - A form has no named access to its controls, so a sanitizer keeps a form that Chromium would take
   out as clobbered. The names that would clobber are still removed.
+- A script in a template of a parsed document does not run when it is moved into the page, where a
+  browser runs it. A template in the page is read with scripting on, so a `noscript` in it holds
+  text where a browser gives it elements.

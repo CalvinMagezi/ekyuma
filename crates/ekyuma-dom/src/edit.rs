@@ -225,8 +225,21 @@ impl Document {
         self.has_beside() && self.scripted.documents.contains(&self.top_of(id))
     }
 
+    /// Whether `id` is connected to a document beside the page's own: in its tree, not merely in the
+    /// contents of a template there.
+    pub fn is_connected_beside(&self, id: NodeId) -> bool {
+        if !self.has_beside() {
+            return false;
+        }
+        let mut at = id;
+        while let Some(up) = self.nodes[at.0 as usize].parent {
+            at = up;
+        }
+        self.scripted.documents.contains(&at)
+    }
+
     /// The top of the tree `id` is in, counting out through any templates.
-    fn top_of(&self, id: NodeId) -> NodeId {
+    pub fn top_of(&self, id: NodeId) -> NodeId {
         let mut at = id;
         while let Some(up) = self.nodes[at.0 as usize]
             .parent
@@ -478,6 +491,16 @@ impl Document {
     /// `innerHTML = ...`: parse `html` as a fragment in the context of this element and replace
     /// its children with the result.
     pub fn set_inner_html(&mut self, id: NodeId, html: &str) -> Result<(), EditError> {
+        self.set_inner_html_as(id, html, false)
+    }
+
+    /// `set_inner_html`, as `inner_html_as` reads `beside`.
+    pub fn set_inner_html_as(
+        &mut self,
+        id: NodeId,
+        html: &str,
+        beside: bool,
+    ) -> Result<(), EditError> {
         // A shadow root reads markup as its host would.
         let Some(el) = self.element(self.shadow_host(id).unwrap_or(id)) else {
             return Err(EditError::BadParent);
@@ -492,7 +515,7 @@ impl Document {
         };
         // A document beside the page runs no script, so `noscript` holds elements there.
         let mut opts = html5ever::ParseOpts::default();
-        opts.tree_builder.scripting_enabled = !self.is_beside(id);
+        opts.tree_builder.scripting_enabled = !beside && !self.is_beside(id);
         let parsed = parse_fragment(new_sink(), opts, context, Vec::new(), false).one(html);
         // The fragment parser puts everything under one `html` element child of the document.
         let Some(root) = parsed
@@ -566,8 +589,14 @@ impl Document {
 
     /// The HTML of the children of `id`, as `innerHTML` returns it.
     pub fn inner_html(&self, id: NodeId) -> String {
+        self.inner_html_as(id, false)
+    }
+
+    /// `inner_html`, where `beside` says that a node in no tree belongs to a document beside the
+    /// page.
+    pub fn inner_html_as(&self, id: NodeId, beside: bool) -> String {
         let mut out = String::new();
-        let in_page = self.top_of(id) == self.root();
+        let in_page = !beside && !self.is_beside(id);
         let raw = self
             .element(id)
             .is_some_and(|e| holds_raw_text(e.tag(), in_page));
@@ -579,8 +608,13 @@ impl Document {
 
     /// The HTML of `id` itself and its subtree, as `outerHTML` returns it.
     pub fn outer_html(&self, id: NodeId) -> String {
+        self.outer_html_as(id, false)
+    }
+
+    /// `outer_html`, as `inner_html_as` does it.
+    pub fn outer_html_as(&self, id: NodeId, beside: bool) -> String {
         let mut out = String::new();
-        self.serialize(id, false, self.top_of(id) == self.root(), &mut out);
+        self.serialize(id, false, !beside && !self.is_beside(id), &mut out);
         out
     }
 

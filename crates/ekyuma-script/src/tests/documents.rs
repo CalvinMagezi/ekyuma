@@ -173,3 +173,44 @@ fn what_a_sanitizer_asks_of_a_list_is_as_in_a_browser() {
     );
     assert_eq!(said, "true false true;");
 }
+
+#[test]
+fn markup_written_over_a_node_is_read_as_its_parent_reads_it() {
+    let said = says(
+        "",
+        "const d = read('<svg><g></g></svg>'); d.querySelector('g').outerHTML = '<style><g></g></style><path/><circle/>';\
+         const s = d.querySelector('svg'); say(s.childElementCount, s.firstChild.namespaceURI, s.querySelectorAll('g').length);\
+         s.insertAdjacentHTML('beforeend', '<rect/>'); say(s.lastChild.namespaceURI);",
+    );
+    assert_eq!(
+        said,
+        "3 http://www.w3.org/2000/svg 1;http://www.w3.org/2000/svg;"
+    );
+}
+
+#[test]
+fn noscript_in_a_loose_element_of_the_page_is_written_as_it_is() {
+    let said = says(
+        "",
+        "const d = document.createElement('div'); d.innerHTML = '<noscript><img></noscript>';\
+         say(d.firstChild.innerHTML);\
+         const f = read('x'); const e = f.createElement('div'); e.innerHTML = '<noscript><img></noscript>';\
+         say(e.querySelectorAll('img').length);",
+    );
+    assert_eq!(said, "<img>;1;");
+}
+
+#[test]
+fn a_template_emptied_beside_the_page_keeps_its_nodes_dead() {
+    let said = says(
+        "",
+        "const t = read('<template><i onclick=\"say(1)\"></i></template>').querySelector('template');\
+         const i = t.content.firstChild; const walk = document.createNodeIterator(t.content, NodeFilter.SHOW_ELEMENT);\
+         walk.nextNode(); walk.nextNode(); t.innerHTML = ''; i.click(); say('quiet');\
+         const h = document.implementation.createHTMLDocument(''); const s = h.createElement('script');\
+         h.body.appendChild(s); document.body.appendChild(s); s.textContent = 'say(\"late\")';\
+         const u = h.createElement('script'); h.body.appendChild(u); u.textContent = 'say(\"used\")';\
+         document.body.appendChild(u);",
+    );
+    assert_eq!(said, "quiet;late;");
+}

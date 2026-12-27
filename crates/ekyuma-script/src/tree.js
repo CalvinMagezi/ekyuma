@@ -155,7 +155,6 @@
   const { wrap, onLeaving } = g.__domBridge;
   const lastIn = (node) => { let at = node; while (at.lastChild) at = at.lastChild; return at; };
   const off = (it, gone) => {
-    if (!gone.contains(it.referenceNode)) return;
     if (it.pointerBeforeReferenceNode) {
       let next = null;
       for (let at = gone; at && at !== it.root && !next; at = at.parentNode) next = at.nextSibling;
@@ -166,6 +165,16 @@
   };
   // Only iterators rooted above `gone` can be on it.
   const goes = (gone) => {
+    // Many iterators may share a root, and most are nowhere near the node that leaves. One at its
+    // root cannot be, a node with no children holds only itself, and several often stand together.
+    const leaf = !gone.firstChild;
+    let last = null;
+    let holds = false;
+    const isOn = (at) => {
+      if (leaf) return at === gone;
+      if (at !== last) { last = at; holds = gone.contains(at); }
+      return holds;
+    };
     for (let root = gone.parentNode; root; root = root.parentNode) {
       const held = byRoot.get(root);
       if (!held) continue;
@@ -174,14 +183,17 @@
         const it = deref(held[i]);
         if (!it) continue;
         held[kept++] = held[i];
-        off(it, gone);
+        if (it.referenceNode !== it.root && isOn(it.referenceNode)) off(it, gone);
       }
       held.length = kept;
     }
   };
   const leaving = (op, a) => {
     if (op === 'settext' || op === 'setinner') {
-      for (const child of [...wrap(a[0]).childNodes]) goes(child);
+      const node = wrap(a[0]);
+      // `innerHTML` on a template replaces what its contents hold.
+      const held = op === 'setinner' && node.localName === 'template' ? node.content : node;
+      for (const child of [...held.childNodes]) goes(child);
       return;
     }
     const node = wrap(op === 'detach' ? a[0] : a[1]);
