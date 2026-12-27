@@ -9,6 +9,7 @@ mod adjust;
 mod fonts;
 mod prefs;
 mod prepare;
+mod stand_ins;
 mod styles;
 
 pub use styles::{Unseen, element_boxes, unseen_by_style};
@@ -41,7 +42,17 @@ const UA_EXTRA: &str = "select { display: inline-block; min-height: 1.2em; } \
      select option, select optgroup { display: none; } select option[selected] { display: block; } \
      button, select, input[type=button], input[type=submit], input[type=reset] { box-sizing: border-box; } \
      button, input, select { font: 13.3333px Arial, sans-serif; } textarea { font: 13.3333px monospace; } \
-     input[type=checkbox], input[type=radio] { appearance: auto; color: #0075ff; }";
+     input[type=checkbox], input[type=radio] { appearance: auto; color: #0075ff; width: 13px; \
+     height: 13px; margin: 3px 3px 3px 4px; padding: 0; border: 0; } \
+     input[type=radio] { margin: 3px 3px 0 5px; } \
+     input[type=color] { display: inline-block; width: 44px; height: 23px; padding: 1px 2px; \
+     border: 1px solid #767676; background-color: #e9e9ed; } \
+     input[type=range] { display: inline-block; width: 129px; height: 16px; margin: 2px; padding: 0; \
+     border: 0; background-color: transparent; } \
+     progress, meter { display: inline-block; width: 160px; height: 16px; background-color: #e9e9ed; } \
+     meter { width: 80px; } \
+     select:not([multiple]) { border: 1px solid #767676; border-radius: 3px; padding: 0 20px 0 4px; \
+     background: #fff url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23000' stroke-width='1.6'/%3E%3C/svg%3E\") no-repeat right 5px center; }";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {

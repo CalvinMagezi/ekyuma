@@ -11,12 +11,20 @@ use style::values::computed::font::LineHeight;
 use style::values::specified::box_::Appearance;
 use style_traits::ToCss as _;
 
+use crate::stand_ins::WIDTH_HINT;
+
 /// An inline element longer than this is left in its line: as a box of its own it could not
 /// break, and would push the text around it about.
 const MAX_BOXED_TEXT: usize = 40;
 
 /// `line-height: normal`, as a share of the font size. The compiled-in faces are all close to it.
 const NORMAL_LINE: f32 = 1.15;
+
+/// How wide a browser makes a text field, and a text area, that no style gives a width to, at the
+/// 13.333px it writes fields in.
+const FIELD_WIDTH: f32 = 177.0;
+const AREA_WIDTH: f32 = 176.0;
+const FIELD_FONT: f32 = 40.0 / 3.0;
 
 /// Elements that are drawn as one piece already.
 const WHOLE: &[&str] = &[
@@ -48,6 +56,7 @@ pub(crate) fn adjust(doc: &mut HtmlDocument) {
             bare_control: tag == "input" && styles.get_box().appearance == Appearance::None,
         };
         clamp_lines(node, &styles, &mut change);
+        field_width(doc, node, &styles, &mut change);
         if !WHOLE.contains(&tag) && styles.get_box().display.to_css_string() == "inline" {
             box_inline(doc, node, &styles, &mut change);
         }
@@ -111,6 +120,70 @@ fn clamp_lines(node: &Node, styles: &ComputedValues, change: &mut Change) {
         ("box-sizing", "content-box".to_owned()),
         ("overflow", "hidden".to_owned()),
     ]);
+}
+
+/// The engine makes every text field 300px wide, which wraps a row of them where a browser would
+/// not.
+fn field_width(doc: &HtmlDocument, node: &Node, styles: &ComputedValues, change: &mut Change) {
+    let Some(element) = node.element_data() else {
+        return;
+    };
+    let attr = |wanted: &str| {
+        element
+            .attrs()
+            .iter()
+            .find(|a| &*a.name.local == wanted)
+            .map(|a| a.value.as_str())
+    };
+    let width = match &*element.name.local {
+        "textarea" if attr("cols").is_none() => AREA_WIDTH,
+        "input" => match attr("type").map(str::to_ascii_lowercase).as_deref() {
+            None | Some("text" | "password" | "email" | "search" | "tel" | "url" | "number") => {
+                attr(WIDTH_HINT)
+                    .and_then(|w| w.parse().ok())
+                    .unwrap_or(FIELD_WIDTH)
+            }
+            _ => return,
+        },
+        _ => return,
+    };
+    if styles.get_position().width.to_css_string() != "auto" || stretched(doc, node, styles) {
+        return;
+    }
+    let width = width * styles.get_font().font_size.computed_size().px() / FIELD_FONT;
+    change.styles.extend([
+        ("width", format!("{width}px")),
+        ("box-sizing", "content-box".to_owned()),
+    ]);
+}
+
+/// Whether the box around this one decides how wide it is.
+fn stretched(doc: &HtmlDocument, node: &Node, styles: &ComputedValues) -> bool {
+    let Some(parent) = node
+        .parent
+        .and_then(|id| doc.get_node(id))
+        .and_then(Node::primary_styles)
+    else {
+        return false;
+    };
+    let display = parent.get_box().display.to_css_string();
+    if display.ends_with("grid") {
+        return true;
+    }
+    if !display.ends_with("flex")
+        || !parent
+            .get_position()
+            .flex_direction
+            .to_css_string()
+            .starts_with("column")
+    {
+        return false;
+    }
+    let mut align = styles.get_position().align_self.to_css_string();
+    if align == "auto" {
+        align = parent.get_position().align_items.to_css_string();
+    }
+    align == "normal" || align == "stretch"
 }
 
 /// The engine gives an inline element no margin, border or padding across, so links in a menu and

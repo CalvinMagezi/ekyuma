@@ -12,8 +12,14 @@
 - **Not drawn at all yet.** CSS counters inside `content`, more than one column, vertical writing,
   `filter`, `border-image` and `accent-color`.
 - **Measured sizes** (`getBoundingClientRect`) do not get those adjustments.
-- **Fields.** A `placeholder` is drawn by putting it in the field as grey text, and a closed `select`
-  by showing only its chosen option, without the arrow. Checkboxes and radios look unlike a browser's.
+- **Fields** (`ekyuma-render/src/stand_ins.rs`). Much of a field is said again rather than drawn: a
+  `placeholder` as grey text in the field, a date or time as plain text, a file field as a button
+  with no file name, `range`, `progress` and `meter` as filled bars with no handle. A closed `select`
+  shows only its chosen option. A page's styles for a browser's own parts of a field (slider track
+  and handle, file button) are not applied.
+- **Bold.** A face the page serves in one weight is not thickened when bold is asked for.
+- **Icons from a sprite** are copied into each `svg` that uses them. A sprite kept in another file is
+  not fetched.
 - **Fonts.** Liberation stands in for Arial, Helvetica, Times and Courier, with DejaVu Sans behind
   it for symbols, Arabic and Hebrew. A page that names another font gets the next one it lists,
   unless it serves the font itself. South and East Asian scripts, Ethiopic and newer emoji draw as

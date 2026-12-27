@@ -3,8 +3,7 @@
 
 use ekyuma_dom::Document;
 
-/// Grey, like a browser's field hint.
-const HINT_STYLE: &str = "color:#757575";
+use crate::stand_ins::{self, HINT_STYLE, add_style};
 
 /// A character none of the compiled-in fonts can draw: the scripts of South and East Asia and of
 /// Ethiopia, and newer emoji. The serif face has an empty shape for what it lacks, which would
@@ -202,15 +201,13 @@ pub(crate) fn html(document: &Document) -> String {
         if !textual || doc.attr(input, "value").is_some_and(|v| !v.is_empty()) {
             continue;
         }
-        let style = match doc.attr(input, "style") {
-            Some(s) => format!("{s};{HINT_STYLE}"),
-            None => HINT_STYLE.to_owned(),
-        };
         // A password field would draw the hint as dots.
         doc.set_attr(input, "type", "text");
         doc.set_attr(input, "value", &hint);
-        doc.set_attr(input, "style", &style);
+        add_style(&mut doc, input, HINT_STYLE);
     }
+
+    stand_ins::apply(&mut doc);
 
     doc.outer_html(doc.root())
 }

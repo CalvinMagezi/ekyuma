@@ -569,3 +569,75 @@ fn a_parent_is_styled_by_what_it_holds() {
     );
     assert_eq!(at(&s, 100, 25), [255, 0, 0]);
 }
+
+fn blue(p: &[u8]) -> bool {
+    p[2] > 180 && p[0] < 100 && p[1] < 180
+}
+
+#[test]
+fn an_icon_from_a_sprite_elsewhere_on_the_page_is_drawn() {
+    for href in ["href", "xlink:href"] {
+        let s = shot(
+            &format!(
+                "<body style='margin:0'><svg style='display:none'><symbol id='box' \
+                 viewBox='0 0 10 10'><rect width='10' height='10' fill='#f00'/></symbol></svg>\
+                 <svg width='40' height='40' style='display:block'><use {href}='#box'/></svg>"
+            ),
+            small(),
+        );
+        assert_eq!(at(&s, 20, 20), [255, 0, 0], "{href}");
+    }
+}
+
+#[test]
+fn symbols_that_name_each_other_do_not_grow_the_page_without_end() {
+    let s = shot(
+        "<svg style='display:none'><symbol id='a'><use href='#b'/></symbol>\
+         <symbol id='b'><use href='#a'/><use href='#a'/></symbol></svg><svg><use href='#a'/></svg>",
+        small(),
+    );
+    assert_eq!(s.width, 200);
+}
+
+#[test]
+fn progress_and_range_are_filled_as_far_as_their_value() {
+    for field in [
+        "<progress value='0.5'>half</progress>",
+        "<input type='range' value='50'>",
+    ] {
+        let s = shot(&format!("<body style='margin:0'>{field}"), wide());
+        let (first, last) = columns(&s, blue).expect("a filled part");
+        let filled = last - first;
+        assert!((55..=85).contains(&filled), "{field}: {first}..{last}");
+    }
+}
+
+#[test]
+fn a_text_field_is_as_wide_as_a_browser_makes_it_unless_the_page_says() {
+    let width = |html: &str| {
+        let s = shot(
+            &format!(
+                "<style>body{{margin:0}}input{{background:#f00;border:0;padding:0}}</style>{html}"
+            ),
+            wide(),
+        );
+        let (first, last) = columns(&s, red).expect("a red field");
+        last + 1 - first
+    };
+    assert_eq!(width("<input>"), 177);
+    assert_eq!(width("<input style='width:50px'>"), 50);
+    assert_eq!(
+        width("<div style='display:flex;flex-direction:column;width:300px'><input></div>"),
+        300
+    );
+}
+
+#[test]
+fn a_colour_field_shows_its_colour() {
+    let s = shot(
+        "<body style='margin:0'><input type='color' value='#ff0000'>",
+        wide(),
+    );
+    let (first, last) = columns(&s, red).expect("a swatch");
+    assert!(last - first >= 30, "{first}..{last}");
+}
