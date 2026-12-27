@@ -78,6 +78,8 @@ pub(crate) struct Branches {
     own: Option<String>,
     open: BTreeMap<String, Branch>,
     made: u32,
+    /// In a branch, the length of the event log when it was made.
+    log_from: Option<usize>,
 }
 
 /// Which process came back from [`Branches::fork`].
@@ -97,6 +99,10 @@ pub(crate) struct ToTrunk {
 impl Branches {
     pub(crate) fn own(&self) -> Option<&str> {
         self.own.as_deref()
+    }
+
+    pub(crate) fn log_from(&self) -> Option<usize> {
+        self.log_from
     }
 
     /// Make `count` branches of the lane as it is now. Returns once in the trunk, and once in each
@@ -143,6 +149,7 @@ impl Branches {
                     if let Some(tape) = tape {
                         tape.stop_writing();
                     }
+                    self.log_from = Some(session.events().events().len());
                     session.become_branch(&name, share);
                     return Forked::Copy(ToTrunk {
                         requests: BufReader::new(socket),

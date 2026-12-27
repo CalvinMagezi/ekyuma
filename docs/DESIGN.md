@@ -38,8 +38,8 @@ crypto library, and the operating system's windowing.
   and the trunk passes it to that copy over a private socket. The trunk stays as it was, so going back is
   closing a branch and making another. A copy holds what is in memory and nothing else: what was sent to a
   site is sent, open sockets stay with the trunk, and the request and byte budgets are shared out, never
-  doubled. `fork()` is the one `unsafe` call, in `ekyuma-fork`, made only while the process has one
-  thread. Not on macOS yet (`techdebt/branch-limits.md`).
+  doubled. `ekyuma-fork` holds the only `unsafe` code: `fork()`, made only while the process has one thread,
+  and the request that a copy be killed when the trunk is. Not on macOS yet (`techdebt/branch-limits.md`).
 - **Secrets as labels.** A label on a value that the network stack, the snapshot, the console and the log
   all honour. Script in the page that reads storage gets a redacted view.
 - **The event log is the recording.** One typed, append-only stream; replay is a fold over it.

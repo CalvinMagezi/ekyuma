@@ -93,8 +93,11 @@ pub enum Op {
         #[serde(default)]
         since: usize,
     },
-    /// End the branch named, or with no `branch`, the whole run.
-    Close,
+    /// End the branch named, or with no `branch`, the whole run. A branch answers with what it did
+    /// since it was made (`events`, as `log` gives them) and the allowance it did not use
+    /// (`returned`).
+    // With braces so that an unknown field is refused: a misspelt `branch` must not end the run.
+    Close {},
 }
 
 #[derive(Debug, Deserialize)]

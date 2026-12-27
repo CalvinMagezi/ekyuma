@@ -82,6 +82,7 @@ pub fn split() -> Result<Side, SplitError> {
     if !one_thread() {
         return Err(SplitError::Threads);
     }
+    let original_pid = nix::unistd::getpid();
     // SAFETY: `fork` is unsafe because the copy has only the calling thread, so a lock another
     // thread held would stay held in it for good. `one_thread` has just seen that there is no other
     // thread, and only this thread could start one.
@@ -99,6 +100,13 @@ pub fn split() -> Result<Side, SplitError> {
         }
         nix::unistd::ForkResult::Child => {
             drop(original);
+            // A host that kills the engine means the run to stop. A copy in the middle of a
+            // request would not notice for a while, and could still send a form, so the system
+            // is asked to end it with the original. The second look covers an original that was
+            // gone before the asking.
+            if !end_with_the_original() || nix::unistd::getppid() != original_pid {
+                std::process::exit(1);
+            }
             // A copy that could still write to the original's stdout would break its protocol, so
             // one that cannot be cut off ends here.
             if nix::unistd::dup2_stdin(&nothing).is_err()
@@ -109,6 +117,17 @@ pub fn split() -> Result<Side, SplitError> {
             Ok(Side::Copy(copy))
         }
     }
+}
+
+/// Ask the kernel to kill this process when the one it was copied from ends.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn end_with_the_original() -> bool {
+    use nix::libc;
+    // SAFETY: this option of `prctl` takes a signal number and no pointer, so it reads and writes
+    // no memory of ours.
+    #[allow(unsafe_code)]
+    let done = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
+    done == 0
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]

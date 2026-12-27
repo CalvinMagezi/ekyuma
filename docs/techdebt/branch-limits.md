@@ -9,10 +9,17 @@ side can see what the other does. What is not memory is not copied.
   form sent from two branches is sent twice. A one-use token (some CSRF tokens, payment or reset
   links) works in the first branch to use it and fails in the others. A step one branch takes on the
   site is there for the rest.
+- **Values a page made before branching**, and what it makes next. `Math.random` and
+  `crypto.randomUUID` carry on from the same state, so two branches can produce the same "unique" id. A
+  site that drops a repeated id as a resend would then keep only the first branch's submission.
 - **Open WebSockets** stay with the trunk. A branch's page is told its connection was lost (code 1006)
   and may open its own, as it would after a dropped connection.
 - **A recording** (`--record`) holds the trunk's answers only, so a replay cannot give a branch what it
   fetched while recording. Each branch writing its own file would close this.
+
+- **The log of a branch that dies.** `close` answers with what the branch did, but a branch that stops
+  by a limit or a fault takes its log with it, although what it sent was sent. Read `log` as you go
+  where that matters.
 
 **Shared out**
 
@@ -32,5 +39,7 @@ side can see what the other does. What is not memory is not copied.
 - A branch cannot be branched. Branch the trunk again, or ask for this when a flow needs it.
 - A branch cannot `sign_in`, because the three-try limit is counted per copy and branches would
   multiply it. Sign in on the trunk first. Typing a login with `fill_secret` still works.
+- A branch ends with `std::process::exit`, which runs the host program's exit handlers once per branch.
+  The `ekyuma` binary has none. A host that does would need the branch to end without them.
 - The `fork` op has no recorded transcript in `conformance/protocol/`, because the host replays those
   on macOS too. `crates/ekyuma-tool/tests/fork.rs` holds the shape.

@@ -384,6 +384,45 @@ fn no_branch_outlives_the_run() {
 }
 
 #[test]
+fn a_killed_run_stops_a_branch_in_the_middle_of_a_request() {
+    let mut w = Worker::start(&[], json!({"scripts": true}));
+    w.fork(1);
+    let pids = w.branch_pids();
+    // A page with a socket, then a wait that would hold the branch for half a minute.
+    w.open(Some("b1"), "/live");
+    w.look(Some("b1"));
+    let wait = json!({"id": 99, "branch": "b1", "op": "wait", "ms": 30000});
+    writeln!(w.stdin, "{wait}").unwrap();
+    w.stdin.flush().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    w.child.kill().unwrap();
+    w.child.wait().unwrap();
+    assert!(all_end(&pids), "the branch went on by itself");
+}
+
+#[test]
+fn closing_says_what_the_branch_did_and_a_misspelt_branch_closes_nothing() {
+    let mut w = Worker::start(&[], json!({}));
+    w.open(None, "/form");
+    w.fork(1);
+    w.act(Some("b1"), "button \"Save\"", json!({"type": "click"}));
+    for typo in [
+        json!({"op": "close", "brnach": "b1"}),
+        json!({"op": "close", "branches": ["b1"]}),
+    ] {
+        assert_eq!(w.code(None, typo), "bad_request");
+    }
+    let closed = w.ok(Some("b1"), json!({"op": "close"}));
+    let events = closed["events"].to_string();
+    assert!(events.contains("/save"), "{events}");
+    assert!(
+        !events.contains("/form"),
+        "only what the branch did: {events}"
+    );
+    w.ok(None, json!({"op": "snapshot"}));
+}
+
+#[test]
 fn a_recorded_run_keeps_the_trunk_only_and_a_played_one_still_branches() {
     let dir = std::env::temp_dir().join(format!("ekyuma-fork-tape-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

@@ -231,12 +231,18 @@ impl Lane {
                         .as_deref()
                         .filter(|name| Some(*name) != self.branches.own());
                     if let Some(name) = elsewhere {
-                        let closing = matches!(req.op, Op::Close);
+                        let closing = matches!(req.op, Op::Close {});
                         let session = self.session.as_mut();
                         self.branches.forward(&id, name, &line, closing, session)
-                    } else if matches!(req.op, Op::Close) {
-                        let result = match (self.branches.own(), &self.session) {
-                            (Some(_), Some(s)) => branches::unused(s.budget_unused()),
+                    } else if matches!(req.op, Op::Close {}) {
+                        // A branch takes its log with it, so its last answer says what it did
+                        // and what it did not spend.
+                        let result = match (self.branches.log_from(), &self.session) {
+                            (Some(from), Some(s)) => {
+                                let mut result = branches::unused(s.budget_unused());
+                                result["events"] = Value::Array(events_from(s, from));
+                                result
+                            }
                             _ => json!({}),
                         };
                         // Before the reply: a host told the run is closed finds no process left.
@@ -289,6 +295,16 @@ fn scrubbed(s: &Live, v: Value) -> Value {
         }
         other => other,
     }
+}
+
+/// The event log from entry `since`, as it is answered.
+fn events_from(s: &Live, since: usize) -> Vec<Value> {
+    let events = s.events().events();
+    events[since.min(events.len())..]
+        .iter()
+        .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+        .map(|v| scrubbed(s, v))
+        .collect()
 }
 
 fn handle(
@@ -404,17 +420,11 @@ fn handle(
             },
             None => err(id, "bad_request", NOT_A_NETWORK),
         },
-        Op::Log { since } => {
-            let events = s.events().events();
-            let from = since.min(events.len());
-            let list: Vec<Value> = events[from..]
-                .iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .map(|v| scrubbed(s, v))
-                .collect();
-            ok(id, json!({ "events": list, "next": events.len() }))
-        }
-        Op::Init { .. } | Op::Close | Op::Fork { .. } => unreachable!("handled above"),
+        Op::Log { since } => ok(
+            id,
+            json!({ "events": events_from(s, since), "next": s.events().events().len() }),
+        ),
+        Op::Init { .. } | Op::Close {} | Op::Fork { .. } => unreachable!("handled above"),
     }
 }
 
