@@ -63,7 +63,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
 
 /// Caps the process itself, so a lane that goes wrong stops instead of taking the machine with it.
 /// A limit that cannot be set is an error, never silently skipped.
-fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
+pub(crate) fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
     if let Some(secs) = cpu {
         rlimit::setrlimit(rlimit::Resource::CPU, secs, secs)
             .map_err(|e| format!("cpu limit: {e}"))?;
@@ -165,6 +165,12 @@ fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8) -> u8 {
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
 /// code instead of exiting, so a host decides how to leave its own process.
 pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
+    // `check [options] FILE...` runs check files instead: see `docs/TESTING_A_WEB_APP.md`.
+    let mut args = args.peekable();
+    if args.next_if(|a| a == "check").is_some() {
+        return crate::check::run(args);
+    }
+
     let (cpu, mem, tape, request, resident) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
@@ -199,6 +205,16 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         }
         // A second process could not be had, so this one is the lane.
     }
+    let limits = Limits {
+        max_request: Duration::from_secs(request),
+        ..Limits::default()
+    };
+    guarded(mem, || lane(tape.as_ref(), limits))
+}
+
+/// Runs a lane's work on a stack deep enough for nested page scripts, and keeps what a panic was
+/// working on out of its message.
+pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8) -> u8 {
     // A panic's message can quote what it was working on, which may be a page's text.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
@@ -206,11 +222,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         // Not `eprintln!`: it panics when nobody reads, and a panic in here ends the process.
         let _ = writeln!(stderr(), "ekyuma: internal fault at {place}");
     }));
-    let limits = Limits {
-        max_request: Duration::from_secs(request),
-        ..Limits::default()
-    };
-    let code = on_stack(stack_bytes(mem, taken_mb()), || lane(tape.as_ref(), limits));
+    let code = on_stack(stack_bytes(mem, taken_mb()), work);
     // The host that called this may have its own.
     std::panic::set_hook(before);
     code
