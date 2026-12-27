@@ -28,8 +28,9 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   lane on a large stack (256 MB, or an eighth of `--max-memory-mb`; the pages of it that are not used
   cost nothing). On x86-64 that holds about 4,600 functions inside one another or 9,700 brackets.
   A cap under 512 MB cannot spare it, and keeps the 8 MB stack a process starts with.
-  Past it the process still ends with a stack overflow, and so does a script that builds data some
-  hundred thousand levels deep and walks it. Close this when Boa bounds its own recursion.
+  Past it the lane ends with a stack overflow, and so does a script that builds data some
+  hundred thousand levels deep and walks it. The run goes on with a new lane (`lane-limits.md`), but that page cannot be read with
+  scripts on. Close this when Boa bounds its own recursion.
 - **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (works through the policy door, see `websocket-limits.md`; a host without sockets sees one that fails to open, with `error` then `close`), `EventSource`, workers and service
   workers do not.** Requests go through the policy door with the lane's cookie jar, text bodies only
   (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is enforced as in a browser, preflights included, with these differences: a preflight is
