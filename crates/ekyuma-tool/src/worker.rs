@@ -2,7 +2,7 @@
 //! subcommand of its own binary (so there is nothing separate to install).
 
 use crate::{Limits, TapeFile, serve_taped};
-use std::io::{BufReader, stdin, stdout};
+use std::io::{BufReader, Write, stderr, stdin, stdout};
 use std::path::Path;
 
 enum Parsed {
@@ -68,6 +68,43 @@ const MEMORY: rlimit::Resource = rlimit::Resource::AS;
 #[cfg(target_os = "android")]
 const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 
+/// The stack the lane is served on, or `None` to stay on the caller's. The script engine reads,
+/// compiles and walks code by recursion, so nesting costs stack: 144 functions inside one another
+/// overflow the 8 MB a process starts with, and the process dies with no reply. Only the pages of a
+/// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`, as
+/// does the heap the C library sets aside for a second thread (64 MB with glibc). So a capped lane
+/// takes an eighth, and one capped too tightly to spare that keeps the stack it was started with.
+fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
+    let most: u64 = if cfg!(target_pointer_width = "64") {
+        256
+    } else {
+        32
+    };
+    let mb = match mem_mb {
+        Some(cap) if cap < ROOMY_CAP_MB => return None,
+        Some(cap) => (cap / 8).min(most),
+        None => most,
+    };
+    Some((mb * 1024 * 1024) as usize)
+}
+
+const ROOMY_CAP_MB: u64 = 512;
+
+/// Runs `work` on a thread with `bytes` of stack. Where the system will not start one, or none is
+/// asked for, it runs on the caller's. A panic answers 101, as it does on the main thread.
+fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8 + Sync) -> u8 {
+    let Some(bytes) = bytes else { return work() };
+    std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .stack_size(bytes)
+            .spawn_scoped(scope, &work)
+        {
+            Ok(thread) => thread.join().unwrap_or(101),
+            Err(_) => work(),
+        }
+    })
+}
+
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
 /// `[--max-cpu-secs N] [--max-memory-mb N] [--record FILE | --replay FILE]` or `--version`. Exit code 2 means bad arguments or a
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
@@ -88,9 +125,23 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         eprintln!("ekyuma: {m}");
         return 2;
     }
+    // A panic's message can quote what it was working on, which may be a page's text.
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        // Not `eprintln!`: it panics when nobody reads, and a panic in here ends the process.
+        let _ = writeln!(stderr(), "ekyuma: internal fault at {place}");
+    }));
+    let code = on_stack(stack_bytes(mem), || lane(tape.as_ref()));
+    // The host that called this may have its own.
+    std::panic::set_hook(before);
+    code
+}
+
+fn lane(tape: Option<&(bool, String)>) -> u8 {
     let tape = match tape {
-        Some((true, path)) => TapeFile::record(Path::new(&path)).map(Some),
-        Some((false, path)) => TapeFile::replay(Path::new(&path)).map(Some),
+        Some((true, path)) => TapeFile::record(Path::new(path)).map(Some),
+        Some((false, path)) => TapeFile::replay(Path::new(path)).map(Some),
         None => Ok(None),
     };
     let tape = match tape {
@@ -108,5 +159,20 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
     ) {
         Ok(()) => 0,
         Err(_) => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stack_leaves_a_capped_lane_its_memory() {
+        let mb = |cap| stack_bytes(cap).map(|b| b / (1024 * 1024));
+        let wide = cfg!(target_pointer_width = "64");
+        assert_eq!(mb(Some(256)), None);
+        assert_eq!(mb(Some(512)), Some(if wide { 64 } else { 32 }));
+        assert_eq!(mb(Some(1536)), Some(if wide { 192 } else { 32 }));
+        assert_eq!(mb(None), Some(if wide { 256 } else { 32 }));
     }
 }
