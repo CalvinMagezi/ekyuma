@@ -45,13 +45,7 @@ pub fn from_png(png: &[u8]) -> Result<Pdf, RenderError> {
     while top < height {
         let mut end = (top + full).min(height);
         if end < height {
-            let lowest = (end - full / 8).max(top + 1);
-            let white = |y: &usize| plain(&rgb[(y - 1) * row..y * row]);
-            if let Some(below) = (lowest..=end).rev().find(white) {
-                // Up into the gap a little, so the next sheet does not start against its text.
-                let gap = (lowest..=below).rev().take_while(white).count();
-                end = below - (gap / 2).min(8);
-            }
+            end = gap(&rgb, row, (end - full / 8).max(top + 1), end).unwrap_or(end);
         }
         sheets.push((end - top, compressed(&rgb[top * row..end * row], width)?));
         top = end;
@@ -62,8 +56,27 @@ pub fn from_png(png: &[u8]) -> Result<Pdf, RenderError> {
     })
 }
 
-fn plain(row: &[u8]) -> bool {
-    row.chunks_exact(3).all(|p| p == &row[..3])
+/// Where to cut between the rows `lowest` and `end`, so as to miss the text. A row of one colour is
+/// a gap. A page with a sidebar or a border down its side has none, so there a stretch of rows that
+/// are all alike will do.
+fn gap(rgb: &[u8], row: usize, lowest: usize, end: usize) -> Option<usize> {
+    /// Fewer rows alike than this may be the straight strokes of letters.
+    const ALIKE: usize = 6;
+    let line = |y: usize| &rgb[(y - 1) * row..y * row];
+    let plain = |y: &usize| line(*y).chunks_exact(3).all(|p| p == &line(*y)[..3]);
+    if let Some(below) = (lowest..=end).rev().find(plain) {
+        // Up into the gap a little, so the next sheet does not start against its text.
+        let rows = (lowest..=below).rev().take_while(plain).count();
+        return Some(below - (rows / 2).min(8));
+    }
+    let mut alike = 1;
+    for y in (lowest.max(2)..=end).rev() {
+        alike = if line(y) == line(y - 1) { alike + 1 } else { 1 };
+        if alike == ALIKE {
+            return Some(y - 1 + ALIKE / 2);
+        }
+    }
+    None
 }
 
 /// The rows as a PDF reads them: the data of a PNG of them, which a PDF can unpack by itself.
@@ -200,9 +213,30 @@ mod tests {
     }
 
     #[test]
+    fn a_line_down_the_side_does_not_hide_the_gaps() {
+        // Text in twelve rows of every twenty, no two rows of it alike, and a border down the left.
+        let (width, height) = (100u32, 300u32);
+        let mut pixels = vec![255; (width * height * 4) as usize];
+        for y in 0..height {
+            let at = (y * width * 4) as usize;
+            pixels[at..at + 3].fill(0);
+            if y % 20 < 12 {
+                let x = 4 * (10 + y % 20) as usize;
+                pixels[at + x..at + x + 3].fill(0);
+            }
+        }
+        let pdf = from_png(&crate::encode(&pixels, width, height).unwrap()).unwrap();
+        let mut top = 0;
+        for tall in &heights(&pdf)[..pdf.pages - 1] {
+            top += tall;
+            assert!(top % 20 >= 12, "cut through a line at row {top}");
+        }
+    }
+
+    #[test]
     fn every_entry_of_the_table_points_at_its_object() {
         let pdf = from_png(&picture(100, 300, 0..300)).unwrap();
-        assert_eq!(heights(&pdf), [141, 141, 18]);
+        assert_eq!(heights(&pdf), [139, 139, 22]);
         let find = |needle: &[u8]| {
             pdf.bytes
                 .windows(needle.len())
