@@ -518,7 +518,7 @@ class EventTarget {
       if (documents.has(p)) throw new Error('NoModificationAllowedError: a document holds one element');
       this.replaceWith(...readAs(p, v));
     }
-    get innerText() { return this.textContent; }
+    get innerText() { return renderedText(this); }
     set innerText(v) { this.textContent = v; }
     matches(s) { return N('matches', this.__id, String(s)); }
     closest(s) { return wrap(N('closest', this.__id, String(s))); }
@@ -564,6 +564,51 @@ class EventTarget {
     });
   }
   Object.defineProperty(Element.prototype, 'text', { get() { return this.textContent; }, set(v) { this.textContent = v; }, configurable: true });
+  // The text as it is laid out: without what is not shown, a line for each block. An element that
+  // is not shown itself answers with all its text, as in a browser. Walked with a list of its own,
+  // since a page can nest deeper than the engine lets a function call itself.
+  function renderedText(root) {
+    const own = boxOf(root);
+    if (!root.isConnected || !own || own.display === 'none') return root.textContent;
+    let out = '';
+    let owed = 0;
+    const add = (raw, kept) => {
+      let text = raw;
+      if (!kept && (out === '' || owed || out.endsWith('\n') || out.endsWith(' '))) text = text.replace(/^ /, '');
+      if (text === '') return;
+      if (owed && out !== '') out = (out.endsWith(' ') ? out.slice(0, -1) : out) + '\n'.repeat(owed);
+      owed = 0;
+      out += text;
+    };
+    const closed = (el) => el.localName === 'details' && !el.hasAttribute('open');
+    // What is still to be done, the next last: a node, or the end of one.
+    const todo = [];
+    const enter = (el, seen, kept) => {
+      const inside = el.childNodes;
+      for (let i = inside.length - 1; i >= 0; i--) {
+        if (inside[i].nodeType !== 1 && closed(el)) continue;
+        todo.push([inside[i], seen, kept]);
+      }
+    };
+    enter(root, own.visible, /^(pre|textarea)$/.test(root.localName));
+    while (todo.length) {
+      const [node, seen, kept] = todo.pop();
+      if (typeof node === 'number') { owed = Math.max(owed, node); continue; }
+      if (node === '\t') { add('\t', true); continue; }
+      if (node.nodeType === 3) { if (seen) add(kept ? node.data : node.data.replace(/[ \t\n\r\f]+/g, ' '), kept); continue; }
+      if (node.nodeType !== 1 || /^(script|style|template|noscript)$/.test(node.localName)) continue;
+      if (node.localName === 'br') { add('\n', true); continue; }
+      const box = boxOf(node);
+      const display = box ? box.display : '';
+      if (display === 'none') continue;
+      const lines = node.localName === 'p' ? 2 : /^(block|flex|grid|list-item|table|table-row|table-caption)$/.test(display) ? 1 : 0;
+      if (lines) { owed = Math.max(owed, lines); todo.push([lines]); }
+      else if (display === 'table-cell' && node.nextElementSibling) todo.push(['\t']);
+      enter(node, !box || box.visible, kept || node.localName === 'pre' || node.localName === 'textarea');
+    }
+    return out.endsWith(' ') ? out.slice(0, -1) : out;
+  }
+
   // Only a custom element's class may construct one, through its `super()`.
   class HTMLElement extends Element {
     constructor() {
@@ -573,11 +618,46 @@ class EventTarget {
     }
   }
   const upgraded = (node) => { if (custom) custom.walk(node, custom.upgrade); return node; };
-  // A form is valid unless one of the custom elements in it has said it is not.
-  const allValid = (form) => {
-    const wrong = custom ? custom.invalid(form) : [];
-    for (const element of wrong) element.dispatchEvent(new g.Event('invalid', { cancelable: true }));
-    return wrong.length === 0;
+  // Constraint validation. The host knows the rules (`validity.rs`); only what a page said with
+  // `setCustomValidity` is kept here.
+  const complaints = new WeakMap();
+  const FAULTS = ['valueMissing', 'typeMismatch', 'patternMismatch', 'tooLong', 'tooShort', 'rangeUnderflow', 'rangeOverflow', 'stepMismatch', 'badInput', 'customError'];
+  const WHY = { __proto__: null, valueMissing: 'Please fill out this field.', typeMismatch: 'Please enter a value of the right kind.', patternMismatch: 'Please match the requested format.', tooShort: 'Please lengthen this text.', rangeUnderflow: 'Value is too low.', rangeOverflow: 'Value is too high.', stepMismatch: 'Please enter a valid step of the value.' };
+  const judged = (el) => ek('faults', el.__id);
+  const validityOf = (el) => {
+    const found = judged(el);
+    const state = {};
+    for (const f of FAULTS) state[f] = false;
+    if (found) for (const f of found) state[f] = true;
+    state.customError = found !== null && complaints.has(el);
+    state.valid = !state.customError && (found === null || found.length === 0);
+    return state;
+  };
+  const complaintOf = (el) => {
+    const found = judged(el);
+    if (found === null) return '';
+    return complaints.get(el) || (found.length ? WHY[found[0]] || 'Invalid value.' : '');
+  };
+  const unfit = (el) => { const found = judged(el); return found !== null && (found.length > 0 || complaints.has(el)); };
+  // The controls of a form, and the custom elements in it, that would stop it being sent. Each is
+  // told so, as a browser tells it.
+  const invalidIn = (form) => {
+    const wrong = [];
+    for (const el of form.elements) if (/^(input|select|textarea|button)$/.test(el.localName) && unfit(el)) wrong.push(el);
+    if (custom) wrong.push(...custom.invalid(form));
+    const heard = wrong.filter((el) => el.dispatchEvent(new g.Event('invalid', { cancelable: true })));
+    return { wrong, heard };
+  };
+  const allValid = (form) => invalidIn(form).wrong.length === 0;
+  // Whether a browser would refuse to send this form, saying why in the log when it would.
+  const holdsBack = (form, submitter) => {
+    if (form.hasAttribute('novalidate') || (submitter && submitter.hasAttribute('formnovalidate'))) return false;
+    const { wrong } = invalidIn(form);
+    if (!wrong.length) return false;
+    const first = wrong[0];
+    const named = first.getAttribute('name') || first.getAttribute('id') || first.getAttribute('type') || first.localName;
+    N('log', 'held', 'the form was not sent: "' + named + '": ' + (complaintOf(first) || first.validationMessage || 'Invalid value.'));
+    return true;
   };
   // Every member answers for the document it is asked of: the page's own, or one made beside it.
   const childNamed = (d, name) => { const root = d.documentElement; return root ? root.children.find((c) => c.localName === name) || null : null; };
@@ -1341,7 +1421,16 @@ class EventTarget {
     def(Node.prototype, 'baseURI', { get() { return N('base'); } });
     def(E, 'outerText', { get() { return this.innerText; }, set(v) { this.textContent = v; } });
 
-    // Fields: the selection is remembered, validation always passes (the server judges the form).
+    const validation = (proto) => {
+      def(proto, 'checkValidity', { value() { if (!unfit(this)) return true; this.dispatchEvent(new g.Event('invalid', { cancelable: true })); return false; } });
+      def(proto, 'reportValidity', { value() { return this.checkValidity(); } });
+      def(proto, 'setCustomValidity', { value(message) { const said = String(message); if (said) complaints.set(this, said); else complaints.delete(this); } });
+      def(proto, 'validity', { get() { return validityOf(this); } });
+      def(proto, 'validationMessage', { get() { return complaintOf(this); } });
+      def(proto, 'willValidate', { get() { return judged(this) !== null; } });
+    };
+
+    // Fields: the selection is remembered.
     const sel = new WeakMap();
     const selOf = (el) => { let m = sel.get(el); if (!m) sel.set(el, (m = { s: null, e: null, d: 'none' })); return m; };
     const len = (el) => String(el.value || '').length;
@@ -1353,12 +1442,7 @@ class EventTarget {
       def(proto, 'setSelectionRange', { value(a, b, d) { const m = selOf(this); m.s = num(a); m.e = num(b); m.d = d || 'none'; } });
       def(proto, 'select', { value() { const m = selOf(this); m.s = 0; m.e = len(this); } });
       def(proto, 'setRangeText', { value(text, a, b) { const v = String(this.value || ''); const m = selOf(this); const s = a === undefined ? (m.s === null ? v.length : m.s) : num(a); const e = b === undefined ? (m.e === null ? v.length : m.e) : num(b); this.value = v.slice(0, s) + String(text) + v.slice(e); m.s = m.e = s + String(text).length; } });
-      def(proto, 'checkValidity', { value() { return true; } });
-      def(proto, 'reportValidity', { value() { return true; } });
-      def(proto, 'setCustomValidity', { value() {} });
-      def(proto, 'validity', { get() { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; } });
-      def(proto, 'validationMessage', { get() { return ''; } });
-      def(proto, 'willValidate', { get() { return !this.disabled; } });
+      validation(proto);
       def(proto, 'labels', { get() { const id = this.getAttribute('id'); const out = id ? document.querySelectorAll('label[for="' + id + '"]') : []; const p = this.closest('label'); if (p) out.push(p); return out; } });
       for (const a of ['min', 'max', 'step', 'pattern', 'autocomplete']) def(proto, a, { get() { return this.getAttribute(a) || ''; }, set(v) { this.setAttribute(a, String(v)); } });
       def(proto, 'maxLength', { get() { const v = this.getAttribute('maxlength'); return v === null ? -1 : num(v); }, set(v) { this.setAttribute('maxlength', String(v)); } });
@@ -1390,19 +1474,14 @@ class EventTarget {
     for (const name of ['HTMLButtonElement', 'HTMLSelectElement', 'HTMLFieldSetElement', 'HTMLOutputElement']) {
       const proto = g[name] && g[name].prototype;
       if (!proto) continue;
-      def(proto, 'checkValidity', { value() { return true; } });
-      def(proto, 'reportValidity', { value() { return true; } });
-      def(proto, 'setCustomValidity', { value() {} });
-      def(proto, 'validity', { get() { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; } });
-      def(proto, 'validationMessage', { get() { return ''; } });
-      def(proto, 'willValidate', { get() { return !this.disabled; } });
+      validation(proto);
     }
     const form = g.HTMLFormElement && g.HTMLFormElement.prototype;
     if (form) {
       def(form, 'encType', { get() { return this.getAttribute('enctype') || 'application/x-www-form-urlencoded'; } });
       def(form, 'checkValidity', { value() { return allValid(this); } });
       def(form, 'reportValidity', { value() { return allValid(this); } });
-      def(form, 'requestSubmit', { value(submitter) { if (firing.has(this.__id)) return; const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (!tell(this, ev)) this.submit(); } });
+      def(form, 'requestSubmit', { value(submitter) { if (firing.has(this.__id) || holdsBack(this, submitter)) return; const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (!tell(this, ev)) this.submit(); } });
     }
 
     // The document: what is true of a page that is loaded, visible and has no layout.
@@ -1962,16 +2041,55 @@ class EventTarget {
       resolvedOptions() { return { locale: 'en', calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }; }
       static supportedLocalesOf() { return ['en']; }
     }
+    // English numbers, as `en-US` writes them. Other locales are not told apart.
+    const SYMBOLS = { __proto__: null, USD: '$', EUR: '€', GBP: '£', JPY: '¥', INR: '₹', KRW: '₩', VND: '₫', ILS: '₪', CNY: 'CN¥', CAD: 'CA$', AUD: 'A$', NZD: 'NZ$', HKD: 'HK$', MXN: 'MX$', BRL: 'R$', TWD: 'NT$', XAF: 'FCFA', XCD: 'EC$' };
+    const PLACES = { __proto__: null, BIF: 0, CLP: 0, DJF: 0, GNF: 0, ISK: 0, JPY: 0, KMF: 0, KRW: 0, PYG: 0, RWF: 0, UGX: 0, VND: 0, VUV: 0, XAF: 0, XOF: 0, XPF: 0, BHD: 3, IQD: 3, JOD: 3, KWD: 3, LYD: 3, OMR: 3, TND: 3 };
+    const halfUp = (n, places) => {
+      const written = String(n);
+      return written.includes('e') ? n : Number(Math.round(Number(written + 'e' + places)) + 'e-' + places);
+    };
+    const UNITS = { __proto__: null, byte: ' byte', kilobyte: ' kB', megabyte: ' MB', gigabyte: ' GB', terabyte: ' TB', percent: '%', kilometer: ' km', meter: ' m', mile: ' mi', kilogram: ' kg', gram: ' g', second: ' sec', minute: ' min', hour: ' hr', celsius: '°C', fahrenheit: '°F', 'kilometer-per-hour': ' km/h' };
+    const thousands = (digits) => digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
     class NumberFormat {
       constructor(_l, o) { this.o = o || {}; }
-      format(n) {
-        const o = this.o; const max = o.maximumFractionDigits !== undefined ? o.maximumFractionDigits : (o.style === 'currency' ? 2 : 3);
-        const min = o.minimumFractionDigits !== undefined ? o.minimumFractionDigits : (o.style === 'currency' ? 2 : 0);
-        let s = Number(n).toFixed(Math.max(min, Math.min(max, 20)));
-        if (s.includes('.')) { let [i, f] = s.split('.'); while (f.length > min && f.endsWith('0')) f = f.slice(0, -1); s = f.length ? i + '.' + f : i; }
-        const neg = s.startsWith('-'); if (neg) s = s.slice(1);
-        const [i, f] = s.split('.'); const grouped = o.useGrouping === false ? i : i.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-        return (neg ? '-' : '') + (o.style === 'currency' ? (o.currency || '') + ' ' : '') + grouped + (f ? '.' + f : '') + (o.style === 'percent' ? '%' : '');
+      format(value) {
+        const o = this.o;
+        let n = Number(value);
+        if (Number.isNaN(n)) return 'NaN';
+        const money = o.style === 'currency';
+        const code = money ? String(o.currency || '').toUpperCase() : '';
+        const percent = o.style === 'percent';
+        if (percent) n *= 100;
+        const neg = n < 0 || Object.is(n, -0);
+        n = Math.abs(n);
+        let scale = '';
+        let places = money ? (PLACES[code] === undefined ? 2 : PLACES[code]) : percent ? 0 : 3;
+        let least = money ? places : 0;
+        if (o.notation === 'compact' && Number.isFinite(n)) {
+          let at = 0;
+          while (at < 4 && Math.round(n) >= 1000) { n /= 1000; at += 1; }
+          scale = ['', 'K', 'M', 'B', 'T'][at];
+          places = n < 10 ? 1 : 0;
+          least = 0;
+        }
+        if (o.maximumFractionDigits !== undefined) { places = Number(o.maximumFractionDigits); least = Math.min(least, places); }
+        if (o.minimumFractionDigits !== undefined) { least = Number(o.minimumFractionDigits); places = Math.max(places, least); }
+        let body;
+        if (!Number.isFinite(n)) body = '∞';
+        else {
+          let [i, f = ''] = halfUp(n, Math.min(places, 20)).toFixed(Math.min(places, 20)).split('.');
+          while (f.length > least && f.endsWith('0')) f = f.slice(0, -1);
+          while (i.length < (o.minimumIntegerDigits || 1)) i = '0' + i;
+          body = (o.useGrouping === false ? i : thousands(i)) + (f ? '.' + f : '') + scale;
+        }
+        const zero = !/[1-9∞]/.test(body);
+        const sign = neg && !zero && o.signDisplay !== 'never' ? '-' : (o.signDisplay === 'always' || (o.signDisplay === 'exceptZero' && !zero)) ? '+' : '';
+        if (money) {
+          const symbol = o.currencyDisplay === 'code' ? undefined : SYMBOLS[code];
+          return sign + (symbol === undefined ? code + '\u00a0' : symbol) + body;
+        }
+        const unit = o.style === 'unit' ? String(o.unit) : '';
+        return sign + body + (percent ? '%' : unit ? (UNITS[unit] === undefined ? ' ' + unit : UNITS[unit]) : '');
       }
       formatToParts(n) { return [{ type: 'literal', value: this.format(n) }]; }
       resolvedOptions() { return { locale: 'en', numberingSystem: 'latn' }; }
@@ -1979,7 +2097,23 @@ class EventTarget {
     }
     class Collator { constructor(_l, o) { this.o = o || {}; } compare(a, b) { a = String(a); b = String(b); if (this.o.sensitivity === 'base' || this.o.sensitivity === 'accent') { a = a.toLowerCase(); b = b.toLowerCase(); } return a < b ? -1 : a > b ? 1 : 0; } resolvedOptions() { return { locale: 'en' }; } static supportedLocalesOf() { return ['en']; } }
     class PluralRules { select(n) { return n === 1 ? 'one' : 'other'; } resolvedOptions() { return { locale: 'en' }; } static supportedLocalesOf() { return ['en']; } }
-    class RelativeTimeFormat { format(v, u) { const a = Math.abs(v); const unit = String(u).replace(/s$/, '') + (a === 1 ? '' : 's'); return v < 0 ? a + ' ' + unit + ' ago' : 'in ' + a + ' ' + unit; } static supportedLocalesOf() { return ['en']; } }
+    class RelativeTimeFormat {
+      constructor(_l, o) { this.o = o || {}; }
+      format(v, u) {
+        v = Number(v);
+        const one = String(u).replace(/s$/, '');
+        if (this.o.numeric === 'auto' && Math.abs(v) <= 1 && Number.isInteger(v)) {
+          if (v === 0) return one === 'second' ? 'now' : one === 'day' ? 'today' : 'this ' + one;
+          if (one === 'day') return v < 0 ? 'yesterday' : 'tomorrow';
+          if (/^(week|month|quarter|year)$/.test(one)) return (v < 0 ? 'last ' : 'next ') + one;
+        }
+        const a = Math.abs(v);
+        const unit = one + (a === 1 ? '' : 's');
+        const said = new NumberFormat().format(a);
+        return v < 0 || Object.is(v, -0) ? said + ' ' + unit + ' ago' : 'in ' + said + ' ' + unit;
+      }
+      static supportedLocalesOf() { return ['en']; }
+    }
     class ListFormat { constructor(_l, o) { this.o = o || {}; } format(l) { l = [...l]; const w = this.o.type === 'disjunction' ? 'or' : 'and'; return l.length < 3 ? l.join(' ' + w + ' ') : l.slice(0, -1).join(', ') + ', ' + w + ' ' + l[l.length - 1]; } static supportedLocalesOf() { return ['en']; } }
     class Segmenter { segment(s) { const out = Array.from(String(s)).map((c, i) => ({ segment: c, index: i, input: s })); return out; } static supportedLocalesOf() { return ['en']; } }
     // Boa has no locale data: Date's locale methods would print the long `toString` form. These give
@@ -2015,6 +2149,8 @@ class EventTarget {
     Object.defineProperty(dp, 'toLocaleTimeString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : clock12(this, o || {}); } });
     Object.defineProperty(dp, 'toLocaleDateString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}); } });
     Object.defineProperty(dp, 'toLocaleString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}) + ', ' + clock12(this, o || {}); } });
+    Object.defineProperty(Number.prototype, 'toLocaleString', { configurable: true, writable: true, value(l, o) { return new NumberFormat(l, o).format(Number.prototype.valueOf.call(this)); } });
+    Object.defineProperty(BigInt.prototype, 'toLocaleString', { configurable: true, writable: true, value() { const text = String(BigInt.prototype.valueOf.call(this)); return text[0] === '-' ? '-' + thousands(text.slice(1)) : thousands(text); } });
     g.Intl = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
   }
   // Deterministic Math.random: the seed is a run input.
@@ -2204,6 +2340,8 @@ class EventTarget {
       base: () => ek('base'),
       error: (m) => { ek('error', m); },
       node: (id) => wrap(id),
+      modal: (el, open) => { ek('modal', el.__id, open); },
+      holdsBack: (form, submitter) => holdsBack(form, submitter),
       dialog: (kind, message) => ek('dialog', kind, message),
       accepts: () => ek('accepts'),
     },

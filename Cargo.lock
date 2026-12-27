@@ -861,6 +861,7 @@ dependencies = [
  "ekyuma-net",
  "encoding_rs",
  "html5ever",
+ "regress",
  "url",
 ]
 

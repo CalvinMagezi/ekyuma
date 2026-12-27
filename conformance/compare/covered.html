@@ -1,0 +1,5 @@
+<!doctype html><html lang="en"><title>Covered controls</title>
+<style>#banner{position:fixed;left:0;right:0;bottom:0;top:0;background:rgba(0,0,0,.5)}</style>
+<h1>Covered controls</h1>
+<button onclick="console.log('pressed under the overlay')">Checkout</button>
+<div id="banner"><p>Accept cookies to go on</p><button onclick="document.getElementById('banner').remove(); console.log('accepted')">Accept</button></div>

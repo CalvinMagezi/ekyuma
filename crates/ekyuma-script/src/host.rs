@@ -103,6 +103,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                 | "clone"
                 | "qs"
                 | "setchecked"
+                | "modal"
                 | "keep"
                 | "nav"
                 | "pushstate"
@@ -734,6 +735,31 @@ fn dispatch(
             list.push(JsValue::from(b.visible));
             list.push(string(&b.position));
             Ok(boa_engine::object::builtins::JsArray::from_iter(list, ctx).into())
+        }
+        "faults" => {
+            let n = node(args, 1, st)?;
+            let held = |id: NodeId| {
+                let value = st.values.get(&id.0).filter(|v| *v != crate::UNSET);
+                ekyuma_dom::Held {
+                    value: value.cloned(),
+                    checked: st.checked.get(&id.0).copied(),
+                    files: st.files.get(&id.0).map_or(0, Vec::len),
+                    secret: st.secret_fields.contains_key(&id.0),
+                }
+            };
+            Ok(match ekyuma_dom::faults(&st.doc, n, &held) {
+                Some(list) => JsArray::from_iter(list.into_iter().map(string), ctx).into(),
+                None => JsValue::null(),
+            })
+        }
+        // The page says which dialog is modal, or with `false` which one closed.
+        "modal" => {
+            let n = node(args, 1, st)?;
+            st.modals.retain(|m| *m != n.0);
+            if args.get(2).is_some_and(JsValue::to_boolean) && st.modals.len() < 64 {
+                st.modals.push(n.0);
+            }
+            Ok(JsValue::undefined())
         }
         "getchecked" => {
             let n = node(args, 1, st)?;

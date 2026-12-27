@@ -41,6 +41,10 @@ pub struct Problems {
     pub unsupported: Vec<Said>,
     /// Answers of 400 and above, requests that got none, and requests that were refused.
     pub requests: Vec<Broken>,
+    /// Why what went wrong may be this engine's own limit and not the app's bug, in plain words.
+    /// Empty says nothing pointed at the engine, not that the app is at fault.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub may_be_ekyuma: Vec<String>,
     /// How many more were seen after a list was full, repeats counted.
     pub left_out: usize,
 }
@@ -70,7 +74,8 @@ impl Problems {
                 Event::Console { level, text } => {
                     let list = match level.as_str() {
                         "error" => &mut found.errors,
-                        "warn" => &mut found.warnings,
+                        // `held`: the engine did not send a form a browser would not send.
+                        "warn" | "held" => &mut found.warnings,
                         "unsupported" => &mut found.unsupported,
                         _ => continue,
                     };
@@ -88,7 +93,21 @@ impl Problems {
                 _ => {}
             }
         }
+        found.may_be_ekyuma = found.engine_limits();
         found
+    }
+
+    fn engine_limits(&self) -> Vec<String> {
+        let mut why: Vec<String> = self.unsupported.iter().map(|s| s.text.clone()).collect();
+        for said in &self.errors {
+            let Some(reason) = read_error(&said.text) else {
+                continue;
+            };
+            if !why.contains(&reason) {
+                why.push(reason);
+            }
+        }
+        why
     }
 
     /// Nothing an app should be blamed for: no errors and no broken requests.
@@ -123,8 +142,91 @@ impl Problems {
     }
 }
 
+/// Parts of the web this engine does not have. A page that names one is stopped by the engine,
+/// not by its own mistake. Take a line out when the engine gains it.
+const LACKS: &[&str] = &[
+    "AudioContext",
+    "Audio",
+    "DOMMatrix",
+    "DataTransfer",
+    "ElementInternals",
+    "EventSource",
+    "FontFace",
+    "ImageData",
+    "MediaRecorder",
+    "MediaSource",
+    "Notification",
+    "OffscreenCanvas",
+    "Path2D",
+    "SharedWorker",
+    "SpeechSynthesisUtterance",
+    "XMLSerializer",
+    "speechSynthesis",
+];
+
+/// What an uncaught error says about whose fault it is, when it says anything.
+fn read_error(text: &str) -> Option<String> {
+    let first = text.lines().next().unwrap_or(text);
+    if let Some(named) = first.split(" is not defined").next()
+        && named.len() < first.len()
+        && let Some(name) = named.rsplit(' ').next()
+        && LACKS.contains(&name)
+    {
+        return Some(format!("the page uses {name}, which Ekyuma does not have"));
+    }
+    // A script that could not be read says where by line and `col`, which a page's own
+    // `JSON.parse` does not.
+    if first.contains("SyntaxError: ") && first.contains(", col ") {
+        return Some(
+            "a script could not be read. If another browser runs it, this is Ekyuma's JavaScript \
+             engine"
+                .to_owned(),
+        );
+    }
+    // What calling something that is not there looks like. So does an ordinary bug.
+    let engines_own = first.ends_with("WebAssembly is not available")
+        || first
+            .split_once("TypeError: ")
+            .and_then(|(_, said)| said.split_once(" is not available"))
+            .is_some_and(|(name, _)| !name.contains(' '));
+    if engines_own
+        || (first.contains("TypeError: ")
+            && (first.contains("not a callable function")
+                || first.contains("cannot convert 'null' or 'undefined' to object")))
+    {
+        return Some(
+            "a script stopped on a function or value that was not there. This may be the app's \
+             own bug or something Ekyuma lacks, so check it in another browser"
+                .to_owned(),
+        );
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_failure_that_may_be_the_engines_own_says_so() {
+        let found = Problems::read(&[
+            console("error", "ReferenceError: Path2D is not defined (a.js:1:1)"),
+            console("error", "ReferenceError: myOwnThing is not defined"),
+            console("unsupported", "a frame, whose page is not loaded"),
+        ]);
+        assert_eq!(
+            found.may_be_ekyuma,
+            [
+                "a frame, whose page is not loaded",
+                "the page uses Path2D, which Ekyuma does not have",
+            ]
+        );
+        let own = Problems::read(&[
+            console("error", "Error: the total is wrong"),
+            console("error", "Error: Seat 4A is not available"),
+            console("error", "SyntaxError: expected value at line 1 column 1"),
+        ]);
+        assert!(own.may_be_ekyuma.is_empty());
+    }
+
     use super::*;
 
     fn console(level: &str, text: &str) -> Event {

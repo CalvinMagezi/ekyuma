@@ -1206,6 +1206,13 @@ impl<R: Resolve> Session<R> {
         submitter: Option<NodeId>,
     ) -> Result<Outcome, ActError> {
         if self.runtime.is_none() {
+            let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+            let refused =
+                form::held_back(&page.document, form, submitter, &self.typed, &self.attached);
+            if let Some(why) = refused {
+                self.console("held", &why);
+                return Ok(self.outcome(false));
+            }
             return self.submit(form, submitter);
         }
         self.feed_runtime();

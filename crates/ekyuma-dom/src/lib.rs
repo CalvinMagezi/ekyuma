@@ -12,6 +12,7 @@ mod parse;
 mod select;
 mod shadow;
 mod sheets;
+mod validity;
 
 pub use dom::{Document, Element, Namespace, NodeId, NodeKind};
 pub use edit::{EditError, MAX_NODES};
@@ -23,3 +24,4 @@ pub use page::{
 };
 pub use parse::{MAX_DEPTH, ParseError, parse_html};
 pub use select::{AsWritten, FieldState, Selector, SelectorError};
+pub use validity::{Held, faults};

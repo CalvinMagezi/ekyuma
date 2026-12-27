@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use blitz_html::HtmlDocument;
 use ekyuma_dom::{Document, ElementBox, NodeId};
+use style::computed_values::pointer_events::T as PointerEvents;
 use style::computed_values::visibility::T as Visibility;
 use style::values::specified::ui::CursorKind;
 use style_traits::ToCss as _;
@@ -31,6 +32,8 @@ pub struct Unseen {
     /// Where the pointer turns into a hand: the outermost element that does it. A page says this of
     /// what it means to be clicked, whatever tag it is.
     pub pointer: HashSet<NodeId>,
+    /// Where `pointer-events: none` lets a click pass through.
+    pub dead: HashSet<NodeId>,
     /// Stylesheets the page names that could not be had.
     pub missing: u32,
 }
@@ -44,10 +47,11 @@ pub fn unseen_by_style(
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Option<Unseen>, RenderError> {
     laid_out(document, base_url, fetch, None, |doc, ids, missing| {
-        let (hidden, pointer) = collect(doc, ids);
+        let (hidden, pointer, dead) = collect(doc, ids);
         Unseen {
             hidden,
             pointer,
+            dead,
             missing,
         }
     })
@@ -358,8 +362,11 @@ fn imports(css: &str, base: &Url) -> Vec<String> {
         .collect()
 }
 
-fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> (HashSet<NodeId>, HashSet<NodeId>) {
+type Sets = (HashSet<NodeId>, HashSet<NodeId>, HashSet<NodeId>);
+
+fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> Sets {
     let (mut hidden, mut pointer) = (HashSet::new(), HashSet::new());
+    let mut dead = HashSet::new();
     let mut stack = vec![(doc.root_element().id, false, false)];
     while let Some((id, mut gone, mut hand)) = stack.pop() {
         let Some(node) = doc.get_node(id) else {
@@ -376,6 +383,10 @@ fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> (HashSet<NodeId>, HashSet<Node
             let pointing = styles
                 .as_ref()
                 .is_some_and(|s| s.get_inherited_ui().cursor.keyword == CursorKind::Pointer);
+            // Inherited, so a child that asks for the pointer back is left out of the set.
+            let passed = styles
+                .as_ref()
+                .is_some_and(|s| s.get_inherited_ui().pointer_events == PointerEvents::None);
             let starts = pointing && !hand;
             hand = pointing;
             let ours = element
@@ -390,11 +401,14 @@ fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> (HashSet<NodeId>, HashSet<Node
                 if starts {
                     pointer.insert(*ours);
                 }
+                if passed {
+                    dead.insert(*ours);
+                }
             }
         }
         stack.extend(node.children.iter().map(|c| (*c, gone, hand)));
     }
-    (hidden, pointer)
+    (hidden, pointer, dead)
 }
 
 /// Every tagged element's box. The root element answers for the window, as it does in a browser.

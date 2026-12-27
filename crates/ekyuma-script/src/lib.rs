@@ -389,6 +389,8 @@ pub(crate) struct State {
     pub ws_ops: Vec<net::WsOp>,
     pub next_ws: u32,
     pub report: Report,
+    /// The modal dialogs open, the one in front last.
+    pub modals: Vec<u32>,
     pub now_ms: i64,
     /// Storage pairs the shim is handing over, and their size, counted past the cap.
     pub kept: Vec<(Units, Units)>,
@@ -572,6 +574,7 @@ impl ScriptRuntime {
                 ws_ops: Vec::new(),
                 next_ws: 1,
                 report: Report::default(),
+                modals: Vec::new(),
                 now_ms: 0,
                 kept: Vec::new(),
                 kept_bytes: 0,
@@ -692,6 +695,22 @@ impl ScriptRuntime {
                     .collect(),
                 checked: st.checked.iter().map(|(k, v)| (NodeId(*k), *v)).collect(),
             }
+        })
+    }
+
+    /// The modal dialog in front, which is all a person can use while it is open.
+    pub fn modal(&self) -> Option<NodeId> {
+        STATE.with(|s| {
+            let b = s.borrow();
+            let st = b.as_ref()?;
+            let root = st.doc.root();
+            st.modals.iter().rev().map(|m| NodeId(*m)).find(|m| {
+                let mut at = *m;
+                while let Some(up) = st.doc.parent(at).or_else(|| st.doc.shadow_host(at)) {
+                    at = up;
+                }
+                at == root && st.doc.attr(*m, "open").is_some()
+            })
         })
     }
 

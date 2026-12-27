@@ -63,6 +63,11 @@ pub enum Op {
         /// otherwise, and the reply lists them.
         #[serde(default)]
         accept_dialogs: bool,
+        /// Use the control even where a person could not: hidden by a stylesheet, inert, behind a
+        /// modal dialog or letting the pointer pass. Such an action is otherwise refused as
+        /// `blocked`.
+        #[serde(default)]
+        force: bool,
     },
     /// Wait up to `ms` (at most 30,000) of real time for the page to do something by itself: a
     /// message on a WebSocket, a timer, a navigation. Answers at once when nothing could happen.
