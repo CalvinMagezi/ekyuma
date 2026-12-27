@@ -98,6 +98,12 @@ pub enum Op {
         #[serde(default)]
         since: usize,
     },
+    /// What went wrong since log entry `since` (default 0): console errors and warnings, broken
+    /// requests, and what the engine could not do for the page.
+    Problems {
+        #[serde(default)]
+        since: usize,
+    },
     /// End the branch named, or with no `branch`, the whole run. A branch answers with what it did
     /// since it was made (`events`, as `log` gives them) and the allowance it did not use
     /// (`returned`).
