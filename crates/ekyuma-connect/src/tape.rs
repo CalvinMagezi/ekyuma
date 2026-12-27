@@ -12,6 +12,15 @@ use std::collections::VecDeque;
 
 use crate::tokens::{self, PLACEHOLDER, Tokens};
 
+/// A request that got no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failure {
+    /// What the run was told.
+    pub why: String,
+    /// Whether the request had left before it failed.
+    pub sent: bool,
+}
+
 /// One request and what came back.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Exchange {
@@ -24,6 +33,8 @@ pub struct Exchange {
     /// replay spends the same budgets.
     pub wire: u64,
     pub unpacked: u64,
+    /// Set when no answer came: the rest is then empty, apart from what had arrived.
+    pub failed: Option<Failure>,
 }
 
 /// Sizes only: an answer can carry a session.
@@ -216,6 +227,7 @@ mod tests {
             body: body.as_bytes().to_vec(),
             wire: 0,
             unpacked: 0,
+            failed: None,
         }
     }
 
@@ -303,5 +315,22 @@ mod tests {
         let text = String::from_utf8_lossy(&written.body);
         assert!(!text.contains("canary"), "{text}");
         assert!(text.contains("access_token"), "{text}");
+    }
+
+    #[test]
+    fn a_budget_refusal_is_one_again_when_it_is_played() {
+        use crate::connector::FetchError;
+        use ekyuma_net::Refusal;
+
+        for refusal in [
+            Refusal::RequestBudget,
+            Refusal::ByteBudget,
+            Refusal::TimeBudget,
+        ] {
+            let why = FetchError::Refused(refusal.clone()).to_string();
+            assert!(matches!(FetchError::played(why), FetchError::Refused(r) if r == refusal));
+        }
+        let other = FetchError::Protocol("no host").to_string();
+        assert!(matches!(FetchError::played(other), FetchError::Recorded(_)));
     }
 }
