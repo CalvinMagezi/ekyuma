@@ -2,11 +2,16 @@
 
 The `network` op and `policy.network` test a run offline or on a slow or dropping connection.
 
-- Nothing waits. `network_ms` is worked out from the bytes, one request after another, so it is high
-  for a page a browser would load in parallel. A page's own timers never see the delay.
-- A slow link does not make a request time out, and a dropped one is lost before it is sent, never
-  after the server has it. So a service worker that falls back to its cache after a few seconds
-  never does here: the network answers first, however slow the link is called.
+- Nothing waits in real time. A slow link holds each answer to `fetch` and `XMLHttpRequest` until
+  the page's own clock gets there, so a timeout the page or its service worker set fires first. Each
+  request is timed by itself: requests made together do not share the bandwidth, so a timeout that
+  only a crowded link would trip does not trip here. The document, scripts, stylesheets, pictures and
+  WebSockets are not held, and time the page spends loading them is not on its clock.
+- `network_ms` is worked out from the bytes, one request after another, so it is high for a page a
+  browser would load in parallel.
+- A load or an action waits for up to 60 seconds of page time for answers on their way; `wait` goes
+  on from there.
+- A dropped request is lost before it is sent, never after the server has it.
 - `data_kb` counts HTTP bytes without TLS or TCP. Ekyuma asks for gzip and not Brotli, so a site
   that sends a phone browser Brotli costs a little more here.
 - There is no HTTP cache. A page loads again offline only through its service worker, as in a
