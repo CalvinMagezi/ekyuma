@@ -318,6 +318,29 @@ fn branching_shares_the_request_budget_and_never_adds_to_it() {
 }
 
 #[test]
+fn branching_shares_the_room_for_kept_files() {
+    let mut w = Worker::start(&[], json!({"downloads": {"max_files": 3}}));
+    w.open(None, "/two");
+    w.fork(2);
+    // One file each.
+    let url = format!("{}/report.csv", w.base);
+    let report = json!({"op": "open", "url": url});
+    for branch in [Some("b1"), None] {
+        let reply = w.call(branch, report.clone());
+        assert_eq!(reply["downloads"][0]["file"], 1, "{reply}");
+        assert_eq!(w.code(branch, report.clone()), "too_many_downloads");
+    }
+    let file = w.ok(Some("b1"), json!({"op": "download", "file": 1}));
+    assert_eq!(file["name"], "report.csv");
+    // A closed branch takes its files with it, so the room it was lent is the trunk's again.
+    w.ok(Some("b1"), json!({"op": "close"}));
+    w.ok(Some("b2"), json!({"op": "close"}));
+    w.ok(None, report.clone());
+    w.ok(None, report.clone());
+    assert_eq!(w.code(None, report), "too_many_downloads");
+}
+
+#[test]
 fn branches_are_named_counted_and_closed() {
     let mut w = Worker::start(&[], json!({}));
     assert_eq!(w.code(Some("b1"), json!({"op": "snapshot"})), "no_branch");

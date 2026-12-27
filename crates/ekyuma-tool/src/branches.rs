@@ -12,6 +12,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
+use ekyuma_act::{Allowance, DownloadShare};
 use ekyuma_fork::{Child, Side, SplitError};
 use ekyuma_net::Share;
 use serde_json::{Value, json};
@@ -30,10 +31,12 @@ struct Branch {
     child: Child,
     replies: BufReader<UnixStream>,
     requests: UnixStream,
+    /// The room for kept files it was lent.
+    files: DownloadShare,
 }
 
 impl Branch {
-    fn new(child: Child, requests: UnixStream) -> io::Result<Self> {
+    fn new(child: Child, requests: UnixStream, share: Allowance) -> io::Result<Self> {
         let replies = requests
             .try_clone()
             .and_then(|s| s.set_read_timeout(Some(MAX_REPLY_WAIT)).map(|()| s));
@@ -42,6 +45,7 @@ impl Branch {
                 child,
                 replies: BufReader::new(replies),
                 requests,
+                files: share.files,
             }),
             Err(e) => {
                 drop(requests);
@@ -128,14 +132,14 @@ impl Branches {
             );
         }
         // Equal parts for the new branches and the trunk.
-        let share = session.budget_share(count + 1);
+        let share = session.allowance_share(count + 1);
         let mut names = Vec::new();
         for _ in 0..count {
             self.made += 1;
             let name = format!("b{}", self.made);
             let made = match ekyuma_fork::split() {
                 Ok(Side::Original(child, socket)) => {
-                    Branch::new(child, socket).map_err(|e| SplitError::Os(e.kind()))
+                    Branch::new(child, socket, share).map_err(|e| SplitError::Os(e.kind()))
                 }
                 Ok(Side::Copy(socket)) => {
                     // Without a second handle on the socket the branch could not answer.
@@ -168,7 +172,7 @@ impl Branches {
                     // All that were asked for, or none.
                     for name in names {
                         self.end(&name, false);
-                        session.take_back_from_branch(share);
+                        session.take_back_from_branch(share.net, share.files);
                     }
                     let code = match e {
                         SplitError::NotThisSystem | SplitError::Threads => "fork_unsupported",
@@ -195,11 +199,12 @@ impl Branches {
         let Some(branch) = self.open.get_mut(name) else {
             return err(id, "no_branch", "there is no branch by that name");
         };
+        let files = branch.files;
         match branch.ask(line) {
             Ok(reply) => {
                 if closing {
                     if let Some(session) = session {
-                        session.take_back_from_branch(returned_by(&reply));
+                        session.take_back_from_branch(returned_by(&reply), files);
                     }
                     self.end(name, false);
                 }
@@ -207,6 +212,9 @@ impl Branches {
             }
             Err(_) => {
                 self.end(name, true);
+                if let Some(session) = session {
+                    session.take_back_from_branch(Share::default(), files);
+                }
                 err(
                     id,
                     "branch_gone",

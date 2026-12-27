@@ -26,6 +26,9 @@ side can see what the other does. What is not memory is not copied.
 - The request and byte budgets left are divided among the trunk and the new branches, and closing a
   branch gives back what it did not use. A branch that dies keeps its share. The time budget is one
   deadline for all.
+- The room for kept files (`downloads`) is divided the same way. Closing a branch, or losing it, frees
+  its whole share, because its files go with it: fetch a file with `download` before closing the branch
+  that holds it.
 - The CPU and memory limits are per process: each branch gets the same memory limit and a fresh CPU
   allowance. Memory is shared until written, so the usual cost is far below the limit, but the worst case
   is nine lanes' worth. A run holds 8 branches at a time and makes 32 in all.

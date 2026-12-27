@@ -943,12 +943,15 @@ impl<R: Resolve> Session<R> {
                 Arrival::New
             };
             let from = self.page_origin();
+            // Not always a new page: the answer may be a file that was kept.
+            let before = self.epoch;
             self.navigate(url.as_str(), req, arrival, from)?;
-            return Ok(true);
+            return Ok(self.epoch != before);
         }
         if let Some(form) = report.submits.into_iter().next() {
+            let before = self.epoch;
             self.submit(form, None)?;
-            return Ok(true);
+            return Ok(self.epoch != before);
         }
         for id in report.clicks {
             if self.clicks_left == 0 {
@@ -983,12 +986,13 @@ impl<R: Resolve> Session<R> {
                 (prevented, r)
             })
             .expect("checked");
-        let epoch = self.epoch;
+        let (epoch, files) = (self.epoch, self.downloads.count());
         let navigated = self.after_scripts(report)?;
         if navigated || self.epoch != epoch {
             return Ok(self.outcome(true));
         }
-        if prevented {
+        // A listener that already fetched a file is done: the default action would ask twice.
+        if prevented || self.downloads.count() != files {
             return Ok(self.outcome(false));
         }
         self.activate(id)
@@ -1026,12 +1030,12 @@ impl<R: Resolve> Session<R> {
                 (prevented, r)
             })
             .expect("checked");
-        let epoch = self.epoch;
+        let (epoch, files) = (self.epoch, self.downloads.count());
         let navigated = self.after_scripts(report)?;
         if navigated || self.epoch != epoch {
             return Ok(self.outcome(true));
         }
-        if prevented {
+        if prevented || self.downloads.count() != files {
             return Ok(self.outcome(false));
         }
         self.submit(form, submitter)

@@ -5,6 +5,7 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 
 | Crate | Used by | Why |
 |-------|---------|-----|
+| `percent-encoding` | `ekyuma-act` | Decodes the file name a site gives a download. Already in the tree under `url`. |
 | `url` | `ekyuma-net` | WHATWG URL parsing. It also normalises decimal, hex and octal IPv4 spellings and refuses IPv6 zone ids, which the policy door relies on and tests. |
 | `rustls` (feature `ring`, no default features) | `ekyuma-connect` | TLS in Rust. The `ring` provider avoids a C build of aws-lc; it has no post-quantum key exchange (`techdebt/tls-provider.md`). |
 | `webpki-roots` | `ekyuma-connect` | The Mozilla root set as data, so two machines trust the same authorities. An owner's own authority is added explicitly. |
