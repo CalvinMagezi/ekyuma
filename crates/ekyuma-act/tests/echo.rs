@@ -285,18 +285,40 @@ fn a_header_named_after_the_password_is_dropped() {
 }
 
 #[test]
-fn a_redirect_that_writes_the_password_with_a_backslash_leaves_no_path() {
+fn a_redirect_that_writes_the_password_with_a_backslash_is_not_followed() {
     let (port, log) = app(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
         ("POST", "/login") => common::redirect(&format!("/d/{}", sent_value(&r.body)), None),
-        (_, "/leak") => reply("", ""),
-        (_, p) if p.starts_with("/d/") => {
-            page("<script>fetch('/leak', { method: 'POST', body: location.href });</script>")
-        }
         _ => page(FORM),
     });
     let mut s = signed_in(port, r"Ab3\CANARY\z9");
+    let snap = s.snapshot(10_000).unwrap();
+    let sent = s.act(Action::Click {
+        reference: reference(&snap, "button \"Go\""),
+    });
+    assert!(sent.is_err(), "{sent:?}");
+    assert!(
+        log.lock()
+            .unwrap()
+            .iter()
+            .all(|r| !r.path.starts_with("/d/"))
+    );
+}
+
+#[test]
+fn json_under_a_form_content_type_is_still_written_as_json() {
+    let asked = scripted(
+        "await fetch('/api', { method: 'POST', body: JSON.stringify({ pw }),
+           headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });",
+    );
+    let (port, log) = app(move |r: &Req| match r.path.as_str() {
+        "/api" => reply("", ""),
+        _ => page(&asked),
+    });
+    let mut s = signed_in(port, "p@ss w0rd!");
     go(&mut s);
-    assert_eq!(leaked(&log), format!("http://127.0.0.1:{port}/"));
+    let log = log.lock().unwrap();
+    let sent = log.iter().find(|r| r.path == "/api").unwrap();
+    assert_eq!(sent.body, r#"{"pw":"p@ss w0rd!"}"#);
 }
 
 #[test]

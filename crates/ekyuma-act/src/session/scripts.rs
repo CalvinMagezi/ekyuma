@@ -364,7 +364,12 @@ impl<R: Resolve> SessionNet<'_, R> {
         let written = if content_type.contains("json") {
             Written::Json
         } else if content_type.contains("x-www-form-urlencoded") {
-            Written::Form
+            // Some libraries send JSON under a form's content type.
+            let json = req
+                .body
+                .as_deref()
+                .is_some_and(|b| b.trim_start().starts_with(['{', '[']));
+            if json { Written::Json } else { Written::Form }
         } else {
             Written::Plain
         };

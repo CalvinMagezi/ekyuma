@@ -324,18 +324,9 @@ impl Connector {
         jar: Option<&mut dyn CookieStore>,
         asker: Option<&mut Asker>,
     ) -> Result<(Response, Pinned), FetchError> {
-        // A redirect that wrote a sent secret with a backslash: an address turns those into
-        // slashes, and then nothing matches it.
-        let mut bent = false;
-        let (mut resp, pinned) =
-            self.follow(door, url, req, clock, steps, jar, asker, &mut bent)?;
+        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, asker)?;
         echo::response(door, &mut resp);
-        let pinned = if bent {
-            door.bare_address(pinned)
-        } else {
-            door.clean_address(pinned)
-        };
-        Ok((resp, pinned))
+        Ok((resp, door.clean_address(pinned)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -348,7 +339,6 @@ impl Connector {
         steps: &mut Vec<Step>,
         mut jar: Option<&mut dyn CookieStore>,
         mut asker: Option<&mut Asker>,
-        bent: &mut bool,
     ) -> Result<(Response, Pinned), FetchError> {
         check_request(&req)?;
         // Offline, not even the name is looked up.
@@ -408,7 +398,13 @@ impl Connector {
             let Some(location) = redirect_target(&resp) else {
                 return Ok((resp, pinned));
             };
-            *bent |= location.contains('\\') && door.clean(location.as_bytes()).is_some();
+            // An address turns backslashes into slashes, and then the value in it matches
+            // nothing: it would be shown and written down as it is.
+            if location.contains('\\') && door.clean(location.as_bytes()).is_some() {
+                return Err(FetchError::Protocol(
+                    "a redirect wrote a password into its address",
+                ));
+            }
             pinned = door.redirect(&pinned, &location, clock.now_ms())?;
             // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
             let turns_to_get = match resp.status {
@@ -519,12 +515,15 @@ impl Connector {
                 let wire = door.link().bytes().saturating_sub(before);
                 let unpacked = unpack(door, &mut resp)?;
                 if let Some(mut tape) = self.tape() {
+                    // What is written down is what the run was told: cleaned, names and all.
+                    let mut told = resp.clone();
+                    echo::response(door, &mut told);
                     tape.keep(Exchange {
                         method: req.method.as_str().to_owned(),
                         url: url.to_string(),
                         status: resp.status,
-                        headers: resp.headers.clone(),
-                        body: resp.body.clone(),
+                        headers: told.headers,
+                        body: told.body,
                         wire,
                         unpacked,
                     });

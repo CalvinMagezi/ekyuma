@@ -105,14 +105,6 @@ impl<R: Resolve> Door<R> {
         self.sent.iter().any(|s| text.contains(&s.redacted()))
     }
 
-    /// An address with nothing left of it but where it is.
-    pub fn bare_address(&self, mut pinned: Pinned) -> Pinned {
-        pinned.url.set_path("/");
-        pinned.url.set_query(None);
-        pinned.url.set_fragment(None);
-        pinned
-    }
-
     /// The same for an address a server led to. One that cannot be written again without the secret
     /// loses its query and fragment.
     pub fn clean_address(&self, mut pinned: Pinned) -> Pinned {
@@ -125,7 +117,11 @@ impl<R: Resolve> Door<R> {
             .filter(|url| url.origin() == pinned.url.origin());
         match again {
             Some(url) => pinned.url = url,
-            None => pinned = self.bare_address(pinned),
+            None => {
+                pinned.url.set_path("/");
+                pinned.url.set_query(None);
+                pinned.url.set_fragment(None);
+            }
         }
         pinned
     }
