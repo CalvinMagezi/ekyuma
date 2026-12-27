@@ -13,6 +13,7 @@
 mod branches;
 mod protocol;
 mod server;
+mod speed;
 mod supervise;
 mod tape;
 mod worker;

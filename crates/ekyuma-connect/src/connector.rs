@@ -1,6 +1,8 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -14,10 +16,13 @@ use crate::clock::Clock;
 use crate::cors::{Asker, Blocked};
 use crate::echo;
 use crate::http::{self, HttpError};
-use crate::ledger::{Ledger, Spent};
+use crate::ledger::{Answer, Keeping, Ledger, Spent, address_key, asset_name};
 use crate::tape::{Exchange, Failure, Tape};
 use crate::tls;
 use crate::unpack::unpack;
+
+/// The most addresses remembered as a service worker's.
+const MAX_REUSED: usize = 5_000;
 
 /// What the engine says about itself. Honest, with where to read about it.
 pub const USER_AGENT: &str = concat!(
@@ -283,6 +288,12 @@ pub struct Connector {
     tape: Option<Arc<Mutex<Tape>>>,
     cache: Mutex<Cache>,
     ledger: Mutex<Ledger>,
+    /// Set while a page is being measured, which works out more about each answer.
+    weighing: AtomicBool,
+    /// Set while a service worker asks for something of its own.
+    background: AtomicBool,
+    /// What one asked for and the cache answered, so it left no line in the ledger.
+    reused: Mutex<HashSet<u64>>,
     /// The origin of the page that is asking, which its cached copies are kept for.
     site: Mutex<String>,
 }
@@ -300,6 +311,9 @@ impl Connector {
             tape: None,
             cache: Mutex::default(),
             ledger: Mutex::default(),
+            weighing: AtomicBool::new(false),
+            background: AtomicBool::new(false),
+            reused: Mutex::default(),
             site: Mutex::default(),
         })
     }
@@ -330,7 +344,42 @@ impl Connector {
 
     /// Every request that left the machine so far, and what it cost.
     pub fn spent(&self) -> Vec<Spent> {
-        self.ledger().entries()
+        self.ledger().since(0)
+    }
+
+    /// The requests made after the first `from`, as [`Connector::spent_len`] counted them.
+    pub fn spent_since(&self, from: usize) -> Vec<Spent> {
+        self.ledger().since(from)
+    }
+
+    pub fn spent_len(&self) -> usize {
+        self.ledger().len()
+    }
+
+    /// While on, text sent uncompressed is also tried with gzip, to say what that would save.
+    pub fn set_weighing(&self, on: bool) {
+        self.weighing.store(on, Ordering::Relaxed);
+    }
+
+    /// Say that the requests that follow are a service worker's own, or no longer are. Returns
+    /// what was said before.
+    pub fn set_background(&self, on: bool) -> bool {
+        self.background.swap(on, Ordering::Relaxed)
+    }
+
+    /// Whether a service worker asked for the address [`Spent::key`] names and got the run's copy.
+    pub fn reused_in_background(&self, key: u64) -> bool {
+        self.reused().contains(&key)
+    }
+
+    fn reused(&self) -> MutexGuard<'_, HashSet<u64>> {
+        self.reused.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Drop every cached copy, so that what comes next is fetched as on a first visit.
+    pub fn forget_cache(&self) {
+        *self.cache() = Cache::default();
+        self.reused().clear();
     }
 
     fn ledger(&self) -> MutexGuard<'_, Ledger> {
@@ -361,7 +410,16 @@ impl Connector {
         let key = Key::new(&site, pinned.url().as_str(), req);
         let found = self.cache().look(&key, req);
         let response = match found {
-            Found::Fresh(response) => return Ok((response, true)),
+            Found::Fresh(response) => {
+                if self.background.load(Ordering::Relaxed) {
+                    let get = req.method == Method::Get;
+                    let mut reused = self.reused();
+                    if reused.len() < MAX_REUSED {
+                        reused.insert(address_key(get, pinned.url().as_str()));
+                    }
+                }
+                return Ok((response, true));
+            }
             Found::Stale(validators) => {
                 let mut asking = req.clone();
                 asking.headers.extend(validators);
@@ -610,11 +668,35 @@ impl Connector {
     ) -> Result<Response, FetchError> {
         let before = door.link().bytes();
         let sent_before = door.link().sent_bytes();
+        let playing = self.tape().is_some_and(|t| t.playing());
+        let started = clock.now_ms();
         let result = self.wire(door, pinned, req, clock);
         if door.link().sent_bytes() > sent_before {
+            let get = req.method == Method::Get;
+            let weighing = self.weighing.load(Ordering::Relaxed);
+            let answer = result.as_ref().ok().map(|r| Answer::of(r, weighing));
+            let answer = answer.unwrap_or_else(|| Answer {
+                status: 0,
+                content_type: String::new(),
+                unpacked: 0,
+                compressed: false,
+                gzipped: None,
+                keeping: Keeping::Nothing,
+            });
             self.ledger().note(Spent {
                 url: redact_url(pinned.url()),
                 bytes: door.link().bytes().saturating_sub(before),
+                name: asset_name(pinned.url()),
+                key: address_key(get, pinned.url().as_str()),
+                get,
+                status: answer.status,
+                content_type: answer.content_type,
+                unpacked: answer.unpacked,
+                compressed: answer.compressed,
+                gzipped: answer.gzipped,
+                keeping: answer.keeping,
+                background: self.background.load(Ordering::Relaxed),
+                ms: (!playing).then(|| clock.now_ms().saturating_sub(started)),
             });
         }
         result

@@ -253,6 +253,7 @@ mod picture;
 mod scripts;
 pub(crate) use scripts::EPOCH_BASE_MS;
 mod sign_in;
+mod speed;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod uploads;
@@ -266,6 +267,7 @@ pub use downloads::{
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
+pub use speed::{FileKind, Item, Visit};
 
 /// Where a load goes in the history.
 enum Arrival {
@@ -329,6 +331,8 @@ pub struct Session<R: Resolve> {
     sending_login: bool,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
+    /// Set while a visit is measured, for what each page's HTML names as it arrives.
+    measuring: Option<speed::Named>,
     /// The stylesheets of the open page.
     #[cfg(feature = "screenshot")]
     sheets: styles::Sheets,
@@ -381,6 +385,7 @@ impl<R: Resolve> Session<R> {
             handed: HashSet::new(),
             sending_login: false,
             secret_gen: 0,
+            measuring: None,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
         }
@@ -609,6 +614,9 @@ impl<R: Resolve> Session<R> {
         #[cfg(feature = "screenshot")]
         {
             self.sheets = styles::Sheets::of(&page);
+        }
+        if let Some(named) = &mut self.measuring {
+            named.read(&page);
         }
         self.page = Some(page);
         self.typed.clear();

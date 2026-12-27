@@ -21,7 +21,7 @@ pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
 pub use session::{
     Account, ActError, Action, Allowance, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo,
-    DownloadLimits, DownloadShare, Downloaded, Line, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session,
-    SignIn, SignInOutcome, Usage, WaitOutcome,
+    DownloadLimits, DownloadShare, Downloaded, FileKind, Item, Line, MAX_DOWNLOAD_BYTES, Outcome,
+    Picture, Session, SignIn, SignInOutcome, Usage, Visit, WaitOutcome,
 };
 pub use upload::{MAX_UPLOAD_BYTES, Upload, UploadError};

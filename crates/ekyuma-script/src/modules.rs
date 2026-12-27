@@ -56,6 +56,17 @@ impl PageModules {
         self.sources.borrow_mut().insert(url.to_owned(), source);
     }
 
+    /// Fetched ahead and never imported: nothing has asked to parse them.
+    pub(crate) fn unused(&self) -> Vec<String> {
+        let parsed = self.parsed.borrow();
+        let sources = self.sources.borrow();
+        sources
+            .keys()
+            .filter(|url| !parsed.contains_key(*url))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.sources.borrow().len()
     }

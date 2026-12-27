@@ -41,6 +41,8 @@ pub(super) struct Workers {
     controller: Option<String>,
     /// Set while a worker runs: what it asks for goes to the network.
     pub(super) busy: bool,
+    /// Set while a worker answers a page's request, which is then the page's and not its own.
+    serving: bool,
 }
 
 struct Registration {
@@ -232,7 +234,9 @@ impl<R: Resolve> SessionNet<'_, R> {
     fn in_worker<T>(&mut self, script: &Url, f: impl FnOnce(&mut Self) -> T) -> T {
         let page = std::mem::replace(&mut self.page_url, script.clone());
         self.workers.busy = true;
+        let was = self.connector.set_background(!self.workers.serving);
         let out = f(self);
+        self.connector.set_background(was);
         self.workers.busy = false;
         self.page_url = page;
         out
@@ -302,20 +306,22 @@ impl<R: Resolve> SessionNet<'_, R> {
         {
             return Err("a worker and its scope must be of the page's own origin".to_owned());
         }
-        let response = self
-            .network_fetch(FetchRequest {
-                destination: "script",
-                mode: "same-origin",
-                credentials: "same-origin",
-                redirect: "error",
-                cache: "no-cache",
-                method: "GET".to_owned(),
-                url: script.to_owned(),
-                headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
-                body: None,
-                form: None,
-            })
-            .map_err(|e| format!("the worker script could not be loaded: {e}"))?;
+        let was = self.connector.set_background(true);
+        let response = self.network_fetch(FetchRequest {
+            destination: "script",
+            mode: "same-origin",
+            credentials: "same-origin",
+            redirect: "error",
+            cache: "no-cache",
+            method: "GET".to_owned(),
+            url: script.to_owned(),
+            headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
+            body: None,
+            form: None,
+        });
+        self.connector.set_background(was);
+        let response =
+            response.map_err(|e| format!("the worker script could not be loaded: {e}"))?;
         if response.status != 200 {
             return Err(format!(
                 "the worker script could not be loaded: status {}",
@@ -602,12 +608,13 @@ impl<R: Resolve> SessionNet<'_, R> {
                 destination: req.destination,
                 cache: req.cache,
             };
-            let answer = self
-                .ask(&scope, &request, Some(&client), &page)
-                .map(|(a, ms)| {
-                    *took = took.saturating_add(ms);
-                    a
-                });
+            self.workers.serving = true;
+            let asked = self.ask(&scope, &request, Some(&client), &page);
+            self.workers.serving = false;
+            let answer = asked.map(|(a, ms)| {
+                *took = took.saturating_add(ms);
+                a
+            });
             let (status, headers, body, from, redirected) = match answer {
                 // A redirect the worker gave that leads where it has nothing to say.
                 None | Some(Answer::Network) if hop > 0 => {

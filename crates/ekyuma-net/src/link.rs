@@ -56,6 +56,12 @@ impl Network {
         }
     }
 
+    /// A slow connection's round trip in milliseconds and its bytes a second down, or `None` for
+    /// one that is not slowed.
+    pub fn figures(self) -> Option<(u64, u64)> {
+        self.speed().map(|s| (s.rtt_ms, s.down))
+    }
+
     // Chosen to be plainly bad, not measured from any carrier.
     fn speed(self) -> Option<Speed> {
         let (rtt_ms, down, up) = match self {

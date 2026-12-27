@@ -81,7 +81,7 @@ pub(super) enum Written {
 
 /// What a page's network calls go through: the policy door, the lane's cookie jar and the secret rules.
 pub(super) struct SessionNet<'a, R: Resolve> {
-    connector: &'a Connector,
+    pub(super) connector: &'a Connector,
     pub(super) door: &'a mut Door<R>,
     pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
@@ -942,6 +942,19 @@ impl<R: Resolve> Session<R> {
         self.keep_time(&rt);
         self.runtime = Some(rt);
         self.after_scripts(report)
+    }
+
+    /// Let `ms` more of the page's own time pass, so that what it puts off until it is idle is
+    /// asked for too.
+    pub(super) fn settle_on(&mut self, ms: u32) -> Result<(), ActError> {
+        if self.runtime.is_none() {
+            return Ok(());
+        }
+        self.feed_runtime();
+        let report = self
+            .with_runtime(|rt, net| rt.settle(ms, net))
+            .expect("checked");
+        self.after_scripts(report).map(|_| ())
     }
 
     pub(super) fn console(&mut self, level: &str, text: &str) {
