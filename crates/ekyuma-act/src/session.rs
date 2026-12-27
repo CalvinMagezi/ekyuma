@@ -3,7 +3,7 @@ use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
 use ekyuma_core::{Event, EventLog, Secret, scrub_all};
-use ekyuma_dom::{LoadError, NodeId, Page, load_request};
+use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{
@@ -117,6 +117,13 @@ pub enum ActError {
     /// The page's service worker failed the navigation. What it said is page text, so it is in
     /// the log's console lines and not here.
     Worker,
+    /// A file would take the run past the bytes it may hold.
+    DownloadTooLarge,
+    /// The run already holds as many files as it may.
+    TooManyDownloads,
+    /// A link saved to a file was answered with an error.
+    DownloadFailed(u16),
+    NoDownload,
 }
 
 impl fmt::Display for ActError {
@@ -169,12 +176,21 @@ impl fmt::Display for ActError {
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
+            ActError::DownloadTooLarge => {
+                f.write_str("the file is larger than what this run may still keep")
+            }
+            ActError::TooManyDownloads => {
+                f.write_str("this run already holds as many files as it may")
+            }
+            ActError::DownloadFailed(s) => write!(f, "the file was not sent: status {s}"),
+            ActError::NoDownload => f.write_str("there is no kept file with that number"),
         }
     }
 }
 
 impl std::error::Error for ActError {}
 
+mod downloads;
 mod history;
 mod keys;
 mod picture;
@@ -183,6 +199,10 @@ mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod workers;
+use downloads::Downloads;
+pub use downloads::{
+    DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,
+};
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
@@ -232,6 +252,7 @@ pub struct Session<R: Resolve> {
     /// The last request the connection lost, until a sign-in asks.
     lost: Option<LinkDown>,
     workers: workers::Workers,
+    downloads: Downloads,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
     /// The stylesheets of the open page.
@@ -279,6 +300,7 @@ impl<R: Resolve> Session<R> {
             storage: Vec::new(),
             lost: None,
             workers: workers::Workers::default(),
+            downloads: Downloads::default(),
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
@@ -422,21 +444,35 @@ impl<R: Resolve> Session<R> {
     ) -> Result<Outcome, ActError> {
         let get = req.method == Method::Get && req.body.is_empty();
         self.initiator = Some(from.clone());
+        // The answer to a login is never kept as a file: it says whether the login worked.
+        let keeps_files = req.only_to.is_empty();
         let asked_by = from.clone();
         let served = self.served_by_worker(url, get);
         self.initiator = None;
         let page = match served {
             workers::Served::Page(page) => page?,
-            workers::Served::Network(url) => load_request(
-                &self.connector,
-                &mut self.door,
-                &url,
-                req,
-                &*self.clock,
-                &mut self.log,
-                Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
-            )
-            .map_err(ActError::Load)?,
+            workers::Served::Network(url) => {
+                let reply = load_reply(
+                    &self.connector,
+                    &mut self.door,
+                    &url,
+                    req,
+                    &*self.clock,
+                    &mut self.log,
+                    Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
+                )
+                .map_err(ActError::Load)?;
+                let file = !is_html(reply.header("content-type")) || reply.is_attachment();
+                // A file does not replace the page: the one that was open stays.
+                if file && keeps_files && self.downloads.takes(reply.status) {
+                    let status = reply.status;
+                    self.keep_download(reply, None)?;
+                    let mut done = self.outcome(false);
+                    done.status = Some(status);
+                    return Ok(done);
+                }
+                page_of(reply).map_err(ActError::Load)?
+            }
         };
         // Only now is the page replaced: a load that failed left the old one and its worker.
         self.workers.control(&page.url);
@@ -733,8 +769,17 @@ impl<R: Resolve> Session<R> {
                     }
                     return Ok(self.outcome(false));
                 }
-                let req = self.with_referer(Request::get(), &target);
                 let from = self.page_origin();
+                // As in a browser, `download` is honoured only for a file of the same origin.
+                if let Some(name) = e.attr("download")
+                    && self.downloads.on()
+                    && from.is_some()
+                    && Origin::of(&target).ok() == from
+                {
+                    let name = name.to_owned();
+                    return self.save_link(target, &name);
+                }
+                let req = self.with_referer(Request::get(), &target);
                 self.navigate(target.as_str(), req, Arrival::New, from)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
