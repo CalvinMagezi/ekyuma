@@ -82,7 +82,13 @@ struct Worker {
 
 impl Worker {
     fn start(args: &[&str]) -> Self {
+        Self::start_in("UTC", args)
+    }
+
+    /// On a machine set to the time zone `zone`.
+    fn start_in(zone: &str, args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
+            .env("TZ", zone)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -210,7 +216,8 @@ fn a_recorded_run_plays_again_without_the_app_and_holds_no_login() {
 
 /// A page that shows the time, and puts it in an address it asks for after a while.
 const TIMED: &str = r#"<p id="loaded"></p><p id="later">waiting</p><script>
-document.getElementById('loaded').textContent = 'loaded at ' + Date.now();
+document.getElementById('loaded').textContent =
+  'loaded at ' + Date.now() + ', hour ' + new Date().getHours();
 setTimeout(async () => {
   const answer = await fetch('/data?t=' + Date.now());
   document.getElementById('later').textContent =
@@ -244,10 +251,11 @@ fn timed_app() -> u16 {
     port
 }
 
-/// Open the timed page, wait for its timer and read it, taking `pause` between the steps.
-fn timed_journey(args: &[&str], port: u16, pause: Duration) -> (Value, String) {
+/// Open the timed page, wait for its timer and read it, in the time zone `zone` and taking `pause`
+/// between the steps.
+fn timed_journey(args: &[&str], port: u16, zone: &str, pause: Duration) -> (Value, String) {
     let origin = format!("http://127.0.0.1:{port}");
-    let mut w = Worker::start(args);
+    let mut w = Worker::start_in(zone, args);
     let init = w.ask(json!({"id":1,"op":"init",
         "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
     assert!(init.get("error").is_none(), "{init}");
@@ -268,10 +276,12 @@ fn a_replay_tells_the_page_the_times_the_recording_did() {
     let file = dir.join("run.jsonl");
     let file = file.to_str().unwrap();
 
-    let recorded = timed_journey(&["--record", file], port, Duration::from_millis(250));
+    let pause = Duration::from_millis(250);
+    let recorded = timed_journey(&["--record", file], port, "UTC", pause);
     assert!(recorded.1.contains("got news at "), "{}", recorded.1);
-    for pause in [0, 600] {
-        let replayed = timed_journey(&["--replay", file], port, Duration::from_millis(pause));
+    for (zone, pause) in [("UTC", 0), ("Asia/Kolkata", 600)] {
+        let pause = Duration::from_millis(pause);
+        let replayed = timed_journey(&["--replay", file], port, zone, pause);
         assert_eq!(replayed, recorded);
     }
     let _ = std::fs::remove_dir_all(&dir);

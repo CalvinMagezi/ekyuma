@@ -17,7 +17,8 @@ found.
   says the recording has no answer to it, or gives the answer a later try of the same address got.
 - A recorded run and its replay keep their own time: it starts at the same instant and moves only by
   what the run does (timers, `wait`, `sign_in`), so `Date.now()`, cookie expiry and addresses with
-  the time in them come out the same. `Math.random` is also the same from run to run. So in these
+  the time in them come out the same. Pages are always in UTC, whatever the machine's time zone,
+  and `Math.random` is also the same from run to run. So in these
   runs a cookie does not expire just because the machine was slow, and a `wait` with timers and no
   socket does not take real time. The run's time budget is still real time, so a run near that
   limit can stop on one machine and not another.
