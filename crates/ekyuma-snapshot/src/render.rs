@@ -85,8 +85,15 @@ pub(crate) fn line(n: &SnapNode) -> String {
     if let Some(v) = &n.value {
         l.push_str(&format!(" value={}", q(v)));
     }
+    if let Some(h) = &n.hint {
+        l.push_str(&format!(" hint={}", q(h)));
+    }
     if let Some(c) = n.checked {
         l.push_str(if c { " checked" } else { " unchecked" });
+    }
+    for s in &n.states {
+        l.push(' ');
+        l.push_str(s);
     }
     if n.disabled {
         l.push_str(" disabled");

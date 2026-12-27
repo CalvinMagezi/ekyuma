@@ -82,6 +82,7 @@ impl<R: Resolve> Session<R> {
         let styled = styled.ok()??;
         Some(Styled {
             hidden: styled.hidden,
+            pointer: styled.pointer,
             missing: styled.missing,
         })
     }

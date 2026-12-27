@@ -16,7 +16,8 @@ acted on, so a wrong answer never takes a control away. What the mark gets wrong
   show a different menu from the one the snapshot marks.
 - Styles a script writes into a sheet (`insertRule`) are not seen. Some styling libraries do that.
 - Popovers are never marked, because whether one is open is not tracked.
-- A name is the element's whole text, hidden words included.
+- A name leaves out words hidden by attribute or by stylesheet, so it has the same blind spots as the
+  mark above.
 - The sign-in step and the picture still go by the page's attributes alone, and the picture still
   applies a sheet whatever its `media` says.
 
