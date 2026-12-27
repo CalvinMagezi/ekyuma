@@ -1051,6 +1051,11 @@ impl ScriptRuntime {
         }
     }
 
+    /// What `Date.now()` answers in the page now.
+    pub fn date_now_ms(&self) -> i64 {
+        VirtualClock.system_time_millis()
+    }
+
     pub(crate) fn array(&mut self, items: Vec<JsValue>) -> JsValue {
         boa_engine::object::builtins::JsArray::from_iter(items, &mut self.ctx).into()
     }
