@@ -94,6 +94,12 @@ pub trait Net {
     /// Perform one request. `Err` is a short reason the page may see (a refusal, a network failure).
     fn fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String>;
 
+    /// How long the connection would have taken over the last [`Net::fetch`]. The page is given
+    /// the answer that much later on its own clock. A host on a good connection leaves this alone.
+    fn took_ms(&mut self) -> u32 {
+        0
+    }
+
     /// Open socket `id` to `url` (`ws:` or `wss:`), offering `protocols`. Returns the subprotocol the
     /// server chose. A host that has no sockets leaves this alone and every page sees one that fails.
     fn ws_open(&mut self, id: u32, url: &str, protocols: &[String]) -> Result<String, String> {
@@ -188,12 +194,13 @@ impl ScriptRuntime {
                 return;
             }
             for (id, req) in batch {
-                let result = if req.body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
-                    Err("the request body is larger than 1 MB".to_owned())
+                let (result, took) = if req.body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
+                    (Err("the request body is larger than 1 MB".to_owned()), 0)
                 } else {
-                    net.fetch(req)
+                    let result = net.fetch(req);
+                    (result, net.took_ms())
                 };
-                self.deliver(id, result);
+                self.answer(id, result, took);
             }
         }
         self.note_error("a page kept making requests; the runtime stopped answering");
@@ -368,7 +375,7 @@ impl ScriptRuntime {
         self.call_api("wsEvent", &args);
     }
 
-    fn deliver(&mut self, id: u32, result: Result<FetchResponse, String>) {
+    pub(crate) fn deliver(&mut self, id: u32, result: Result<FetchResponse, String>) {
         // A worker reads an app's whole files to keep them.
         let own = STATE.with(|s| {
             let state = s.borrow();

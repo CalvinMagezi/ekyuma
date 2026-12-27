@@ -72,6 +72,7 @@ pub enum Op {
         url: Option<String>,
     },
     /// Change the connection the run is tested over: `online`, `3g`, `2g`, `flaky` or `offline`.
+    /// On a slow one the page's answers arrive on its own clock, so its timeouts can fire first.
     Network {
         network: String,
     },
