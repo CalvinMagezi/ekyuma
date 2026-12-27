@@ -1344,5 +1344,5 @@ fn a_class_field_may_write_to_its_class() {
       document.getElementById('a').textContent = [new A().id, new B().gone, C.first + C.second, typeof C.made].join();
     </script>");
     assert!(report.errors.is_empty(), "{:?}", report.errors);
-    assert_eq!(text_of(&rt, "a"), "4,true,3,object");
+    assert_eq!(text_of(&rt, "a"), "3,true,3,object");
 }

@@ -15,7 +15,8 @@ Angular and other libraries number their objects this way. Boa's main branch sti
 2026-12-27.
 
 **The fix**, marked `Ekyuma:` in `src/object/operations.rs`: `initialize_instance_elements` copies the
-list of fields and private methods and lets the constructor go before running them.
+list of fields and private methods and lets the constructor go before running them. The format
+hook also reordered one import in `jsfinalization_registry.rs`; nothing else differs.
 
 **When to delete it.** When a Boa release carries the fix. Remove this folder and its
 `[patch.crates-io]` line in the root `Cargo.toml`, then run the test
