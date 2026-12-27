@@ -1,6 +1,6 @@
 use std::fmt;
 
-use ekyuma_connect::{Clock, Connector, CookieStore, FetchError, Request};
+use ekyuma_connect::{CacheUse, Clock, Connector, CookieStore, FetchError, Request};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_net::{Door, Resolve, redact_url};
 use url::Url;
@@ -100,8 +100,17 @@ pub fn load_request<R: Resolve>(
     log.push(Event::Navigate { url: shown.clone() });
 
     let mut steps = Vec::new();
+    // As in a browser, loading a page asks the server even when a copy is fresh.
+    let request = Request {
+        cache: CacheUse::Document,
+        ..request
+    };
     let result = connector.request_with(door, url, request, clock, &mut steps, jar);
     for s in &steps {
+        if s.cached {
+            log.push(Event::Cached { url: s.url.clone() });
+            continue;
+        }
         log.push(Event::Request {
             method: s.method.to_owned(),
             url: s.url.clone(),
@@ -206,6 +215,10 @@ pub fn fetch_bytes<R: Resolve>(
     let mut steps = Vec::new();
     let result = connector.request_with(door, url, Request::get(), clock, &mut steps, jar);
     for s in &steps {
+        if s.cached {
+            log.push(Event::Cached { url: s.url.clone() });
+            continue;
+        }
         log.push(Event::Request {
             method: s.method.to_owned(),
             url: s.url.clone(),

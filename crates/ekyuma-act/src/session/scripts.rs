@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use ekyuma_connect::{
-    Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
-    WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
+    Asker, CacheUse, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request,
+    Tainting, WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
 use ekyuma_core::{Event, EventLog};
 use ekyuma_dom::{LoadError, NodeId, decode};
@@ -422,7 +422,14 @@ impl<R: Resolve> SessionNet<'_, R> {
             headers,
             body,
             only_to: carried.only_to.unwrap_or_default(),
+            cache: match req.cache {
+                "no-store" => CacheUse::Skip,
+                _ if mode == Mode::Navigate => CacheUse::Document,
+                "no-cache" => CacheUse::Revalidate,
+                _ => CacheUse::Default,
+            },
         };
+        self.connector.set_site(&origin_string(&asker_origin));
         // A worker passing a page load on asks as whoever started the load did.
         let asking = match (mode, &self.initiator) {
             (Mode::Navigate, Some(from)) => Asking::page_load(from.clone()),
@@ -457,6 +464,12 @@ impl<R: Resolve> SessionNet<'_, R> {
             self.passwords_sent.push(status);
         }
         for st in &steps {
+            if st.cached {
+                self.log.push(Event::Cached {
+                    url: st.url.clone(),
+                });
+                continue;
+            }
             self.log.push(Event::Request {
                 method: st.method.to_owned(),
                 url: st.url.clone(),

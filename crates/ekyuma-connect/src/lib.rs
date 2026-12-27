@@ -7,6 +7,7 @@
 //!
 //! Time comes from a [`Clock`] the caller supplies, so a recorded run replays the same budget.
 
+mod cache;
 mod clock;
 mod connector;
 mod cors;
@@ -18,7 +19,9 @@ mod unpack;
 mod ws;
 
 pub use clock::{Clock, FixedClock, MonotonicClock};
-pub use connector::{Connector, CookieStore, FetchError, Method, Request, Response, Step};
+pub use connector::{
+    CacheUse, Connector, CookieStore, FetchError, Method, Request, Response, Step,
+};
 pub use cors::{Asker, Blocked, Credentials, Mode, Tainting, forbidden_header};
 pub use system_resolver::SystemResolver;
 pub use tape::{Exchange, Tape};

@@ -91,6 +91,8 @@ pub struct WorkerRequest {
     /// `follow`, `manual` or `error`.
     pub redirect: &'static str,
     pub destination: &'static str,
+    /// As `Request.cache`, so that a worker passing the request on asks the same way.
+    pub cache: &'static str,
 }
 
 /// What the worker said to a request.
@@ -436,6 +438,7 @@ impl Worker {
             js_str(request.destination),
             js_str(request.credentials),
             js_str(request.redirect),
+            js_str(request.cache),
         ];
         let (done, report, took) = self.event("swFetch", args, client, online, 0, net);
         let answer = match done {

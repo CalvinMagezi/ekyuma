@@ -14,8 +14,8 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
 - A dropped request is lost before it is sent, never after the server has it.
 - `data_kb` counts HTTP bytes without TLS or TCP. Ekyuma asks for gzip and not Brotli, so a site
   that sends a phone browser Brotli costs a little more here.
-- There is no HTTP cache. A page loads again offline only through its service worker, as in a
-  browser with an empty cache.
+- A page loads again offline only through its service worker: the HTTP cache
+  (`http-cache-limits.md`) is not used with no connection.
 - Service workers and the Cache API keep text: a cached image or font comes back damaged, so a
   worker's copy of one is left unused. A worker may read up to 8 MB in one answer, and an origin's
   caches hold 48 MB. They last as long as the run.

@@ -781,6 +781,7 @@ impl<R: Resolve> Session<R> {
                 )],
                 body: encoded.into_bytes(),
                 only_to: carried.only_to.unwrap_or_default(),
+                cache: ekyuma_connect::CacheUse::Default,
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));
