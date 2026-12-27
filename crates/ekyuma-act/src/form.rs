@@ -9,7 +9,12 @@ use ekyuma_snapshot::Value;
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum FieldValue {
     Text(String),
-    Secret { profile: String, label: String },
+    Secret {
+        profile: String,
+        label: String,
+    },
+    /// One file of a file box, by its label; `None` for an empty box.
+    File(Option<String>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -82,6 +87,7 @@ pub(crate) fn collect(
     submitter: Option<NodeId>,
     typed: &HashMap<NodeId, Value>,
     secrets: &HashMap<NodeId, (String, String)>,
+    files: &HashMap<NodeId, Vec<String>>,
 ) -> Vec<Field> {
     let mut out = Vec::new();
     for c in controls(doc, form) {
@@ -106,7 +112,17 @@ pub(crate) fn collect(
             }
             "button" => {}
             "input" => match ty.as_str() {
-                "button" | "reset" | "file" => {}
+                "button" | "reset" => {}
+                "file" => {
+                    let held = files.get(&c).map(Vec::as_slice).unwrap_or_default();
+                    let empty = held.is_empty().then_some(None);
+                    for file in held.iter().cloned().map(Some).chain(empty) {
+                        out.push(Field {
+                            name: name.to_owned(),
+                            value: FieldValue::File(file),
+                        });
+                    }
+                }
                 "checkbox" | "radio" => {
                     if is_checked(doc, c, typed) {
                         out.push(Field {

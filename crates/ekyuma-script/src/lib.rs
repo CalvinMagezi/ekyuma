@@ -37,6 +37,8 @@ use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
 const ELEMENTS: &str = include_str!("elements.js");
+const CLONE: &str = include_str!("clone.js");
+/// Not run with the others: see `clone.js`.
 const IDB: &str = include_str!("idb.js");
 const CACHE: &str = include_str!("cache.js");
 const PAGE_WORKERS: &str = include_str!("page_workers.js");
@@ -538,7 +540,7 @@ impl ScriptRuntime {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
-                    .and_then(|_| rt.ctx.eval(Source::from_bytes(IDB)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
                     .map(|_| ())
@@ -1056,6 +1058,13 @@ impl Drop for ScriptRuntime {
     fn drop(&mut self) {
         STATE.with(|s| *s.borrow_mut() = None);
     }
+}
+
+/// Free what the runtimes that have been dropped on this thread held. The engine collects only when
+/// enough has been allocated since it last did, so without this a page that was left can still be
+/// there while the next one is built, and the most a lane ever holds goes by chance.
+pub fn collect_garbage() {
+    boa_engine::gc::force_collect();
 }
 
 /// Whether a `crossorigin` attribute asks for cookies to go to another origin, too.

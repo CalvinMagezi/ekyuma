@@ -805,6 +805,8 @@ impl<R: Resolve> Session<R> {
         // The previous page's runtime goes before a new one starts.
         if let Some(mut old) = self.runtime.take() {
             self.keep_storage(&mut old);
+            drop(old);
+            ekyuma_script::collect_garbage();
         }
         self.sockets.clear(); // and its sockets, which close with it
         if !self.scripts_enabled {
@@ -869,7 +871,15 @@ impl<R: Resolve> Session<R> {
         let Some(rt) = self.runtime.as_mut() else {
             return;
         };
-        let mut text = Vec::new();
+        // A file box reads as browsers show it, so a script that empties it can be seen to.
+        let mut text: Vec<(NodeId, String)> = self
+            .attached
+            .iter()
+            .filter_map(|(id, labels)| {
+                let file = self.uploads.get(labels.first()?)?;
+                Some((*id, format!("C:\\fakepath\\{}", file.file_name())))
+            })
+            .collect();
         let mut checked = Vec::new();
         let mut secret = Vec::new();
         for (id, v) in &self.typed {
@@ -905,10 +915,19 @@ impl<R: Resolve> Session<R> {
             .map(|(k, _)| *k)
             .collect();
         for (id, t) in fields.text {
-            if secret.contains(&id) {
+            // A script may empty a file box, as `form.reset()` does. It cannot put a file in one.
+            let file_box = self.page.as_ref().is_some_and(|p| {
+                p.document
+                    .attr(id, "type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("file"))
+            });
+            if file_box {
+                if t.is_empty() || t == ekyuma_script::UNSET {
+                    self.attached.remove(&id);
+                }
+            } else if secret.contains(&id) {
                 continue;
-            }
-            if t == ekyuma_script::UNSET {
+            } else if t == ekyuma_script::UNSET {
                 self.typed.remove(&id);
             } else {
                 self.typed.insert(id, Value::Text(t));
