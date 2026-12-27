@@ -138,6 +138,98 @@ fn an_error_answer_is_not_kept_as_a_file() {
 }
 
 #[test]
+fn a_secret_cannot_ride_out_in_a_name_or_a_type() {
+    let secret = "Aa?bb:CCdd99";
+    let (port, _) = app(move |_| {
+        file(
+            &format!("application/{secret}"),
+            &format!("Content-Disposition: attachment; filename=\"{secret}.csv\"\r\n"),
+            "x",
+        )
+    });
+    let mut s = session(&[port]);
+    s.allow_downloads(DownloadLimits::new(None, None));
+    let base = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("demo", &[&base])
+            .unwrap()
+            .with_secret("pass", Secret::new("pass", secret)),
+    );
+    s.open(&format!("{base}/x")).unwrap();
+    let new = s.new_downloads();
+    let shown = format!("{} {}", new[0].name, new[0].content_type).to_lowercase();
+    assert!(!shown.contains("bbccdd99"), "{shown}");
+    assert!(!shown.contains("ccdd99"), "{shown}");
+}
+
+#[test]
+fn a_listener_that_fetches_the_file_is_not_followed_by_the_default_action() {
+    let (port, log) = app(|req: &Req| match req.path.as_str() {
+        "/" => page(
+            "<form action=/export method=post><button onclick=\"this.form.submit()\">Go</button></form>",
+        ),
+        _ => file("application/json", "", "{}"),
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.allow_downloads(DownloadLimits::new(None, None));
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let button = reference(&s.snapshot(10_000).unwrap(), "\"Go\"");
+    s.act(Action::Click { reference: button }).unwrap();
+    assert_eq!(s.new_downloads().len(), 1);
+    let posts = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .count();
+    assert_eq!(posts, 1);
+}
+
+#[test]
+fn a_login_answer_is_never_a_file_and_a_file_is_not_a_sign_in_page() {
+    let (port, _) = app(|req: &Req| match req.path.as_str() {
+        "/" => page(
+            "<form method=post action=/session><input name=email type=email><input name=password type=password><button>Sign in</button></form>",
+        ),
+        _ => file("application/json", "", "{}"),
+    });
+    let mut s = session(&[port]);
+    s.allow_downloads(DownloadLimits::new(None, None));
+    let base = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("demo", &[&base])
+            .unwrap()
+            .with_secret("user", Secret::new("user", "someone@example.com"))
+            .with_secret("pass", Secret::new("pass", CANARY)),
+    );
+    s.open(&format!("{base}/")).unwrap();
+    // The file leaves the form up: signing in "there" must not use it.
+    let e = s
+        .sign_in(Some("demo"), Some(&format!("{base}/data")))
+        .unwrap_err();
+    assert!(matches!(e, ActError::NoForm), "{e}");
+    let e = s.sign_in(Some("demo"), None).unwrap_err();
+    assert!(
+        matches!(e, ActError::Load(LoadError::NotHtml { .. })),
+        "{e}"
+    );
+    assert_eq!(
+        s.new_downloads().len(),
+        1,
+        "only the one asked for by address"
+    );
+}
+
+#[test]
+fn without_downloads_an_html_attachment_still_loads() {
+    let (port, _) = app(site);
+    let mut s = session(&[port]);
+    let done = s.open(&format!("http://127.0.0.1:{port}/notice")).unwrap();
+    assert!(done.navigated);
+}
+
+#[test]
 fn a_run_holds_only_as_much_as_the_host_allowed() {
     let (port, _) = app(site);
     let pdf = format!("http://127.0.0.1:{port}/statement.pdf");

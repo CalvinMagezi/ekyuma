@@ -3,7 +3,7 @@ use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
 use ekyuma_core::{Event, EventLog, Secret, scrub_all};
-use ekyuma_dom::{LoadError, NodeId, Page, load_request};
+use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
@@ -393,28 +393,35 @@ impl<R: Resolve> Session<R> {
     ) -> Result<Outcome, ActError> {
         let get = req.method == Method::Get && req.body.is_empty();
         self.initiator = Some(from.clone());
+        // The answer to a login is never kept as a file: it says whether the login worked.
+        let keeps_files = req.only_to.is_empty();
         let asked_by = from.clone();
         let served = self.served_by_worker(url, get);
         self.initiator = None;
         let page = match served {
             workers::Served::Page(page) => page?,
-            workers::Served::Network(url) => match load_request(
-                &self.connector,
-                &mut self.door,
-                &url,
-                req,
-                &*self.clock,
-                &mut self.log,
-                Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
-            ) {
-                Ok(page) => page,
+            workers::Served::Network(url) => {
+                let reply = load_reply(
+                    &self.connector,
+                    &mut self.door,
+                    &url,
+                    req,
+                    &*self.clock,
+                    &mut self.log,
+                    Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
+                )
+                .map_err(ActError::Load)?;
+                let file = !is_html(reply.header("content-type")) || reply.is_attachment();
                 // A file does not replace the page: the one that was open stays.
-                Err(LoadError::NotHtml { status, reply, .. }) if self.downloads.takes(status) => {
-                    self.keep_download(*reply, None)?;
-                    return Ok(self.outcome(false));
+                if file && keeps_files && self.downloads.takes(reply.status) {
+                    let status = reply.status;
+                    self.keep_download(reply, None)?;
+                    let mut done = self.outcome(false);
+                    done.status = Some(status);
+                    return Ok(done);
                 }
-                Err(e) => return Err(ActError::Load(e)),
-            },
+                page_of(reply).map_err(ActError::Load)?
+            }
         };
         // Only now is the page replaced: a load that failed left the old one and its worker.
         self.workers.control(&page.url);

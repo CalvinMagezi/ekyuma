@@ -112,7 +112,7 @@ pub struct PolicySpec {
 #[derive(Debug, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct DownloadSpec {
-    /// All files together. 10 MiB when left out, never over 64 MiB.
+    /// All files together. 10 MiB when left out, never over 16 MiB.
     pub max_bytes: Option<u64>,
     /// 10 when left out, never over 100.
     pub max_files: Option<usize>,

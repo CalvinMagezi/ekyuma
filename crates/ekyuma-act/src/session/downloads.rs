@@ -15,7 +15,8 @@ use crate::profile::Profile;
 
 /// What a run may hold, all its files together.
 pub const DEFAULT_DOWNLOAD_BYTES: u64 = 10 * 1024 * 1024;
-pub const MAX_DOWNLOAD_BYTES: u64 = 64 * 1024 * 1024;
+/// Blanking secrets in a file can take over ten times its size in memory, so this stays small.
+pub const MAX_DOWNLOAD_BYTES: u64 = 16 * 1024 * 1024;
 pub const DEFAULT_DOWNLOAD_FILES: usize = 10;
 pub const MAX_DOWNLOAD_FILES: usize = 100;
 
@@ -87,6 +88,11 @@ impl Downloads {
     pub(super) fn takes(&self, status: u16) -> bool {
         self.on() && (200..300).contains(&status)
     }
+
+    /// How many files are kept.
+    pub(super) fn count(&self) -> usize {
+        self.kept.len()
+    }
 }
 
 impl<R: Resolve> Session<R> {
@@ -149,17 +155,25 @@ impl<R: Resolve> Session<R> {
         if size > limits.max_bytes.saturating_sub(self.downloads.bytes) {
             return Err(ActError::DownloadTooLarge);
         }
-        let name = suggested
-            .filter(|s| !s.trim().is_empty())
-            .map(str::to_owned)
+        // The server's name first, then the link's, as browsers choose.
+        let name = reply
+            .header("content-disposition")
+            .and_then(disposition_name)
             .or_else(|| {
-                reply
-                    .header("content-disposition")
-                    .and_then(disposition_name)
+                suggested
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned)
             })
             .or_else(|| url_name(&reply.url))
             .unwrap_or_default();
-        let content_type = media_type(reply.header("content-type"));
+        // Blanked before cleaning: filtering or cutting a secret would hide it from the scrub.
+        let name = self.scrub(&name);
+        let content_type = media_type(
+            reply
+                .header("content-type")
+                .map(|h| self.scrub(h))
+                .as_deref(),
+        );
         self.downloads.bytes += size;
         self.downloads.kept.push(Kept {
             name: file_name(&name),
@@ -258,9 +272,11 @@ fn disposition_name(header: &str) -> Option<String> {
     plain
 }
 
+/// The last part of the address, unless it is masked there as a token.
 fn url_name(url: &Url) -> Option<String> {
-    let last = url.path_segments()?.rfind(|s| !s.is_empty())?;
-    Some(percent_decode_str(last).decode_utf8_lossy().into_owned())
+    let shown = Url::parse(&display_url(url)).ok()?;
+    let last = shown.path_segments()?.rfind(|s| !s.is_empty())?;
+    (last != ":token").then(|| percent_decode_str(last).decode_utf8_lossy().into_owned())
 }
 
 /// Characters that draw as nothing or turn the reading order round, so `gpj.exe` can pose as

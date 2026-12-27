@@ -8,4 +8,7 @@
   not kept.
 - A file a service worker answers with is still `not_html`, and a `download` link goes to the network,
   not through the worker.
+- Blanking secrets in a large file takes many times its size in memory, which is why a run holds at
+  most 16 MiB of files.
+- The answer to a request that carried a login is never kept as a file.
 - A `download` link to another origin is followed as an ordinary link, as browsers do.

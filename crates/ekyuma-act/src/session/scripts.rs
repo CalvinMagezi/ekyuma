@@ -922,12 +922,13 @@ impl<R: Resolve> Session<R> {
                 (prevented, r)
             })
             .expect("checked");
-        let epoch = self.epoch;
+        let (epoch, files) = (self.epoch, self.downloads.count());
         let navigated = self.after_scripts(report)?;
         if navigated || self.epoch != epoch {
             return Ok(self.outcome(true));
         }
-        if prevented {
+        // A listener that already fetched a file is done: the default action would ask twice.
+        if prevented || self.downloads.count() != files {
             return Ok(self.outcome(false));
         }
         self.activate(id)
@@ -965,12 +966,12 @@ impl<R: Resolve> Session<R> {
                 (prevented, r)
             })
             .expect("checked");
-        let epoch = self.epoch;
+        let (epoch, files) = (self.epoch, self.downloads.count());
         let navigated = self.after_scripts(report)?;
         if navigated || self.epoch != epoch {
             return Ok(self.outcome(true));
         }
-        if prevented {
+        if prevented || self.downloads.count() != files {
             return Ok(self.outcome(false));
         }
         self.submit(form, submitter)

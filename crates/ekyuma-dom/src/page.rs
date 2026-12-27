@@ -27,7 +27,6 @@ pub enum LoadError {
     NotHtml {
         status: u16,
         content_type: String,
-        reply: Box<Reply>,
     },
     /// The page nests absurdly deep, and is refused rather than parsed.
     Parse(ParseError),
@@ -40,7 +39,6 @@ impl fmt::Display for LoadError {
             LoadError::NotHtml {
                 status,
                 content_type,
-                ..
             } => {
                 write!(f, "not html: status {status}, {content_type}")
             }
@@ -52,22 +50,11 @@ impl fmt::Display for LoadError {
 impl std::error::Error for LoadError {}
 
 /// An answer as it arrived, after redirects and unpacking.
-#[derive(Clone)]
 pub struct Reply {
     pub url: Url,
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-}
-
-/// A body can hold personal data, so only its size is printed.
-impl fmt::Debug for Reply {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Reply")
-            .field("status", &self.status)
-            .field("body_len", &self.body.len())
-            .finish()
-    }
 }
 
 impl Reply {
@@ -133,13 +120,16 @@ pub fn load_request<R: Resolve>(
     log: &mut EventLog,
     jar: Option<&mut dyn CookieStore>,
 ) -> Result<Page, LoadError> {
-    let reply = load_reply(connector, door, url, request, clock, log, jar)?;
+    page_of(load_reply(connector, door, url, request, clock, log, jar)?)
+}
+
+/// An answer read as a page, or `NotHtml`.
+pub fn page_of(reply: Reply) -> Result<Page, LoadError> {
     let content_type = reply.header("content-type").map(str::to_owned);
-    if !is_html(content_type.as_deref()) || reply.is_attachment() {
+    if !is_html(content_type.as_deref()) {
         return Err(LoadError::NotHtml {
             status: reply.status,
             content_type: content_type.unwrap_or_default(),
-            reply: Box::new(reply),
         });
     }
     let text = decode(&reply.body, content_type.as_deref());
@@ -152,7 +142,7 @@ pub fn load_request<R: Resolve>(
     })
 }
 
-/// [`load_request`] before the answer is read as a page: what a link saved to a file gets.
+/// [`load_request`] before the answer is read as a page: what may be saved to a file instead.
 pub fn load_reply<R: Resolve>(
     connector: &Connector,
     door: &mut Door<R>,
@@ -217,16 +207,9 @@ pub fn page_from(
         .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         .map(|(_, v)| v.clone());
     if !is_html(content_type.as_deref()) {
-        let reply = Reply {
-            url,
-            status,
-            headers,
-            body: body.as_bytes().to_vec(),
-        };
         return Err(LoadError::NotHtml {
             status,
             content_type: content_type.unwrap_or_default(),
-            reply: Box::new(reply),
         });
     }
     Ok(Page {
