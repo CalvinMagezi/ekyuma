@@ -2,8 +2,8 @@
 //! does not act on. Each one reads computed styles, so it follows the page's own stylesheets, and
 //! says the same thing again in a way the engine does act on.
 
-use blitz_dom::node::SpecialElementData;
-use blitz_dom::{Node, NodeId, local_name};
+use blitz_dom::node::{ImageData, SpecialElementData};
+use blitz_dom::{ElementData, Node, NodeId, QualName, local_name, ns};
 use blitz_html::HtmlDocument;
 use style::properties::ComputedValues;
 use style::values::computed::LineClamp;
@@ -43,6 +43,8 @@ struct Change {
     styles: Vec<(&'static str, String)>,
     /// A checkbox or radio the page draws itself.
     bare_control: bool,
+    /// The words to show for a picture that could not be had.
+    instead: Option<String>,
 }
 
 pub(crate) fn adjust(doc: &mut HtmlDocument) {
@@ -61,6 +63,7 @@ pub(crate) fn adjust(doc: &mut HtmlDocument) {
             id,
             styles: Vec::new(),
             bare_control: tag == "input" && styles.get_box().appearance == Appearance::None,
+            instead: (tag == "img").then(|| lost(element)).flatten(),
         };
         clamp_lines(node, &styles, &mut change);
         field_width(doc, node, &styles, &mut change);
@@ -68,10 +71,13 @@ pub(crate) fn adjust(doc: &mut HtmlDocument) {
             arrow(element.attr(local_name!("multiple")), &styles, &mut change);
         }
         soften(node, &styles, &mut change);
+        if tag == "video" && styles.get_position().object_fit.to_css_string() == "cover" {
+            change.styles.push(("background-size", "cover".to_owned()));
+        }
         if !WHOLE.contains(&tag) && styles.get_box().display.to_css_string() == "inline" {
             box_inline(doc, node, &styles, &mut change);
         }
-        if !change.styles.is_empty() || change.bare_control {
+        if !change.styles.is_empty() || change.bare_control || change.instead.is_some() {
             changes.push(change);
         }
     }
@@ -91,6 +97,9 @@ pub(crate) fn adjust(doc: &mut HtmlDocument) {
         }
         for (name, value) in change.styles {
             doc.set_style_property(change.id, name, &value);
+        }
+        if let Some(words) = change.instead {
+            say_instead(doc, change.id, &words);
         }
     }
     doc.resolve(0.0);
@@ -131,6 +140,45 @@ fn clamp_lines(node: &Node, styles: &ComputedValues, change: &mut Change) {
         ("box-sizing", "content-box".to_owned()),
         ("overflow", "hidden".to_owned()),
     ]);
+}
+
+/// The `alt` of a picture that was not loaded.
+fn lost(element: &ElementData) -> Option<String> {
+    if matches!(
+        &element.special_data,
+        SpecialElementData::Image(image) if !matches!(**image, ImageData::None)
+    ) {
+        return None;
+    }
+    element
+        .attr(local_name!("alt"))
+        .filter(|alt| !alt.trim().is_empty())
+        .map(str::to_owned)
+}
+
+/// Put the words where the picture would have been, in a box its size if it was given one.
+fn say_instead(doc: &mut HtmlDocument, id: NodeId, words: &str) {
+    let Some(size) = doc.get_node(id).map(|node| node.final_layout().size) else {
+        return;
+    };
+    let span = QualName::new(None, ns!(html), local_name!("span"));
+    let mut mutator = doc.mutate();
+    let words = mutator.create_text_node(words);
+    let span = mutator.create_element(span, Vec::new());
+    mutator.append_children(span, &[words]);
+    mutator.insert_nodes_before(id, &[span]);
+    drop(mutator);
+    if size.width > 0.0 && size.height > 0.0 {
+        for (name, value) in [
+            ("display", "inline-block".to_owned()),
+            ("overflow", "hidden".to_owned()),
+            ("width", format!("{}px", size.width)),
+            ("height", format!("{}px", size.height)),
+        ] {
+            doc.set_style_property(span, name, &value);
+        }
+    }
+    doc.set_style_property(id, "display", "none");
 }
 
 /// A closed `select` has an arrow, unless the page draws its own.
