@@ -98,6 +98,8 @@
         const name = Object.keys(VIEWS).find((n) => v instanceof VIEWS[n]) || 'Uint8Array';
         return ['t', name, bytesToText(new Uint8Array(v.buffer, v.byteOffset, v.byteLength))];
       }
+      // A copy would be an empty file, and would be sent as one.
+      if (v.__held) throw fail('DataCloneError', 'The host holds this file: it cannot be copied');
       if (File && v instanceof File) return ['F', v.name, v.type, v.lastModified, v.__t];
       if (Blob && v instanceof Blob) return ['B', v.type, v.__t];
       if (v instanceof Error) return ['e', v.name, v.message];

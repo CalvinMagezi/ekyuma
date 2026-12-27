@@ -310,8 +310,6 @@ dependencies = [
 [[package]]
 name = "boa_engine"
 version = "0.22.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5d6aaf7fdc4299df68adb67e1a5440a51d34630a1f5271b9698fd74bc97b60d9"
 dependencies = [
  "aligned-vec",
  "arrayvec",
@@ -816,7 +814,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ekyuma-act"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ekyuma-connect",
  "ekyuma-core",
@@ -833,7 +831,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-connect"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ekyuma-core",
  "ekyuma-net",
@@ -848,7 +846,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-core"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "serde",
  "serde_json",
@@ -856,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-dom"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ekyuma-connect",
  "ekyuma-core",
@@ -868,14 +866,14 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-fixtures"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ekyuma-connect",
 ]
 
 [[package]]
 name = "ekyuma-fork"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "nix",
  "rustix",
@@ -883,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-net"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ekyuma-core",
  "url",
@@ -891,7 +889,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-render"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
@@ -913,7 +911,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-script"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "boa_engine",
  "ekyuma-dom",
@@ -923,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-snapshot"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "ekyuma-core",
  "ekyuma-dom",
@@ -933,7 +931,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-tool"
-version = "0.1.12"
+version = "0.1.13"
 dependencies = [
  "base64 0.22.1",
  "ekyuma-act",

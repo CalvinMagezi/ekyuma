@@ -13,7 +13,7 @@ use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
-    Config, FetchRequest, FetchResponse, Net, PageCall, PageCookies, PageEvent, Report,
+    Config, FetchRequest, FetchResponse, HeldFile, Net, PageCall, PageCookies, PageEvent, Report,
     ScriptRuntime, WsEvent,
 };
 use ekyuma_snapshot::{Value, is_disabled};
@@ -26,6 +26,7 @@ use super::{
 };
 use crate::cookies::{Asking, Lane};
 use crate::form;
+use crate::upload::Upload;
 use std::collections::HashMap;
 
 /// Clicks a page's script may ask for that are followed from one action, however they nest.
@@ -70,7 +71,7 @@ fn page_cookies(jar: &Rc<RefCell<CookieJar>>) -> PageCookies {
 
 /// How a secret is written where a page put its placeholder.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Written {
+pub(super) enum Written {
     Plain,
     /// Escaped for a JSON string.
     Json,
@@ -88,6 +89,8 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     /// While a worker serves a page load: who asked for it (`Some(None)` for the agent).
     initiator: Option<Option<Origin>>,
     profiles: &'a HashMap<String, Profile>,
+    pub(super) uploads: &'a HashMap<String, Upload>,
+    pub(super) handed: &'a HashSet<String>,
     passwords_sent: &'a mut Vec<Option<u16>>,
     lost: &'a mut Option<LinkDown>,
     secret_gen: u32,
@@ -147,7 +150,7 @@ impl<R: Resolve> SessionNet<'_, R> {
     /// Replace each placeholder in `text` with the secret it names, for a request to `target`.
     /// The page may have written it raw or percent-encoded as a form does; both are replaced, each
     /// in its own encoding. `written` is how the raw one is to be written.
-    fn substitute(
+    pub(super) fn substitute(
         &self,
         text: &str,
         target: &Origin,
@@ -367,7 +370,12 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         // Before any secret is put in: a worker sees only what the page's scripts saw.
         // A worker answers when it answers, from its cache at once or from the server in time.
         let mut took = 0;
-        let answer = match self.intercept(&req, &mut took) {
+        // A worker is handed bodies as text, so it is not asked about a form.
+        let intercepted = match req.form {
+            Some(_) => None,
+            None => self.intercept(&req, &mut took),
+        };
+        let answer = match intercepted {
             Some(answer) => answer,
             None => self.timed_fetch(req, &mut took),
         };
@@ -428,11 +436,24 @@ impl<R: Resolve> SessionNet<'_, R> {
             let value = self.substitute(v, &target, Written::Plain, &mut carried)?;
             headers.push((k.clone(), value));
         }
-        let body = match &req.body {
-            Some(b) => self
+        let body = match (&req.form, &req.body) {
+            (Some(_), _) if req.method == "GET" => {
+                return Err("a GET request has no body".to_owned());
+            }
+            (Some(form), _) => {
+                let (body, content_type) = self.form_body(form, &target, &mut carried)?;
+                if !headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                {
+                    headers.push(("Content-Type".into(), content_type));
+                }
+                body
+            }
+            (None, Some(b)) => self
                 .substitute(b, &target, written, &mut carried)?
                 .into_bytes(),
-            None => Vec::new(),
+            (None, None) => Vec::new(),
         };
         for secret in std::mem::take(&mut carried.secrets) {
             self.door.hide_from_answers(secret);
@@ -746,6 +767,8 @@ impl<R: Resolve> Session<R> {
             jar: &self.jar,
             initiator: self.initiator.clone(),
             profiles: &self.profiles,
+            uploads: &self.uploads,
+            handed: &self.handed,
             passwords_sent: &mut self.passwords_sent,
             lost: &mut self.lost,
             secret_gen: self.secret_gen,
@@ -963,6 +986,20 @@ impl<R: Resolve> Session<R> {
             }
         }
         rt.set_accept_dialogs(self.accept_dialogs);
+        let files = self.attached.iter().map(|(id, labels)| {
+            let held = labels
+                .iter()
+                .filter_map(|l| self.uploads.get(l))
+                .map(|f| HeldFile {
+                    label: f.label().to_owned(),
+                    name: f.file_name().to_owned(),
+                    content_type: f.content_type().to_owned(),
+                    size: f.len(),
+                })
+                .collect();
+            (*id, held)
+        });
+        rt.set_files(files);
         rt.set_values(text, checked);
         rt.set_secret_fields(secret);
     }
@@ -1073,13 +1110,20 @@ impl<R: Resolve> Session<R> {
             self.submit(form, None)?;
             return Ok(self.epoch != before);
         }
-        for id in report.clicks {
+        for (id, was_in) in report.clicks {
             if self.clicks_left == 0 {
                 break;
             }
             self.clicks_left -= 1;
             let before = self.epoch;
-            self.activate(id)?;
+            let left = self.page.as_ref().is_some_and(|p| {
+                form::is_submit_control(&p.document, id) && form::owner(&p.document, id).is_none()
+            });
+            match was_in {
+                // Taken out of its form since it was clicked: the form is still sent.
+                Some(form) if left => self.request_submit(form, Some(id))?,
+                _ => self.activate(id)?,
+            };
             if self.epoch != before {
                 return Ok(true);
             }

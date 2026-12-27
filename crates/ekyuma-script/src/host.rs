@@ -10,8 +10,8 @@ use url::Url;
 use crate::worker::PageCall;
 
 use crate::{
-    FetchRequest, HistoryOp, MAX_CONSOLE, MAX_DIALOG_TEXT, MAX_DIALOGS, MAX_ERRORS, STATE, State,
-    Units, clip, clip_error,
+    FetchRequest, FormPart, HistoryOp, MAX_CONSOLE, MAX_DIALOG_TEXT, MAX_DIALOGS, MAX_ERRORS,
+    STATE, State, Units, clip, clip_error,
 };
 
 fn throw(msg: impl Into<String>) -> JsError {
@@ -144,6 +144,12 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         "setattr" => Some(text(args, 3, ctx)?),
         _ => None,
     };
+    // A `FormData` body comes apart in slot 8.
+    let form = if op == "fetch" {
+        form_parts(args.get(9), ctx)?
+    } else {
+        None
+    };
     // `keep` takes a key and a value as they are.
     let pair = if op == "keep" {
         Some((units(args, 1, ctx)?, units(args, 2, ctx)?))
@@ -171,6 +177,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                 log_text,
                 headers,
                 body,
+                form,
                 pair,
                 state,
             },
@@ -187,6 +194,7 @@ struct Pre {
     log_text: Option<String>,
     headers: Vec<(String, String)>,
     body: Option<String>,
+    form: Option<Vec<FormPart>>,
     pair: Option<(Units, Units)>,
     state: Option<String>,
 }
@@ -348,6 +356,48 @@ fn flat_pairs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<(String, S
     Ok(out)
 }
 
+/// A `FormData` as five strings an entry: kind, name, and what the kind needs.
+fn form_parts(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Option<Vec<FormPart>>> {
+    const WIDTH: u64 = 5;
+    let Some(obj) = v.and_then(JsValue::as_object) else {
+        return Ok(None);
+    };
+    let arr = JsArray::from_object(obj.clone())?;
+    let len = arr.length(ctx)?;
+    if len > 200 * WIDTH {
+        return Err(throw("a form holds at most 200 entries"));
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    // Counted before each string is copied: one large string may be named by every entry.
+    let mut total = 0;
+    while i + WIDTH <= len {
+        let mut s: [String; 5] = Default::default();
+        for (k, slot) in s.iter_mut().enumerate() {
+            let text = arr.get(i + k as u64, ctx)?.to_string(ctx)?;
+            total += text.len();
+            if total > crate::net::MAX_BODY {
+                return Err(throw("the request body is larger than 1 MB"));
+            }
+            *slot = text.to_std_string_escaped();
+        }
+        let [kind, name, a, b, c] = s;
+        out.push(match kind.as_str() {
+            "t" => FormPart::Text { name, value: a },
+            "b" => FormPart::Blob {
+                name,
+                file_name: a,
+                content_type: b,
+                text: c,
+            },
+            "f" => FormPart::Held { name, label: a },
+            _ => return Err(throw("that is not a form entry")),
+        });
+        i += WIDTH;
+    }
+    Ok(Some(out))
+}
+
 fn dispatch(
     op: &str,
     args: &[JsValue],
@@ -362,6 +412,7 @@ fn dispatch(
         log_text,
         headers,
         body,
+        form,
         pair: kept,
         state: kept_state,
     } = pre;
@@ -599,6 +650,25 @@ fn dispatch(
             st.fields += 1;
             Ok(JsValue::undefined())
         }
+        "files" => {
+            let n = node(args, 1, st)?;
+            // A script that emptied the box sees it empty at once.
+            let emptied = st.values.get(&n.0).is_some_and(String::is_empty);
+            let held = st.files.get(&n.0).filter(|_| !emptied);
+            let flat: Vec<JsValue> = held
+                .into_iter()
+                .flatten()
+                .flat_map(|f| {
+                    [
+                        string(&f.label),
+                        string(&f.name),
+                        string(&f.content_type),
+                        JsValue::from(f.size as f64),
+                    ]
+                })
+                .collect();
+            Ok(JsArray::from_iter(flat, ctx).into())
+        }
         "setvalue" => {
             let n = node(args, 1, st)?;
             st.values.insert(n.0, two());
@@ -715,7 +785,9 @@ fn dispatch(
         "histfrom" => Ok(string(&st.cfg.history_from)),
         "defaultclick" => {
             let n = node(args, 1, st)?;
-            st.report.clicks.push(n);
+            let form = args.get(2).and_then(JsValue::as_number);
+            let form = form.is_some_and(|f| f >= 0.0).then(|| node(args, 2, st));
+            st.report.clicks.push((n, form.transpose()?));
             Ok(JsValue::undefined())
         }
         "submit" => {
@@ -789,6 +861,7 @@ fn dispatch(
                     url: url.to_string(),
                     headers,
                     body,
+                    form,
                 },
             ));
             Ok(JsValue::from(f64::from(id)))
