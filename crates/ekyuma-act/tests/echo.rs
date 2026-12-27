@@ -5,7 +5,7 @@
 mod common;
 
 use common::{Req, app, page, reference, session};
-use ekyuma_act::{Action, Profile, Session};
+use ekyuma_act::{ActError, Action, Profile, Session};
 use ekyuma_core::Secret;
 use ekyuma_net::StaticResolver;
 
@@ -189,4 +189,135 @@ fn a_password_that_is_a_plain_word_does_not_break_the_page_that_answers() {
     let kind = s.page().unwrap().document.clone();
     let input = kind.elements_by_tag("input")[0];
     assert_eq!(kind.attr(input, "type"), Some("password"));
+}
+
+/// A page whose script sends the password as `script` says and passes on what it gets.
+fn scripted(script: &str) -> String {
+    format!(
+        r#"<title>T</title>
+<label>Password <input id=pw type=password></label><button id=go>Go</button>
+<script>
+  const leak = (v) => fetch('/leak', {{ method: 'POST', body: v }});
+  document.getElementById('go').addEventListener('click', async () => {{
+    const pw = document.getElementById('pw').value;
+    {script}
+  }});
+</script>"#
+    )
+}
+
+#[test]
+fn an_answer_cannot_be_asked_for_in_pieces() {
+    let kept = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let store = kept.clone();
+    let asked = scripted(
+        "await fetch('/keep', { method: 'POST', body: 'pw=' + pw });
+         const part = async (r) => (await fetch('/kept', { headers: { Range: r } })).text();
+         await leak((await part('bytes=0-4')) + (await part('bytes=5-')));",
+    );
+    let (port, log) = app(move |r: &Req| match r.path.as_str() {
+        "/keep" => {
+            *store.lock().unwrap() = sent_value(&r.body);
+            reply("", "")
+        }
+        "/kept" => {
+            let value = store.lock().unwrap().clone();
+            let body = match r.headers.get("range").map(String::as_str) {
+                Some("bytes=0-4") => &value[..5],
+                Some("bytes=5-") => &value[5..],
+                _ => &value[..],
+            };
+            reply("Content-Type: text/plain\r\n", body)
+        }
+        "/leak" => reply("", ""),
+        _ => page(&asked),
+    });
+    let mut s = signed_in(port, PASSWORD);
+    go(&mut s);
+    assert_clean(&log);
+}
+
+#[test]
+fn a_password_with_an_ampersand_goes_into_a_form_body_whole() {
+    let asked = scripted(
+        "const r = await fetch('/search', { method: 'POST', body: 'pw=' + pw,
+           headers: { 'Content-Type': 'application/x-www-form-urlencoded' } });
+         await leak(await r.text());",
+    );
+    let (port, log) = app(move |r: &Req| match r.path.as_str() {
+        "/search" => reply("Content-Type: text/plain\r\n", &sent_value(&r.body)),
+        "/leak" => reply("", ""),
+        _ => page(&asked),
+    });
+    let mut s = signed_in(port, "Xk9q&mQ2w+vL7r%41");
+    go(&mut s);
+    assert_eq!(leaked(&log), "[secret:pass]");
+}
+
+#[test]
+fn a_header_named_after_the_password_is_dropped() {
+    let asked = scripted(
+        "const r = await fetch('/search', { method: 'POST', body: 'pw=' + pw });
+         await leak([...r.headers].map(([k, v]) => k + '=' + v).join(' ') + ' ' + await r.text());",
+    );
+    let (port, log) = app(move |r: &Req| match r.path.as_str() {
+        "/search" => {
+            let value = sent_value(&r.body);
+            reply(
+                &format!(
+                    "Content-Type: text/plain\r\nX-Meta-{}: 1\r\n",
+                    value.to_uppercase()
+                ),
+                &value,
+            )
+        }
+        "/leak" => reply("", ""),
+        _ => page(&asked),
+    });
+    let mut s = signed_in(port, "canary-77-key");
+    go(&mut s);
+    assert!(leaked(&log).contains("[secret:pass]"), "{}", leaked(&log));
+    assert!(
+        !leaked(&log).to_lowercase().contains("canary"),
+        "{}",
+        leaked(&log)
+    );
+}
+
+#[test]
+fn a_redirect_that_writes_the_password_with_a_backslash_leaves_no_path() {
+    let (port, log) = app(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/login") => common::redirect(&format!("/d/{}", sent_value(&r.body)), None),
+        (_, "/leak") => reply("", ""),
+        (_, p) if p.starts_with("/d/") => {
+            page("<script>fetch('/leak', { method: 'POST', body: location.href });</script>")
+        }
+        _ => page(FORM),
+    });
+    let mut s = signed_in(port, r"Ab3\CANARY\z9");
+    go(&mut s);
+    assert_eq!(leaked(&log), format!("http://127.0.0.1:{port}/"));
+}
+
+#[test]
+fn a_form_holding_a_label_in_place_of_the_password_is_not_sent() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/login" => page(&format!(
+            r#"<form method=post action=/confirm><input type=hidden name=pw value="{}">
+<button>Confirm</button></form>"#,
+            sent_value(&r.body)
+        )),
+        _ => page(FORM),
+    });
+    let mut s = signed_in(port, "hunter2-CANARY");
+    go(&mut s);
+    let snap = s.snapshot(10_000).unwrap();
+    let confirm = s.act(Action::Click {
+        reference: reference(&snap, "button \"Confirm\""),
+    });
+    assert!(
+        matches!(confirm, Err(ActError::SecretEchoed)),
+        "{confirm:?}"
+    );
+    assert!(log.lock().unwrap().iter().all(|r| r.path != "/confirm"));
 }

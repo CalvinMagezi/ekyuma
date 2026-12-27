@@ -90,6 +90,29 @@ impl<R: Resolve> Door<R> {
         (cleaned != data).then_some(cleaned)
     }
 
+    /// Whether any secret has been sent.
+    pub fn has_sent_secrets(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// Whether a header's name holds a secret that was sent.
+    pub fn names_secret(&self, name: &str) -> bool {
+        self.sent.iter().any(|s| s.is_in_any_case(name))
+    }
+
+    /// Whether `text` holds the label an answer got in place of a secret.
+    pub fn holds_label(&self, text: &str) -> bool {
+        self.sent.iter().any(|s| text.contains(&s.redacted()))
+    }
+
+    /// An address with nothing left of it but where it is.
+    pub fn bare_address(&self, mut pinned: Pinned) -> Pinned {
+        pinned.url.set_path("/");
+        pinned.url.set_query(None);
+        pinned.url.set_fragment(None);
+        pinned
+    }
+
     /// The same for an address a server led to. One that cannot be written again without the secret
     /// loses its query and fragment.
     pub fn clean_address(&self, mut pinned: Pinned) -> Pinned {
@@ -102,11 +125,7 @@ impl<R: Resolve> Door<R> {
             .filter(|url| url.origin() == pinned.url.origin());
         match again {
             Some(url) => pinned.url = url,
-            None => {
-                pinned.url.set_path("/");
-                pinned.url.set_query(None);
-                pinned.url.set_fragment(None);
-            }
+            None => pinned = self.bare_address(pinned),
         }
         pinned
     }

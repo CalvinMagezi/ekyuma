@@ -8,40 +8,51 @@ use crate::text::{charset, decode};
 use crate::ws::Message;
 
 pub(crate) fn response<R: Resolve>(door: &Door<R>, resp: &mut Response) {
+    if !door.has_sent_secrets() {
+        return;
+    }
+    resp.headers.retain(|(name, _)| !door.names_secret(name));
     for (_, value) in &mut resp.headers {
         if let Some(clean) = door.clean(value.as_bytes()) {
             *value = String::from_utf8_lossy(&clean).into_owned();
         }
     }
-    if let Some(clean) = door.clean(&resp.body) {
-        resp.body = clean;
-    }
-    // In another character set the value is other bytes, so what the text reads as is looked at
-    // too. A body that has it there is handed on as UTF-8.
     let content_type = resp.header("content-type").map(str::to_owned);
-    let written_in: &Encoding = Encoding::for_bom(&resp.body)
+    let rewritten = body(&mut resp.body, content_type.as_deref(), |b| door.clean(b));
+    if let (true, Some(was)) = (rewritten, content_type) {
+        let essence = was.split(';').next().unwrap_or_default().trim();
+        for (name, value) in &mut resp.headers {
+            if name.eq_ignore_ascii_case("content-type") {
+                *value = format!("{essence}; charset=utf-8");
+            }
+        }
+    }
+}
+
+/// Clean a body with `clean`, which answers with nothing when there is nothing to take out. In
+/// another character set a value is other bytes, so what the text reads as is looked at too, and a
+/// body that has it there becomes UTF-8. Returns whether that happened.
+pub(crate) fn body(
+    bytes: &mut Vec<u8>,
+    content_type: Option<&str>,
+    clean: impl Fn(&[u8]) -> Option<Vec<u8>>,
+) -> bool {
+    if let Some(cleaned) = clean(bytes) {
+        *bytes = cleaned;
+    }
+    let written_in: &Encoding = Encoding::for_bom(bytes)
         .map(|(encoding, _)| encoding)
-        .or_else(|| content_type.as_deref().and_then(charset))
+        .or_else(|| content_type.and_then(charset))
         .unwrap_or(UTF_8);
     if written_in == UTF_8 {
-        return;
+        return false;
     }
-    let text = decode(&resp.body, content_type.as_deref());
-    if let Some(clean) = door.clean(text.as_bytes()) {
-        resp.body = clean;
-        let essence = content_type
-            .as_deref()
-            .and_then(|c| c.split(';').next())
-            .unwrap_or("text/plain")
-            .trim()
-            .to_owned();
-        resp.headers
-            .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
-        resp.headers.push((
-            "Content-Type".to_owned(),
-            format!("{essence}; charset=utf-8"),
-        ));
-    }
+    let text = decode(bytes, content_type);
+    let Some(cleaned) = clean(text.as_bytes()) else {
+        return false;
+    };
+    *bytes = cleaned;
+    true
 }
 
 pub(crate) fn message<R: Resolve>(door: &Door<R>, message: Message) -> Message {

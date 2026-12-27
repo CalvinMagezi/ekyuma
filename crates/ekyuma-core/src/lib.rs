@@ -55,15 +55,23 @@ impl Secret {
     }
 
     /// Whether the value can be taken out of a server's answer without breaking the page that
-    /// answer is: six characters or more, and not one plain word. `password` or `admin` is also
-    /// part of ordinary markup and scripts, so replacing it there would leave nothing that works.
+    /// answer is: six characters or more, and neither one plain word nor only digits, unless it is
+    /// sixteen or more. `password` or `123456` is also part of ordinary markup and scripts, so
+    /// replacing it there would leave nothing that works.
     pub fn stands_out(&self) -> bool {
         let length = self.value.chars().count();
-        let plain = self
-            .value
-            .chars()
-            .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_');
+        let word = |c: char| c.is_ascii_alphabetic() || c == '-' || c == '_';
+        let plain = self.value.chars().all(word) || self.value.chars().all(|c| c.is_ascii_digit());
         length >= 6 && (!plain || length >= 16)
+    }
+
+    /// Whether `text` holds the value, taking upper and lower case as the same: for a header's
+    /// name, which may be written in either.
+    pub fn is_in_any_case(&self, text: &str) -> bool {
+        !self.value.is_empty()
+            && text
+                .to_ascii_lowercase()
+                .contains(&self.value.to_ascii_lowercase())
     }
 
     /// The text every outside surface shows instead of the value.
@@ -186,7 +194,13 @@ mod tests {
         ] {
             assert!(Secret::new("p", value).stands_out(), "{value}");
         }
-        for value in ["password", "Password", "admin", "12345", "current-password"] {
+        for value in [
+            "password",
+            "Password",
+            "admin",
+            "123456",
+            "current-password",
+        ] {
             assert!(
                 !Secret::new("p", value).stands_out() || value.len() >= 16,
                 "{value}"

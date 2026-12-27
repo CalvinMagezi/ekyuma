@@ -324,9 +324,18 @@ impl Connector {
         jar: Option<&mut dyn CookieStore>,
         asker: Option<&mut Asker>,
     ) -> Result<(Response, Pinned), FetchError> {
-        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, asker)?;
+        // A redirect that wrote a sent secret with a backslash: an address turns those into
+        // slashes, and then nothing matches it.
+        let mut bent = false;
+        let (mut resp, pinned) =
+            self.follow(door, url, req, clock, steps, jar, asker, &mut bent)?;
         echo::response(door, &mut resp);
-        Ok((resp, door.clean_address(pinned)))
+        let pinned = if bent {
+            door.bare_address(pinned)
+        } else {
+            door.clean_address(pinned)
+        };
+        Ok((resp, pinned))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -339,6 +348,7 @@ impl Connector {
         steps: &mut Vec<Step>,
         mut jar: Option<&mut dyn CookieStore>,
         mut asker: Option<&mut Asker>,
+        bent: &mut bool,
     ) -> Result<(Response, Pinned), FetchError> {
         check_request(&req)?;
         // Offline, not even the name is looked up.
@@ -398,6 +408,7 @@ impl Connector {
             let Some(location) = redirect_target(&resp) else {
                 return Ok((resp, pinned));
             };
+            *bent |= location.contains('\\') && door.clean(location.as_bytes()).is_some();
             pinned = door.redirect(&pinned, &location, clock.now_ms())?;
             // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
             let turns_to_get = match resp.status {

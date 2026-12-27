@@ -78,6 +78,9 @@ pub enum ActError {
     BadSize,
     /// The drawing engine could not draw this page.
     RenderFailed,
+    /// A field holds the label a server's answer got in place of a password. Sending it would send
+    /// the label as the password.
+    SecretEchoed,
     /// A secret would have been put in an address, where servers and histories keep it.
     SecretInAddress,
     /// The page asks for more than one password, so it is not a plain sign-in form.
@@ -118,6 +121,10 @@ impl fmt::Display for ActError {
             }
             ActError::BadSize => f.write_str("the width or height is outside the limits"),
             ActError::RenderFailed => f.write_str("this page could not be drawn"),
+            ActError::SecretEchoed => f.write_str(
+                "the form holds a password that a server said back and that was taken out of the \
+                 page, so it is not sent; open the form again and fill it",
+            ),
             ActError::SecretInAddress => {
                 f.write_str("the form would put a secret in the address, so it is not sent")
             }
@@ -748,6 +755,14 @@ impl<R: Resolve> Session<R> {
         let page_origin = Origin::of(&page.url).map_err(|_| ActError::SecretOrigin)?;
         let target_origin = Origin::of(&target).map_err(|_| ActError::SecretOrigin)?;
         let page_url = page.url.clone();
+
+        let echoed = |f: &form::Field| match &f.value {
+            FieldValue::Text(t) => self.door.holds_label(t),
+            FieldValue::Secret { .. } => false,
+        };
+        if fields.iter().any(echoed) {
+            return Err(ActError::SecretEchoed);
+        }
 
         // The only place a secret's value is read: after both the page and the destination are
         // checked against the profile's origins, straight into the encoder.
