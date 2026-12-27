@@ -14,7 +14,7 @@ use std::fmt;
 mod problems;
 mod scrub;
 pub use problems::{Broken, Problems, Said};
-pub use scrub::scrub_all;
+pub use scrub::{scrub_all, scrub_cut};
 
 /// A labelled secret. The value is reachable only through [`Secret::expose`], whose name makes
 /// every use easy to find in review. `Debug`, `Display` and `Serialize` all print the label.
@@ -99,6 +99,47 @@ impl Serialize for Secret {
         s.serialize_str(&self.redacted())
     }
 }
+
+/// Whether a character draws as nothing but is still read by a program: what a page can use to say
+/// something to an agent that a person looking at it never sees. The joiners that scripts and emoji
+/// are written with are not counted.
+pub fn is_unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{180e}' | '\u{200b}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Page text made safe to put on one line: nothing that ends a line or steers a terminal, and
+/// nothing [unseen](is_unseen).
+pub fn one_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if let Some(flag) = FLAGS.iter().find(|flag| rest.starts_with(**flag)) {
+            out.push_str(flag);
+            rest = &rest[flag.len()..];
+            continue;
+        }
+        if !is_unseen(c) {
+            out.push(if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            });
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
+}
+
+/// The flags of England, Scotland and Wales are written with tag characters, which are otherwise
+/// unseen. Only these three whole sequences are kept, so that no other words can ride along.
+const FLAGS: [&str; 3] = [
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
 
 /// `s` without whitespace or characters that draw as nothing.
 fn closed_up(s: &str) -> String {
@@ -214,6 +255,21 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn a_line_of_page_text_cannot_end_itself_or_hide_words() {
+        assert_eq!(
+            one_line("a\r\nb\u{2028}c\u{85}d\u{1b}[31m"),
+            "a  b c d [31m"
+        );
+        assert_eq!(one_line("a\u{e0041}\u{202e}b\u{200b}c"), "abc");
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        assert_eq!(one_line(england), england);
+        assert_eq!(
+            one_line("\u{1f468}\u{200d}\u{1f469}"),
+            "\u{1f468}\u{200d}\u{1f469}"
+        );
     }
 
     #[test]
