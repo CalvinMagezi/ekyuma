@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ekyuma_connect::{Exchange, SystemResolver, Tape};
+use ekyuma_connect::{Exchange, Failure, SystemResolver, Tape};
 use ekyuma_core::{Secret, scrub_all};
 use ekyuma_net::{Resolve, ResolveFailure};
 use serde::{Deserialize, Serialize};
@@ -31,6 +31,9 @@ struct Line {
     wire: u64,
     #[serde(default)]
     unpacked: u64,
+    /// What the run was told when no answer came, and whether the request had left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    failed: Option<(String, bool)>,
 }
 
 impl From<Exchange> for Line {
@@ -48,6 +51,7 @@ impl From<Exchange> for Line {
             bytes,
             wire: e.wire,
             unpacked: e.unpacked,
+            failed: e.failed.map(|f| (f.why, f.sent)),
         }
     }
 }
@@ -66,6 +70,7 @@ impl From<Line> for Exchange {
                 .unwrap_or_default(),
             wire: l.wire,
             unpacked: l.unpacked,
+            failed: l.failed.map(|(why, sent)| Failure { why, sent }),
         }
     }
 }
