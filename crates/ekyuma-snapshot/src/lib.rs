@@ -9,14 +9,17 @@
 mod audit;
 mod build;
 mod diff;
+mod names;
 mod render;
 mod text;
+mod widgets;
 
 pub use audit::{Finding, audit};
 pub use build::{Overrides, Styled, Value, is_placed, is_shown, snapshot};
 pub use diff::{Diff, diff};
 pub use render::render;
 pub use text::shown_text;
+pub use widgets::is_disabled;
 
 use std::collections::HashMap;
 
@@ -37,6 +40,10 @@ pub struct SnapNode {
     pub required: bool,
     /// The page's stylesheets keep it from view.
     pub hidden: bool,
+    /// `selected`, `expanded`, `collapsed`, `pressed`, `current`: what the page says of a widget.
+    pub states: Vec<&'static str>,
+    /// Something to tell a control with no name apart by: its `id` or first class.
+    pub hint: Option<String>,
     pub children: Vec<SnapNode>,
 }
 
@@ -53,6 +60,8 @@ impl SnapNode {
             disabled: false,
             required: false,
             hidden: false,
+            states: Vec::new(),
+            hint: None,
             children: Vec::new(),
         }
     }

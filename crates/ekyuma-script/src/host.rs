@@ -677,6 +677,12 @@ fn dispatch(
                 "error" => "error",
                 _ => return Err(throw("that is not a redirect mode")),
             };
+            // `reload` asks the server and keeps what it says; here it only asks.
+            let cache = match text_clone(args, 8).as_str() {
+                "no-store" => "no-store",
+                "no-cache" | "reload" => "no-cache",
+                _ => "default",
+            };
             st.pending.push((
                 id,
                 FetchRequest {
@@ -684,6 +690,7 @@ fn dispatch(
                     mode,
                     credentials,
                     redirect,
+                    cache,
                     method,
                     url: url.to_string(),
                     headers,
