@@ -1253,38 +1253,73 @@ class EventTarget {
   }
   class URLSearchParams {
     constructor(init) {
+      // Set by the URL these belong to, to hear about a change.
+      Object.defineProperty(this, '__changed', { writable: true, value: null });
       this.__l = [];
-      if (typeof init === 'string') {
-        for (const part of init.replace(/^\?/, '').split('&')) {
-          if (!part) continue;
-          const i = part.indexOf('=');
-          const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, ' ')); } catch (_e) { return x; } };
-          this.__l.push([dec(i < 0 ? part : part.slice(0, i)), i < 0 ? '' : dec(part.slice(i + 1))]);
-        }
-      } else if (Array.isArray(init)) for (const [k, v] of init) this.__l.push([String(k), String(v)]);
+      if (init && typeof init === 'object' && typeof init[Symbol.iterator] === 'function') for (const [k, v] of init) this.__l.push([String(k), String(v)]);
       else if (init && typeof init === 'object') for (const k of Object.keys(init)) this.__l.push([k, String(init[k])]);
+      else if (init !== undefined) this.__read(String(init));
     }
-    append(k, v) { this.__l.push([String(k), String(v)]); }
-    delete(k) { this.__l = this.__l.filter((p) => p[0] !== k); }
-    get(k) { const p = this.__l.find((x) => x[0] === k); return p ? p[1] : null; }
-    getAll(k) { return this.__l.filter((p) => p[0] === k).map((p) => p[1]); }
-    has(k) { return this.__l.some((p) => p[0] === k); }
-    set(k, v) { const i = this.__l.findIndex((p) => p[0] === k); if (i < 0) this.__l.push([String(k), String(v)]); else { this.__l[i][1] = String(v); this.__l = this.__l.filter((p, j) => p[0] !== k || j === i); } }
+    __read(query) {
+      this.__l = [];
+      for (const part of query.replace(/^\?/, '').split('&')) {
+        if (!part) continue;
+        const i = part.indexOf('=');
+        const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, ' ')); } catch (_e) { return x.replace(/\+/g, ' '); } };
+        this.__l.push([dec(i < 0 ? part : part.slice(0, i)), i < 0 ? '' : dec(part.slice(i + 1))]);
+      }
+    }
+    __wrote() { if (this.__changed) this.__changed(); }
+    get size() { return this.__l.length; }
+    append(k, v) { this.__l.push([String(k), String(v)]); this.__wrote(); }
+    delete(k, v) { const key = String(k); this.__l = this.__l.filter((p) => p[0] !== key || (v !== undefined && p[1] !== String(v))); this.__wrote(); }
+    get(k) { const p = this.__l.find((x) => x[0] === String(k)); return p ? p[1] : null; }
+    getAll(k) { return this.__l.filter((p) => p[0] === String(k)).map((p) => p[1]); }
+    has(k, v) { return this.__l.some((p) => p[0] === String(k) && (v === undefined || p[1] === String(v))); }
+    set(k, v) {
+      const key = String(k);
+      const i = this.__l.findIndex((p) => p[0] === key);
+      if (i < 0) this.__l.push([key, String(v)]);
+      else { this.__l[i][1] = String(v); this.__l = this.__l.filter((p, j) => p[0] !== key || j === i); }
+      this.__wrote();
+    }
+    sort() { this.__l.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this.__wrote(); }
     forEach(f) { for (const [k, v] of this.__l) f(v, k, this); }
     entries() { return this.__l[Symbol.iterator](); }
     keys() { return this.__l.map((p) => p[0])[Symbol.iterator](); }
     values() { return this.__l.map((p) => p[1])[Symbol.iterator](); }
     [Symbol.iterator]() { return this.entries(); }
-    toString() { const e = (x) => encodeURIComponent(x).replace(/%20/g, '+'); return this.__l.map(([k, v]) => e(k) + '=' + e(v)).join('&'); }
+    toString() { const e = (x) => encodeURIComponent(x).replace(/[!'()~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '+'); return this.__l.map(([k, v]) => e(k) + '=' + e(v)).join('&'); }
   }
+  // An address whose parts can be written, with its query kept in step with `searchParams`.
+  const URL_PARTS = ['origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'username', 'password'];
   class URL {
+    #p;
+    #q;
     constructor(url, base) {
-      const p = N('urlparse', String(url), base === undefined ? undefined : String(base));
-      [this.href, this.origin, this.protocol, this.host, this.hostname, this.port, this.pathname, this.search, this.hash, this.username, this.password] = p;
-      this.searchParams = new URLSearchParams(this.search);
+      this.#p = N('urlparse', String(url), base === undefined ? undefined : String(base));
+      this.#q = new URLSearchParams(this.#p[7]);
+      this.#q.__changed = () => { this.#p = N('urlset', this.#p[0], 'search', this.#q.toString()); };
     }
-    toString() { return this.href; }
-    toJSON() { return this.href; }
+    #write(part, v) {
+      this.#p = N('urlset', this.#p[0], part, String(v));
+      if (part === 'href' || part === 'search') this.#q.__read(this.#p[7]);
+    }
+    get href() { return this.#p[0]; }
+    set href(v) { this.#write('href', v); }
+    get searchParams() { return this.#q; }
+    toString() { return this.#p[0]; }
+    toJSON() { return this.#p[0]; }
+    static parse(url, base) { try { return new URL(url, base); } catch (_e) { return null; } }
+    static canParse(url, base) { return URL.parse(url, base) !== null; }
+    static {
+      URL_PARTS.forEach((name, i) => Object.defineProperty(this.prototype, name, {
+        configurable: true,
+        enumerable: true,
+        get() { return this.#p[i + 1]; },
+        set: name === 'origin' ? undefined : function (v) { this.#write(name, v); },
+      }));
+    }
   }
   g.Headers = Headers; g.Response = Response; g.URLSearchParams = URLSearchParams; g.URL = URL;
   g.Request = class Request {

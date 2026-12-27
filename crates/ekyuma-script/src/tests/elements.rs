@@ -98,3 +98,23 @@ fn svg_elements_keep_their_names_and_are_told_apart() {
         "true linearGradient true userSpaceOnUse true;true false 0 0 1 1 true;"
     );
 }
+
+#[test]
+fn an_address_can_be_written_part_by_part() {
+    let said = says(
+        "<a id=a href='/c?x=1#y'>c</a>",
+        "const a = $('a'); a.search = '?z=2'; a.hash = ''; a.pathname = '/d e'; say(a.getAttribute('href'));\
+         const u = new URL('https://example.com/p'); u.searchParams.set('q', 'a b&c'); u.searchParams.append('n', \"it's (1)\");\
+         say(u.href, u.search);\
+         u.search = 'k=1'; say(u.searchParams.get('k'), u.searchParams.has('q'));\
+         u.port = '8443'; u.hash = 'top'; u.protocol = 'gopher'; say(u.toString());\
+         u.href = 'https://example.org/?w=2'; say(u.host, u.searchParams.get('w'), URL.canParse('nope'), URL.parse('nope'));\
+         say(new URLSearchParams(new URLSearchParams('a=1&a=2')).toString(), new URLSearchParams({ b: 3 }).size);",
+    );
+    assert_eq!(
+        said,
+        "https://app.example.com/d%20e?z=2;\
+         https://example.com/p?q=a+b%26c&n=it%27s+%281%29 ?q=a+b%26c&n=it%27s+%281%29;\
+         1 false;https://example.com:8443/p?k=1#top;example.org 2 false ;a=1&a=2 1;"
+    );
+}

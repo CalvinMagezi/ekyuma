@@ -64,6 +64,10 @@ fn ids(list: Vec<NodeId>, ctx: &mut Context) -> JsResult<JsValue> {
     Ok(arr.into())
 }
 
+fn strings<const N: usize>(parts: [String; N], ctx: &mut Context) -> JsValue {
+    JsArray::from_iter(parts.iter().map(|p| string(p)), ctx).into()
+}
+
 pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let op = text(args, 0, ctx)?;
     // Workers and caches read their own arguments and borrow the state themselves.
@@ -767,39 +771,19 @@ fn dispatch(
                 .get(2)
                 .filter(|v| !v.is_undefined() && !v.is_null())
                 .map(|_| text_clone(args, 2));
-            let parsed = match base {
-                Some(b) => Url::parse(&b).and_then(|b| b.join(&raw)),
-                None => Url::parse(&raw),
-            }
-            .map_err(|_| throw("Invalid URL"))?;
-            let host = parsed.host_str().unwrap_or("").to_owned();
-            let port = parsed.port().map(|p| p.to_string()).unwrap_or_default();
-            let parts = [
-                parsed.as_str().to_owned(),
-                parsed.origin().ascii_serialization(),
-                format!("{}:", parsed.scheme()),
-                if port.is_empty() {
-                    host.clone()
-                } else {
-                    format!("{host}:{port}")
-                },
-                host,
-                port,
-                parsed.path().to_owned(),
-                parsed
-                    .query()
-                    .filter(|q| !q.is_empty())
-                    .map(|q| format!("?{q}"))
-                    .unwrap_or_default(),
-                parsed
-                    .fragment()
-                    .filter(|f| !f.is_empty())
-                    .map(|f| format!("#{f}"))
-                    .unwrap_or_default(),
-                parsed.username().to_owned(),
-                parsed.password().unwrap_or("").to_owned(),
-            ];
-            Ok(JsArray::from_iter(parts.iter().map(|p| string(p)), ctx).into())
+            crate::urls::parse(&raw, base.as_deref())
+                .map(|p| strings(p, ctx))
+                .ok_or_else(|| throw("Invalid URL"))
+        }
+        "urlset" => {
+            let (href, part, value) = (
+                text_clone(args, 1),
+                text_clone(args, 2),
+                text_clone(args, 3),
+            );
+            crate::urls::set(&href, &part, &value)
+                .map(|p| strings(p, ctx))
+                .ok_or_else(|| throw("Invalid URL"))
         }
         _ => Err(throw(format!("unknown host operation {op}"))),
     }

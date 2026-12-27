@@ -16,6 +16,7 @@ mod hooks;
 mod host;
 mod modules;
 mod net;
+mod urls;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
