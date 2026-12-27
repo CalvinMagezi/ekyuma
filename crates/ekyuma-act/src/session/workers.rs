@@ -526,7 +526,7 @@ impl<R: Resolve> SessionNet<'_, R> {
         request: &WorkerRequest,
         client: Option<&str>,
         asker: &Url,
-    ) -> Option<Answer> {
+    ) -> Option<(Answer, u32)> {
         if self.workers.busy {
             return None;
         }
@@ -536,11 +536,11 @@ impl<R: Resolve> SessionNet<'_, R> {
         let answer = Url::parse(&running.script).ok().map(|name| {
             let online = self.online();
             running.worker.set_clock(self.now_ms());
-            let (answer, report) = self.in_worker(&name, |net| {
+            let (answer, report, took) = self.in_worker(&name, |net| {
                 running.worker.fetch(request, client, online, net)
             });
             self.workers.note(report);
-            answer
+            (answer, took)
         });
         self.heard(scope, &mut running);
         if let Some(reg) = self.workers.at(scope) {
@@ -549,7 +549,7 @@ impl<R: Resolve> SessionNet<'_, R> {
         let shown = Url::parse(&request.url)
             .map(|u| redact_url(&u))
             .unwrap_or_default();
-        match answer.as_ref()? {
+        match &answer.as_ref()?.0 {
             Answer::Network => {}
             Answer::Response { status, .. } => self.workers.say(
                 "worker",
@@ -566,6 +566,7 @@ impl<R: Resolve> SessionNet<'_, R> {
     pub(super) fn intercept(
         &mut self,
         req: &FetchRequest,
+        took: &mut u32,
     ) -> Option<Result<FetchResponse, String>> {
         let scope = self.workers.controller.clone()?;
         let mut url = Url::parse(&req.url).ok()?;
@@ -598,11 +599,16 @@ impl<R: Resolve> SessionNet<'_, R> {
                 redirect: req.redirect,
                 destination: req.destination,
             };
-            let answer = self.ask(&scope, &request, Some(&client), &page);
+            let answer = self
+                .ask(&scope, &request, Some(&client), &page)
+                .map(|(a, ms)| {
+                    *took = took.saturating_add(ms);
+                    a
+                });
             let (status, headers, body, from, redirected) = match answer {
                 // A redirect the worker gave that leads where it has nothing to say.
                 None | Some(Answer::Network) if hop > 0 => {
-                    return Some(self.network_fetch(req).map(|mut r| {
+                    return Some(self.timed_fetch(req, took).map(|mut r| {
                         r.redirected = true;
                         r
                     }));
@@ -623,7 +629,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 // What the worker could not read it cannot hand on, so the engine asks itself,
                 // for the kinds of request a browser would use such an answer for.
                 return Some(if req.mode == "no-cors" {
-                    self.network_fetch(req)
+                    self.timed_fetch(req, took)
                 } else {
                     Err("the service worker answered with an opaque response".to_owned())
                 });
@@ -729,6 +735,7 @@ impl<R: Resolve> Session<R> {
                     None => None,
                 }
             };
+            let answer = answer.map(|(a, _)| a);
             self.log_workers();
             let (status, headers, body, from, redirected) = match answer {
                 None | Some(Answer::Network | Answer::Response { status: 0, .. }) => {
@@ -815,7 +822,7 @@ impl<R: Resolve> Session<R> {
             )
         };
         self.log_workers();
-        match answer? {
+        match answer?.0 {
             Answer::Network | Answer::Response { status: 0, .. } => None,
             Answer::Failed(_) => Some(None),
             Answer::Response {
