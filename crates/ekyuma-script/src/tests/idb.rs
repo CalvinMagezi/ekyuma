@@ -453,3 +453,21 @@ fn a_page_that_has_not_asked_sees_the_database_is_there() {
         ["true true", "2", "function function", "true true", "end"]
     );
 }
+
+#[test]
+fn asking_again_while_the_database_is_being_read_makes_one_database() {
+    let lines = said(
+        "const entries = Object.entries;
+         Object.entries = (o) => { Object.entries = entries; indexedDB; return entries(o); };
+         Function.prototype.bind = () => () => false;
+         Object.prototype.value = 1;
+         indexedDB.cmp(1, 2);
+         delete Object.prototype.value;
+         const db = await open('once', 1, (db) => db.createObjectStore('s', { keyPath: 'id' }));
+         const tx = db.transaction('s', 'readwrite');
+         tx.objectStore('s').put({ id: 1 });
+         await done(tx);
+         log((await ask(db.transaction('s').objectStore('s').get(1))).id);",
+    );
+    assert_eq!(lines, ["1", "end"]);
+}

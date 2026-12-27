@@ -166,9 +166,20 @@
   const real = { __proto__: null }; // by name
   // What a page has put under a name itself is left there.
   const install = (name, value) => { if (!(name in real)) real[name] = value; };
+  // Taken now, so that reading it late does not build it from what the page has put here since.
+  const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+  const entries = Object.entries;
   let database = null;
+  let loading = false;
   const open = () => {
-    if (!database) database = bridge.database()({ define, bridge, install, fail, toText, fromText, stringify, DOMException, Event, EventTarget, Blob });
+    // Reading it can run page code (an array's iterator), which may ask again: one database only.
+    if (database || loading) return;
+    loading = true;
+    try {
+      database = bridge.database()({ define, own, entries, bridge, install, fail, toText, fromText, stringify, DOMException, Event, EventTarget, Blob });
+    } finally {
+      loading = false;
+    }
   };
   for (const name of ['indexedDB', 'IDBFactory', 'IDBDatabase', 'IDBObjectStore', 'IDBIndex', 'IDBCursor', 'IDBCursorWithValue', 'IDBTransaction', 'IDBRequest', 'IDBOpenDBRequest', 'IDBKeyRange', 'IDBVersionChangeEvent']) {
     const stored = name === 'indexedDB';

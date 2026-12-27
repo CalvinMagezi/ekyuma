@@ -9,7 +9,7 @@
 // own scripts ran comes in `kit`.
 (function (kit) {
   'use strict';
-  const { define, bridge, install, fail, toText, fromText, stringify, DOMException, Event, EventTarget, Blob } = kit;
+  const { define, own, entries, bridge, install, fail, toText, fromText, stringify, DOMException, Event, EventTarget, Blob } = kit;
 
   const QUOTA = 8 * 1024 * 1024; // characters of stored keys, values and names
   const MAX_LENGTH = 1000000; // elements of one array that is copied or used as a key
@@ -195,7 +195,6 @@
     if (!ok) throw fail('SyntaxError', 'The key path is not valid');
     return Array.isArray(path) ? path.slice() : path;
   }
-  const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
   function walk(value, path) {
     if (path === '') return value;
     let v = value;
@@ -401,6 +400,7 @@
     #handlers = {};
     static handler(type) {
       define(this.prototype, 'on' + type, {
+        __proto__: null,
         configurable: true,
         enumerable: true,
         get() { return this.#handlers[type] || null; },
@@ -1096,7 +1096,7 @@
     cmp(a, b) { return cmp(needKey(a), needKey(b)); }
   }
 
-  for (const [name, value] of Object.entries({ IDBFactory, IDBDatabase, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBKeyRange, IDBVersionChangeEvent })) {
+  for (const [name, value] of entries({ IDBFactory, IDBDatabase, IDBObjectStore, IDBIndex, IDBCursor, IDBCursorWithValue, IDBTransaction, IDBRequest, IDBOpenDBRequest, IDBKeyRange, IDBVersionChangeEvent })) {
     install(name, value);
   }
   install('indexedDB', new IDBFactory());
