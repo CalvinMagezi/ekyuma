@@ -157,6 +157,7 @@ pub fn load_reply<R: Resolve>(
     log.push(Event::Navigate { url: shown.clone() });
 
     let mut steps = Vec::new();
+    let method = request.method.as_str().to_owned();
     let result = connector.request_with(door, url, request, clock, &mut steps, jar);
     for s in &steps {
         log.push(Event::Request {
@@ -180,6 +181,12 @@ pub fn load_reply<R: Resolve>(
                 log.push(Event::Refused {
                     url: shown,
                     code: code.to_owned(),
+                });
+            } else if let Some(reason) = e.unanswered(&steps) {
+                log.push(Event::Failed {
+                    method,
+                    url: shown,
+                    reason,
                 });
             }
             return Err(e.into());
@@ -252,6 +259,7 @@ pub fn fetch_bytes<R: Resolve>(
         .map(|u| redact_url(&u))
         .unwrap_or_else(|_| "[invalid url]".to_owned());
     let mut steps = Vec::new();
+    let method = "GET".to_owned();
     let result = connector.request_with(door, url, Request::get(), clock, &mut steps, jar);
     for s in &steps {
         log.push(Event::Request {
@@ -275,6 +283,12 @@ pub fn fetch_bytes<R: Resolve>(
                 log.push(Event::Refused {
                     url: shown,
                     code: code.to_owned(),
+                });
+            } else if let Some(reason) = e.unanswered(&steps) {
+                log.push(Event::Failed {
+                    method,
+                    url: shown,
+                    reason,
                 });
             }
             return Err(TextError::Fetch(e));

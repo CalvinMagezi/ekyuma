@@ -550,6 +550,12 @@ impl<R: Resolve> SessionNet<'_, R> {
                         url: shown.clone(),
                         code: code.to_owned(),
                     });
+                } else if let Some(reason) = e.unanswered(&steps) {
+                    self.log.push(Event::Failed {
+                        method: req.method.clone(),
+                        url: shown.clone(),
+                        reason,
+                    });
                 }
                 if let FetchError::Cors(why) = &e {
                     self.workers
@@ -666,6 +672,12 @@ impl<R: Resolve> SessionNet<'_, R> {
                     self.log.push(Event::Refused {
                         url: shown,
                         code: code.to_owned(),
+                    });
+                } else if let Some(reason) = e.unanswered(&[]) {
+                    self.log.push(Event::Failed {
+                        method: "GET".to_owned(),
+                        url: shown,
+                        reason,
                     });
                 }
                 Err(e.to_string())

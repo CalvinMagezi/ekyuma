@@ -11,5 +11,6 @@ workspace = true
 
 [dependencies]
 ekyuma-dom = { path = "../ekyuma-dom" }
+ekyuma-net = { path = "../ekyuma-net" }
 boa_engine = "0.22"
 url = "2"
