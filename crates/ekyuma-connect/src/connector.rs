@@ -14,6 +14,7 @@ use crate::clock::Clock;
 use crate::cors::{Asker, Blocked};
 use crate::echo;
 use crate::http::{self, HttpError};
+use crate::ledger::{Ledger, Spent};
 use crate::tape::{Exchange, Tape};
 use crate::tls;
 use crate::unpack::unpack;
@@ -194,6 +195,9 @@ impl fmt::Display for FetchError {
             FetchError::BadRequest(m) => write!(f, "bad request: {m}"),
             FetchError::Link(LinkDown::Offline) => f.write_str("the run is offline"),
             FetchError::Link(LinkDown::Dropped) => f.write_str("the connection dropped"),
+            FetchError::Link(LinkDown::Lost) => {
+                f.write_str("the connection dropped after the request was sent")
+            }
         }
     }
 }
@@ -238,6 +242,7 @@ pub struct Connector {
     tls: Arc<ClientConfig>,
     tape: Option<Arc<Mutex<Tape>>>,
     cache: Mutex<Cache>,
+    ledger: Mutex<Ledger>,
     /// The origin of the page that is asking, which its cached copies are kept for.
     site: Mutex<String>,
 }
@@ -254,6 +259,7 @@ impl Connector {
             tls: tls::config(extra).map_err(FetchError::Tls)?,
             tape: None,
             cache: Mutex::default(),
+            ledger: Mutex::default(),
             site: Mutex::default(),
         })
     }
@@ -276,6 +282,15 @@ impl Connector {
         if *held != site {
             site.clone_into(&mut held);
         }
+    }
+
+    /// Every request put on the connection so far, and what it cost.
+    pub fn spent(&self) -> Vec<Spent> {
+        self.ledger().entries()
+    }
+
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn cache(&self) -> MutexGuard<'_, Cache> {
@@ -532,7 +547,40 @@ impl Connector {
         Ok((control, stream))
     }
 
+    /// Send one request, and note what it cost however it ends.
     fn send<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        pinned: &Pinned,
+        req: &Request,
+        clock: &dyn Clock,
+    ) -> Result<Response, FetchError> {
+        let before = door.link().bytes();
+        let sent_before = door.link().sent_bytes();
+        let result = self.wire(door, pinned, req, clock);
+        let failed = match &result {
+            Err(FetchError::Link(LinkDown::Dropped)) => Some(LinkDown::Dropped.code()),
+            Err(FetchError::Link(LinkDown::Lost)) => Some(LinkDown::Lost.code()),
+            Err(FetchError::Connect(_)) => Some("connect"),
+            Err(FetchError::Tls(_)) => Some("tls"),
+            Err(FetchError::Io(_)) => Some("io"),
+            Err(FetchError::Protocol(_)) => Some("protocol"),
+            _ => None,
+        };
+        let sent = door.link().sent_bytes() > sent_before;
+        // Nothing went out and there is no reason to name: offline, or out of budget.
+        if sent || failed.is_some() {
+            self.ledger().note(Spent {
+                url: redact_url(pinned.url()),
+                bytes: door.link().bytes().saturating_sub(before),
+                sent,
+                failed,
+            });
+        }
+        result
+    }
+
+    fn wire<R: Resolve>(
         &self,
         door: &mut Door<R>,
         pinned: &Pinned,
@@ -546,6 +594,8 @@ impl Connector {
         }
         let timeout = Duration::from_millis(left);
         door.link_mut().begin()?;
+        // A preflight's answer is not lost: the request it asks leave for would not be sent at all.
+        let lose = req.method != Method::Options && door.link_mut().loses_answer();
         let url = pinned.url();
         if let Some(mut tape) = self.tape().filter(|t| t.playing()) {
             // Counted as sent and received, so budgets and a login's tries go as they did.
@@ -556,6 +606,10 @@ impl Connector {
                 .ok_or(FetchError::Protocol("the recording has no answer to this"))?;
             door.add_bytes(e.wire, clock.now_ms())?;
             door.add_unpacked(e.unpacked)?;
+            // Paid for and recorded as it was, then kept from the page.
+            if lose {
+                return Err(FetchError::Link(LinkDown::Lost));
+            }
             return Ok(Response {
                 status: e.status,
                 headers: e.headers,
@@ -597,6 +651,11 @@ impl Connector {
                         wire,
                         unpacked,
                     });
+                }
+                // The server answered, so it has the request. Nothing of the answer gets through,
+                // but it is counted and recorded, so that a replay spends the same.
+                if lose {
+                    return Err(FetchError::Link(LinkDown::Lost));
                 }
                 Ok(resp)
             }

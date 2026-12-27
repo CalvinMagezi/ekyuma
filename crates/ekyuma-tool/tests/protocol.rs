@@ -336,6 +336,15 @@ fn a_run_on_a_named_network_says_what_it_used_and_why_it_failed() {
     assert_eq!(none["error"]["code"], "offline", "{none}");
     let bad = w.call(json!({"id": 4, "op": "network", "network": "5g"}));
     assert_eq!(bad["error"]["code"], "bad_request", "{bad}");
+
+    let report = w.call(json!({"id": 5, "op": "report"}));
+    let r = &report["result"];
+    assert_eq!(r["network"], "offline", "{report}");
+    assert!(r["data_kb"].as_u64().unwrap() >= 1, "{report}");
+    // Only the first left the machine.
+    assert_eq!(r["requests"], 1, "{report}");
+    assert_eq!(r["failed"][0]["why"], "offline", "{report}");
+    assert!(r["heaviest"][0]["kb"].as_u64().unwrap() >= 1, "{report}");
     w.finish();
 }
 

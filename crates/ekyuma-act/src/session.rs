@@ -166,6 +166,7 @@ impl fmt::Display for ActError {
 
 impl std::error::Error for ActError {}
 
+mod account;
 mod downloads;
 mod history;
 mod picture;
@@ -174,6 +175,7 @@ mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod workers;
+pub use account::{Account, Line};
 use downloads::Downloads;
 pub use downloads::{
     DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,

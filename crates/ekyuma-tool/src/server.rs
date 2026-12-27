@@ -40,7 +40,7 @@ fn outcome(o: &Outcome) -> Value {
     json!({ "navigated": o.navigated, "status": o.status, "url": o.url })
 }
 
-const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky or offline";
+const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky, lossy or offline";
 
 /// A reply's result with what the run has cost its connection so far. Only a run that named its
 /// connection hears it, so one that never did sees the replies it always saw.
@@ -54,6 +54,32 @@ fn with_usage(s: &Live, mut result: Value) -> Value {
         result["network_ms"] = json!(used.network_ms);
     }
     result
+}
+
+/// What the run spent and what broke.
+fn report(s: &Live) -> Value {
+    let a = s.account();
+    let kb = |bytes: u64| bytes.div_ceil(1024);
+    let failed: Vec<Value> = a
+        .failed
+        .iter()
+        .map(|l| json!({ "url": l.url, "why": l.why, "times": l.times }))
+        .collect();
+    let heaviest: Vec<Value> = a
+        .heaviest
+        .iter()
+        .map(|l| json!({ "url": l.url, "kb": kb(l.bytes), "times": l.times }))
+        .collect();
+    json!({
+        "network": a.usage.network.name(),
+        "data_kb": a.usage.data_kb,
+        "network_ms": a.usage.network_ms,
+        "requests": a.requests,
+        "from_cache": a.from_cache,
+        "failed": failed,
+        "heaviest": heaviest,
+        "errors": a.errors,
+    })
 }
 
 fn act_error(id: &Value, e: &ActError) -> String {
@@ -366,6 +392,7 @@ fn handle(
             },
             None => err(id, "bad_request", NOT_A_NETWORK),
         },
+        Op::Report => ok(id, scrubbed(s, report(s))),
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());
