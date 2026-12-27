@@ -4,9 +4,8 @@
 // of them an element has.
 (function (g) {
   'use strict';
-  const bridge = g.__domBridge;
-  delete g.__domBridge;
-  const { N, wrap, TAG_CLASS, tagClasses, setActivation } = bridge;
+  // `cssom.js`, which runs next, takes the bridge away.
+  const { N, wrap, TAG_CLASS, tagClasses, setActivation } = g.__domBridge;
   const HTMLElement = g.HTMLElement;
   const define = (proto, name, desc) => Object.defineProperty(proto, name, { configurable: true, enumerable: true, ...desc });
   const global = (name, value) => Object.defineProperty(g, name, { value, writable: true, configurable: true });

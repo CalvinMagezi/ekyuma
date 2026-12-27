@@ -6,6 +6,7 @@
 //! secret is typed only on an origin the profile lists, checked when it is filled and again when the
 //! form is sent, and the text that comes back is scrubbed of it before an agent can read it.
 
+mod cookie_date;
 mod cookies;
 mod form;
 mod profile;
@@ -19,8 +20,8 @@ pub use ekyuma_render::{Options as ShotOptions, Shot, pdf::Pdf};
 pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
 pub use session::{
-    Account, ActError, Action, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo, DownloadLimits,
-    Downloaded, Line, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session, SignIn, SignInOutcome, Usage,
-    WaitOutcome,
+    Account, ActError, Action, Allowance, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo,
+    DownloadLimits, DownloadShare, Downloaded, Line, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session,
+    SignIn, SignInOutcome, Usage, WaitOutcome,
 };
 pub use upload::{MAX_UPLOAD_BYTES, Upload, UploadError};

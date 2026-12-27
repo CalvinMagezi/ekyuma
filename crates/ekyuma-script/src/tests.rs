@@ -541,7 +541,7 @@ fn query_selector_works_and_bad_selectors_throw() {
         "<body><div id=a><p class=k>1</p><p class=k>2</p></div><pre id=o></pre><script>
         const a = document.getElementById('a');
         let msg = a.querySelectorAll('.k').length + ' ' + a.querySelector('p').textContent;
-        try { a.querySelector('p + p'); } catch (e) { msg += ' threw'; }
+        try { a.querySelector('p:nope'); } catch (e) { msg += ' threw'; }
         document.getElementById('o').textContent = msg;
         </script></body>",
     );
@@ -1285,7 +1285,10 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
+mod cssom;
 mod elements;
+mod shadow;
+mod streams;
 
 #[test]
 fn a_second_failure_like_the_first_is_still_told() {

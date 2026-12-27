@@ -178,6 +178,34 @@ fn a_run_whose_lane_has_gone_still_closes() {
     assert!(w.child.wait().unwrap().success());
 }
 
+/// The same pages in a branch cost that branch and nothing else.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_page_that_ends_or_holds_a_branch_costs_only_that_branch() {
+    let base = site();
+    let mut w = Worker::start(&["--max-request-secs", "5"]);
+    w.init(&base);
+    w.assert_works(&base);
+    let r = w.call(json!({"id": 3, "op": "fork", "count": 3}));
+    assert_eq!(r["ok"], true, "{r}");
+    for (branch, page) in [("b1", "/deep"), ("b2", "/hang")] {
+        let url = format!("{base}{page}");
+        let r = w.call(json!({"id": "o", "op": "open", "url": url, "branch": branch}));
+        assert_refused(&r, "branch_gone", "the branch stopped");
+    }
+    for branch in [json!("b3"), Value::Null] {
+        let mut look = json!({"id": 4, "op": "snapshot"});
+        if !branch.is_null() {
+            look["branch"] = branch;
+        }
+        let r = w.call(look);
+        assert!(
+            r["result"]["text"].as_str().unwrap().contains("fine"),
+            "{r}"
+        );
+    }
+}
+
 /// A page that ends the lane must not hand out another three tries at a login.
 #[test]
 fn a_new_lane_gives_no_new_tries_at_a_login() {

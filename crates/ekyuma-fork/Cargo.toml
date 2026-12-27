@@ -1,0 +1,19 @@
+[package]
+name = "ekyuma-fork"
+description = "Copies the running engine process, so a lane can be branched"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Not the workspace lints: copying a process needs `unsafe`. It is allowed on that one block alone,
+# and denied everywhere else in the crate.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["process", "signal", "fs"] }
+rustix = { version = "1", default-features = false, features = ["std", "process"] }

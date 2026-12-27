@@ -79,7 +79,7 @@ fn laid_out<T: Send>(
     let Ok(base) = Url::parse(base_url) else {
         return Ok(None);
     };
-    let mut copy = document.clone();
+    let mut copy = document.for_style();
     let mut sheets = HashSet::new();
     let mut inline = 0;
     let mut styled = false;

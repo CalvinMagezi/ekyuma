@@ -1,3 +1,4 @@
+use crate::sheets::Scripted;
 use html5ever::QualName;
 use html5ever::{local_name, ns};
 use url::Url;
@@ -108,6 +109,8 @@ pub struct Document {
     pub(crate) nodes: Vec<Node>,
     pub(crate) quirks: bool,
     pub(crate) revision: u64,
+    /// Boxed, so that a page with none costs a document one word.
+    pub(crate) scripted: Box<Scripted>,
 }
 
 impl Document {
