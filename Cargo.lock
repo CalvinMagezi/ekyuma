@@ -902,6 +902,7 @@ dependencies = [
  "pdf-substitute-fonts",
  "png",
  "stylo",
+ "stylo_static_prefs",
  "stylo_traits",
  "url",
 ]

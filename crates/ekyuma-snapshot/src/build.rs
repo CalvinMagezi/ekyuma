@@ -565,6 +565,11 @@ fn control(
                 _ => e.has_attr("checked"),
             });
         }
+        "file" => {
+            if let Some(Value::Text(names)) = typed {
+                n.value = Some(clip(cx.overrides.whole, names.clone()));
+            }
+        }
         "textbox" => {
             let page_value = if e.is_html("textarea") {
                 Some(cx.doc.text_content(id))

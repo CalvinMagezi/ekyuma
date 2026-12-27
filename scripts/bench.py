@@ -7,12 +7,13 @@
     python3 -I scripts/bench.py --compare /tmp/before.json
 
 Each run starts a fresh worker, as a host does, against pages served on loopback by this script, so
-nothing leaves the machine. Times are medians of --runs runs. The CPU column is the worker's own
+nothing leaves the machine. Times are medians of --runs runs, taken round by round. The CPU column is the worker's own
 user and system time, which moves less than the wall clock on a busy machine. Peak memory is the
 most the worker ever held (VmHWM on Linux, the kernel's maxrss elsewhere).
 
 Numbers belong to the machine they were taken on: compare two builds on one machine, never two
-machines. --worker takes a whole command, so a host's own subcommand can be measured:
+machines. A shared machine can move by a fifth from one minute to the next: for a small change,
+run the two builds in turn, twice. --worker takes a whole command, so a host's own subcommand can be measured:
 --worker "hq e2e-worker". Needs Python 3.9 and nothing else.
 """
 
@@ -200,20 +201,21 @@ SCENARIOS = {
 
 
 def measure(command, base, runs, only):
-    results = {}
-    for name, (scenario, _) in SCENARIOS.items():
-        if only and name not in only:
-            continue
-        samples = []
-        for _ in range(runs):
+    names = [name for name in SCENARIOS if not only or name in only]
+    samples = {name: [] for name in names}
+    # Round by round rather than scenario by scenario, so a slow minute on the machine falls on all.
+    for _ in range(runs):
+        for name in names:
             w = Worker(command)
-            scenario(w, base)
-            samples.append(w.finish())
+            SCENARIOS[name][0](w, base)
+            samples[name].append(w.finish())
+    results = {}
+    for name, taken in samples.items():
         results[name] = {
-            key: round(statistics.median(s[key] for s in samples), 1) for key in ("wall_ms", "cpu_ms", "peak_mb")
+            key: round(statistics.median(s[key] for s in taken), 1) for key in ("wall_ms", "cpu_ms", "peak_mb")
         }
         results[name]["steps"] = {
-            step: round(statistics.median(s["steps"][step] for s in samples), 1) for step in samples[0]["steps"]
+            step: round(statistics.median(s["steps"][step] for s in taken), 1) for step in taken[0]["steps"]
         }
     return results
 

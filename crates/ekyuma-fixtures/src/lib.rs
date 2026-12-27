@@ -44,6 +44,24 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
                 body.len()
             )
         }
+        ("GET", "/upload") => page(
+            "200 OK",
+            r#"<title>Upload</title><h1>Upload</h1><form action="/upload" method="post" enctype="multipart/form-data">
+            <label>CV <input type="file" name="cv"></label><button>Send</button></form>"#,
+            "",
+        ),
+        ("POST", "/upload") => {
+            let got = if body.contains("filename=\"cv.txt\"") && body.contains("my work") {
+                "Received cv.txt"
+            } else {
+                "Nothing received"
+            };
+            page(
+                "200 OK",
+                &format!("<title>Upload</title><h1>{got}</h1>"),
+                "",
+            )
+        }
         ("GET", "/two") => page(
             "200 OK",
             "<title>Two</title><h1>Two</h1><a href=/>Home</a>",

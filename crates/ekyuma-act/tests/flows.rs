@@ -476,7 +476,7 @@ fn links_back_fragments_and_unsupported_things() {
     let (port, log) = app(|r| match r.path.as_str() {
         "/two" => page("<h1>Two</h1>"),
         _ => page(
-            "<a href=/two>Next</a><a href=\"#section\">Jump</a><button type=button>Run script</button><button disabled>Off</button><a href=\"javascript:alert(1)\">JS</a><form enctype=\"multipart/form-data\" action=/u method=post><input name=f><button>Up</button></form>",
+            "<a href=/two>Next</a><a href=\"#section\">Jump</a><button type=button>Run script</button><button disabled>Off</button><a href=\"javascript:alert(1)\">JS</a><form enctype=\"text/plain\" action=/u method=post><input name=f><button>Up</button></form>",
         ),
     });
     let mut s = session(&[port]);
