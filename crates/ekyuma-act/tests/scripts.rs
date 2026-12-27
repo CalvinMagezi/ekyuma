@@ -413,3 +413,38 @@ fn a_field_in_a_disabled_fieldset_takes_no_typing() {
     });
     assert!(matches!(refused, Err(ekyuma_act::ActError::Disabled)));
 }
+
+/// What a developer looks for when a page misbehaves is all in one place, a server that is not
+/// there included.
+#[test]
+fn problems_name_the_error_the_bad_answer_and_the_request_nothing_answered() {
+    let gone = common::unused_port();
+    let body = format!(
+        "<title>p</title><script>
+         fetch('/api?token=abc');
+         fetch('http://127.0.0.1:{gone}/x').catch(() => {{}});
+         setTimeout(function later() {{ null.x }}, 5);
+         </script>"
+    );
+    let (port, _) = app(move |r: &Req| match r.path.split('?').next() {
+        Some("/api") => {
+            "HTTP/1.1 500 Oh no\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                .to_owned()
+        }
+        _ => page(&body),
+    });
+    let mut s = session(&[port, gone]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let found = ekyuma_core::Problems::read(s.events().events());
+    assert_eq!(found.errors.len(), 1, "{found:?}");
+    assert!(found.errors[0].text.starts_with("TypeError: "), "{found:?}");
+    assert!(found.errors[0].text.contains("at later ("), "{found:?}");
+    let answered: Vec<_> = found
+        .requests
+        .iter()
+        .map(|b| (b.status, b.error.is_some()))
+        .collect();
+    assert_eq!(answered, [(Some(500), false), (None, true)], "{found:?}");
+    assert!(!found.requests[0].url.contains("abc"), "{found:?}");
+}

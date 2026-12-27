@@ -122,18 +122,25 @@ fn bad_input_gets_an_error_and_the_pipe_stays_clean() {
 
 #[test]
 fn an_endless_line_stops_the_worker_instead_of_filling_memory() {
-    let mut w = Worker::start(&[]);
-    let stdin = w.stdin.as_mut().unwrap();
-    let chunk = vec![b'a'; 64 * 1024];
-    for _ in 0..40 {
-        if stdin.write_all(&chunk).is_err() {
-            break;
+    // Before `init`, which carries files, a line may be far longer than after it.
+    for (set_up, mib) in [(false, 17), (true, 2)] {
+        let mut w = Worker::start(&[]);
+        if set_up {
+            let r = w.call(json!({"id": 0, "op": "init", "policy": {"scope": "listed"}}));
+            assert_eq!(r["ok"], true, "{r}");
         }
+        let stdin = w.stdin.as_mut().unwrap();
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..mib * 16 {
+            if stdin.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+        let _ = stdin.flush();
+        let l = w.read();
+        assert!(l.contains("line_too_long"), "{l}");
+        assert_eq!(w.read(), "", "the worker must have stopped");
     }
-    let _ = stdin.flush();
-    let l = w.read();
-    assert!(l.contains("line_too_long"), "{l}");
-    assert_eq!(w.read(), "", "the worker must have stopped");
 }
 
 #[test]
