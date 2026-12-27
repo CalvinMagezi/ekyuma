@@ -7,7 +7,7 @@ use ekyuma_connect::{
     Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
     WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
-use ekyuma_core::{Event, EventLog};
+use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
@@ -629,6 +629,9 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
 /// The most storage one run holds for all the origins it visits, in bytes.
 const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
 
+/// The shortest a console line the runtime has cut can be.
+const LONG_LINE: usize = 200;
+
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
 
@@ -839,7 +842,13 @@ impl<R: Resolve> Session<R> {
     }
 
     pub(super) fn console(&mut self, level: &str, text: &str) {
-        let text = self.scrub(text);
+        // The script runtime cuts a long line before it gets here, through anything in it.
+        let cut = text.chars().count() >= LONG_LINE;
+        let mut text = self.scrub(text);
+        if cut {
+            let secrets: Vec<_> = self.profiles.values().flat_map(Profile::secrets).collect();
+            text = scrub_cut(&secrets, &text, true);
+        }
         self.log.push(Event::Console {
             level: level.to_owned(),
             text,

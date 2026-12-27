@@ -12,7 +12,7 @@ use serde::{Serialize, Serializer};
 use std::fmt;
 
 mod scrub;
-pub use scrub::scrub_all;
+pub use scrub::{scrub_all, scrub_cut};
 
 /// A labelled secret. The value is reachable only through [`Secret::expose`], whose name makes
 /// every use easy to find in review. `Debug`, `Display` and `Serialize` all print the label.
@@ -96,6 +96,31 @@ impl Serialize for Secret {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         s.serialize_str(&self.redacted())
     }
+}
+
+/// Whether a character draws as nothing but is still read by a program: what a page can use to say
+/// something to an agent that a person looking at it never sees. The joiners that scripts and emoji
+/// are written with are not counted.
+pub fn is_unseen(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{180e}' | '\u{200b}' | '\u{202a}'..='\u{202e}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206f}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// Page text made safe to put on one line: nothing that ends a line or steers a terminal, and
+/// nothing [unseen](is_unseen).
+pub fn one_line(s: &str) -> String {
+    s.chars()
+        .filter(|c| !is_unseen(*c))
+        .map(|c| {
+            if c.is_control() || c.is_whitespace() {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 /// `s` without whitespace or characters that draw as nothing.
@@ -206,6 +231,19 @@ mod tests {
                 "{value}"
             );
         }
+    }
+
+    #[test]
+    fn a_line_of_page_text_cannot_end_itself_or_hide_words() {
+        assert_eq!(
+            one_line("a\r\nb\u{2028}c\u{85}d\u{1b}[31m"),
+            "a  b c d [31m"
+        );
+        assert_eq!(one_line("a\u{e0041}\u{202e}b\u{200b}c"), "abc");
+        assert_eq!(
+            one_line("\u{1f468}\u{200d}\u{1f469}"),
+            "\u{1f468}\u{200d}\u{1f469}"
+        );
     }
 
     #[test]

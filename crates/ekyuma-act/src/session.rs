@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
-use ekyuma_core::{Event, EventLog, Secret, scrub_all};
+use ekyuma_core::{Event, EventLog, Secret, one_line, scrub_all, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, Page, load_request};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
@@ -326,7 +326,8 @@ impl<R: Resolve> Session<R> {
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());
-        scripts::hide_placeholders(&String::from_utf8_lossy(&scrubbed))
+        let scrubbed = scrub_cut(&secrets, &String::from_utf8_lossy(&scrubbed), false);
+        scripts::hide_placeholders(&scrubbed)
     }
 
     fn overrides(&self) -> Overrides {
@@ -474,6 +475,8 @@ impl<R: Resolve> Session<R> {
                 if doc.attr(id, "disabled").is_some() {
                     return Err(ActError::Disabled);
                 }
+                // The snapshot shows an option without what cannot be seen, so it is matched so.
+                let shown = one_line(option);
                 let value = doc
                     .descendants(id)
                     .into_iter()
@@ -485,7 +488,7 @@ impl<R: Resolve> Session<R> {
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ");
-                        v == *option || label == *option
+                        one_line(&v) == shown || one_line(&label) == shown
                     })
                     .map(|o| form::option_value(doc, o))
                     .ok_or(ActError::UnknownOption)?;
