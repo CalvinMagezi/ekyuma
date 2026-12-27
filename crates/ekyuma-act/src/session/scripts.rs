@@ -1329,11 +1329,16 @@ impl<R: Resolve> Session<R> {
                         // Listening returns at once on a page with no socket, and timers run
                         // ahead of real time would have a page that asks every second ask
                         // hundreds of times in one.
-                        if !stepped && r.messages == 0 {
-                            let step = std::time::Duration::from_millis(u64::from(step));
-                            std::thread::sleep(step.saturating_sub(tick.elapsed()));
+                        let mut by = step;
+                        if !stepped {
+                            if r.messages == 0 {
+                                let step = std::time::Duration::from_millis(u64::from(step));
+                                std::thread::sleep(step.saturating_sub(tick.elapsed()));
+                            }
+                            // A message cuts a turn short: only the time that passed is counted.
+                            by = tick.elapsed().as_millis().clamp(1, u128::from(step)) as u32;
                         }
-                        r.merge(rt.advance(step, net));
+                        r.merge(rt.advance(by, net));
                     }
                     r
                 })

@@ -116,8 +116,12 @@ pub fn run(args: impl Iterator<Item = String>) -> u8 {
     }
     // Every file is read before any runs, so a typing mistake does not wait behind the others.
     let mut checks = Vec::new();
-    let run_id = args.run_id.clone().unwrap_or_else(new_run_id);
-    for path in &args.files {
+    for (i, path) in args.files.iter().enumerate() {
+        // Each file's run has a name of its own, so that one does not pass on what another left.
+        let run_id = args
+            .run_id
+            .clone()
+            .unwrap_or_else(|| format!("{}{i}", new_run_id()));
         match read(path, &run_id) {
             Ok(check) if check.uses_run && args.tape.is_some() && args.run_id.is_none() => {
                 eprintln!(

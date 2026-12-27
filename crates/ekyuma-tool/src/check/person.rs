@@ -1,8 +1,11 @@
-//! One person's browser: a lane of its own, with its own cookies, storage and page, on a thread of
-//! its own, since the script engine holds one page to a thread. Between its steps a browser stays
-//! open and keeps running, as a tab on someone's desk does, so what one person did can reach
-//! another and a request a page sends late still goes out.
+//! One person's browser: a lane of its own, with its own cookies, storage and page.
+//!
+//! A check of one person runs it where it is. With several, each has a thread of its own, since the
+//! script engine holds one page to a thread, and between its steps a browser stays open and keeps
+//! running, as a tab on someone's desk does, so what one person did can reach another and a request
+//! a page sends late still goes out.
 
+use std::cell::RefCell;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::Duration;
@@ -13,10 +16,20 @@ use crate::server::Live;
 const BETWEEN_TURNS: Duration = Duration::from_millis(10);
 /// How long one turn of an open page lasts, when it has something to do.
 const TURN_MS: u32 = 50;
+/// The least stack a browser's own thread has: what a program starts with. A thread is given less
+/// when none is asked for, too little for a page that nests its scripts.
+const LEAST_STACK: usize = 8 << 20;
 
 type Job<'env> = Box<dyn FnOnce(&mut Live) + Send + 'env>;
 
-pub struct Person<'scope, 'env> {
+pub enum Person<'scope, 'env> {
+    /// The only one, on the caller's thread: its page moves only while a step runs, so that a
+    /// recording of it plays back the same.
+    Alone(Box<RefCell<Live>>),
+    Among(Thread<'scope, 'env>),
+}
+
+pub struct Thread<'scope, 'env> {
     jobs: Option<mpsc::Sender<Job<'env>>>,
     thread: Option<ScopedJoinHandle<'scope, ()>>,
 }
@@ -26,21 +39,16 @@ pub struct Person<'scope, 'env> {
 pub struct Stopped;
 
 impl<'scope, 'env> Person<'scope, 'env> {
-    /// `left_open` keeps the page running between steps. A check of one person does without, so
-    /// that a recording of it plays back the same.
-    pub fn start(
+    /// A browser of its own thread, left open between steps.
+    pub fn among(
         scope: &'scope Scope<'scope, 'env>,
         stack: Option<usize>,
-        left_open: bool,
         open: impl FnOnce() -> Result<Live, String> + Send + 'scope,
     ) -> Result<Self, String> {
         let (jobs, inbox) = mpsc::channel::<Job<'env>>();
         let (ready, up) = mpsc::sync_channel(1);
-        let mut builder = thread::Builder::new();
-        if let Some(bytes) = stack {
-            builder = builder.stack_size(bytes);
-        }
-        let thread = builder
+        let thread = thread::Builder::new()
+            .stack_size(stack.unwrap_or(0).max(LEAST_STACK))
             .spawn_scoped(scope, move || {
                 let mut live = match open() {
                     Ok(live) => live,
@@ -51,12 +59,7 @@ impl<'scope, 'env> Person<'scope, 'env> {
                 };
                 let _ = ready.send(Ok(()));
                 loop {
-                    let next = if left_open {
-                        inbox.recv_timeout(BETWEEN_TURNS)
-                    } else {
-                        inbox.recv().map_err(|_| RecvTimeoutError::Disconnected)
-                    };
-                    match next {
+                    match inbox.recv_timeout(BETWEEN_TURNS) {
                         Ok(job) => job(&mut live),
                         // What goes wrong in a turn is in the page's log, where a step finds it.
                         Err(RecvTimeoutError::Timeout) => drop(live.wait(TURN_MS)),
@@ -65,10 +68,10 @@ impl<'scope, 'env> Person<'scope, 'env> {
                 }
             })
             .map_err(|e| format!("could not start a browser: {e}"))?;
-        let person = Self {
+        let person = Self::Among(Thread {
             jobs: Some(jobs),
             thread: Some(thread),
-        };
+        });
         match up.recv() {
             Ok(Ok(())) => Ok(person),
             Ok(Err(e)) => Err(e),
@@ -81,8 +84,13 @@ impl<'scope, 'env> Person<'scope, 'env> {
         &self,
         job: impl FnOnce(&mut Live) -> T + Send + 'env,
     ) -> Result<T, Stopped> {
+        let thread = match self {
+            Self::Alone(live) => return Ok(job(&mut live.borrow_mut())),
+            Self::Among(thread) => thread,
+        };
         let (answer, answered) = mpsc::sync_channel(1);
-        self.jobs
+        thread
+            .jobs
             .as_ref()
             .ok_or(Stopped)?
             .send(Box::new(move |live| {
@@ -93,7 +101,7 @@ impl<'scope, 'env> Person<'scope, 'env> {
     }
 }
 
-impl Drop for Person<'_, '_> {
+impl Drop for Thread<'_, '_> {
     fn drop(&mut self) {
         // With nobody left to send it a step, the thread ends.
         self.jobs = None;

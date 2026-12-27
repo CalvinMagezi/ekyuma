@@ -162,9 +162,15 @@ waits for what another did:
   nothing left that could change it, the step fails at once and does not sit out the time.
 - A page that changes only when it is loaded again needs `"reloading": true`. The runner then loads
   the address again about once a second until the step holds or its time is up. Typed words that
-  were not sent are lost, as with a reload button.
+  were not sent are lost, as with a reload button. Only what a loaded-again page shows is judged,
+  and a reload that answers 400 or above, or sends an `expect_gone` elsewhere (to a sign-in page,
+  say), proves nothing.
 - When a step without it fails and a reload would have shown the thing, the report says so: the
   change was saved but never reached the page.
+
+**Showing that something never arrives.** A step that expects something gone or absent holds the
+moment it is true, which on a page that updates itself may be before anything could have arrived.
+Wait first for something sent after it, then expect the absence.
 
 `{run}` in a step stands for a name that is new on every run. Put it in what one person writes and
 another looks for, or a pass can come from what the last run left in the app. `--run-id NAME` sets

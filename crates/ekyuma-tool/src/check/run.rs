@@ -128,17 +128,22 @@ pub fn run(
     let stack = stack_bytes(how.memory_mb.map(|mb| mb / browsers as u64));
     let tape = how.tape.as_deref();
     let began = Instant::now();
+    let open = |policy: Policy| {
+        lane(policy, check.scripts, start, &logins, tape).map_err(|e| match e {
+            LaneError::Tls => "could not set up TLS".to_owned(),
+            LaneError::Act(e) => e.to_string(),
+            LaneError::Profile(m) => m,
+        })
+    };
     let report = std::thread::scope(|scope| {
         let mut people = Vec::new();
-        for _ in 0..browsers {
-            let (policy, logins) = (policy.clone(), &logins);
-            people.push(Person::start(scope, stack, browsers > 1, move || {
-                lane(policy, check.scripts, start, logins, tape).map_err(|e| match e {
-                    LaneError::Tls => "could not set up TLS".to_owned(),
-                    LaneError::Act(e) => e.to_string(),
-                    LaneError::Profile(m) => m,
-                })
-            })?);
+        if browsers == 1 {
+            people.push(Person::Alone(Box::new(open(policy.clone())?.into())));
+        } else {
+            for _ in 0..browsers {
+                let (policy, open) = (policy.clone(), &open);
+                people.push(Person::among(scope, stack, move || open(policy))?);
+            }
         }
         play(check, &base, &people, how.screenshot)
     });
@@ -258,14 +263,21 @@ fn explain<'env>(
     }
     // Whether what another person did was saved but never reached this page is the first thing
     // to know, and a reload says. Not asked of a step that passes on a page with nothing on it.
+    // Nor of a field, which a reload puts back as it was whether or not anything was saved.
     let present = match &planned.step {
-        Step::Expect(_, state) => state.count != Some(0),
+        Step::Expect(_, state) => {
+            state.count != Some(0)
+                && state.value.as_deref() != Some("")
+                && state.checked != Some(false)
+                && state.disabled.is_none()
+        }
         Step::ExpectText(_) => true,
         _ => false,
     };
     if present && !planned.reloading {
         let there = people[who].ask(move |s| {
-            s.reload().is_ok() && take(s, base, &planned.step, AFTER_RELOAD, false).is_ok()
+            load_again(s, false).is_ok()
+                && take(s, base, &planned.step, AFTER_RELOAD, false).is_ok()
         })?;
         if there {
             found.note = Some(
@@ -351,23 +363,47 @@ fn refused(s: &Live, error: impl std::fmt::Display) -> Missing {
     Missing::from(s.scrub(&error.to_string()))
 }
 
+/// Load the page again, and say why what came is nothing to judge by. A step that expects
+/// something to be `absent` would hold on any other page, such as the one that asks to sign in.
+fn load_again(s: &mut Live, absent: bool) -> Result<(), String> {
+    let address = |s: &Live| {
+        s.page().map(|p| {
+            let mut url = p.url.clone();
+            url.set_fragment(None);
+            url
+        })
+    };
+    let was = address(s);
+    let done = s.reload().map_err(|e| s.scrub(&e.to_string()))?;
+    if let Some(status) = done.status.filter(|status| *status >= 400) {
+        return Err(format!("it answered {status}"));
+    }
+    if absent && address(s) != was {
+        return Err(format!("it was sent on to {}", done.url));
+    }
+    Ok(())
+}
+
 /// Look until the page gives what is asked, the time is up, or nothing more can happen to it.
-/// With `reloading`, the page is loaded again from time to time, and there is always more that
-/// can happen.
+/// With `reloading`, the page is loaded again from time to time, there is always more that can
+/// happen, and only what a page loaded again shows is judged.
 fn until<T>(
     s: &mut Live,
     wait: Duration,
     reloading: bool,
+    absent: bool,
     mut look: impl FnMut(&Live, &View) -> Result<T, Missing>,
 ) -> Result<T, Missing> {
     let began = Instant::now();
     let mut reload_at = reloading.then_some(FIRST_RELOAD);
     let mut reloads = 0;
     let mut reload_failed = None;
+    let mut fresh = false;
     loop {
         let view = view(s).map_err(Missing::from)?;
         let missing = match look(s, &view) {
-            Ok(found) => return Ok(found),
+            Ok(found) if !reloading || fresh => return Ok(found),
+            Ok(_) => Missing::from("no reload gave a page to judge".to_owned()),
             Err(missing) => missing,
         };
         let left = wait.saturating_sub(began.elapsed());
@@ -383,7 +419,8 @@ fn until<T>(
             how
         } else if due || left.is_zero() {
             // A reload that gets nowhere, on a connection that is down, is tried again.
-            reload_failed = s.reload().err().map(|e| s.scrub(&e.to_string()));
+            reload_failed = load_again(s, absent).err();
+            fresh = reload_failed.is_none();
             reloads += 1;
             reload_at = Some(began.elapsed() + RELOAD_EVERY);
             continue;
@@ -419,7 +456,7 @@ fn take(
 ) -> Result<(), Missing> {
     let act = |s: &mut Live, action: Action| s.act(action).map(|_| ()).map_err(|e| refused(s, e));
     let reference = |s: &mut Live, target: &super::spec::Target| {
-        until(s, wait, false, |_, view| {
+        until(s, wait, false, false, |_, view| {
             let node = view.one(target)?;
             if node.disabled {
                 return Err(Missing::from(format!("{} is disabled", node.describe())));
@@ -506,22 +543,28 @@ fn take(
             let network = network(name).map_err(Missing::from)?;
             s.set_network(network).map_err(|e| refused(s, e))
         }
-        Step::Expect(t, state) => until(s, wait, reloading, |_, view| expect(view, t, state)),
-        Step::ExpectGone(t) => until(s, wait, reloading, |_, view| match view.find(t).len() {
-            0 => Ok(()),
-            _ => Err(Missing::from(format!("{} is still there", t.describe()))),
+        Step::Expect(t, state) => {
+            // A count can come out right for want of a page.
+            let absent = state.count.is_some();
+            until(s, wait, reloading, absent, |_, view| expect(view, t, state))
+        }
+        Step::ExpectGone(t) => until(s, wait, reloading, true, |_, view| {
+            match view.find(t).len() {
+                0 => Ok(()),
+                _ => Err(Missing::from(format!("{} is still there", t.describe()))),
+            }
         }),
-        Step::ExpectText(text) => until(s, wait, reloading, |_, view| {
+        Step::ExpectText(text) => until(s, wait, reloading, false, |_, view| {
             view.says(text)
                 .then_some(())
                 .ok_or_else(|| Missing::from(format!("the page does not say \"{text}\"")))
         }),
-        Step::ExpectNoText(text) => until(s, wait, reloading, |_, view| {
+        Step::ExpectNoText(text) => until(s, wait, reloading, true, |_, view| {
             (!view.says(text))
                 .then_some(())
                 .ok_or_else(|| Missing::from(format!("the page still says \"{text}\"")))
         }),
-        Step::ExpectUrl(part) => until(s, wait, false, |s, _| {
+        Step::ExpectUrl(part) => until(s, wait, false, false, |s, _| {
             let (url, shown) = address(s, part.contains('#'));
             url.contains(part.as_str())
                 .then_some(())

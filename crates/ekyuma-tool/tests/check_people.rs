@@ -203,3 +203,61 @@ fn a_recording_is_for_one_person_and_a_run_name_has_to_be_given_with_it() {
     assert_eq!(out.status.code(), Some(2), "{}", said(&out));
     assert!(said(&out).contains("--run-id"), "{}", said(&out));
 }
+
+#[test]
+fn a_reloading_step_judges_only_a_page_loaded_again() {
+    // The buyer's page is out of date and lacks the order: the seller must still be found to have
+    // it on a fresh one.
+    let path = file(
+        "leak",
+        &check(json!([
+            {"as": "seller", "open": "/order"},
+            {"as": "buyer", "open": "/order"},
+            {"as": "buyer", "fill": {"name": "Item"}, "text": "private {run}"},
+            {"as": "buyer", "click": {"name": "Order"}},
+            {"as": "seller", "expect_no_text": "private {run}", "reloading": true, "timeout_ms": 1500},
+        ])),
+    );
+    let out = ekyuma(&[], &path);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("still says"), "{}", said(&out));
+}
+
+#[test]
+fn each_file_of_a_run_has_a_run_name_of_its_own() {
+    let shop = shop();
+    let steps = |last: &str| {
+        let mut all = vec![
+            json!({"sign_in": "buyer", "url": "/login"}),
+            json!({"open": "/order"}),
+        ];
+        if last == "add" {
+            all.push(json!({"fill": {"name": "Item"}, "text": "once {run}"}));
+            all.push(json!({"click": {"name": "Order"}}));
+        }
+        all.push(json!({"expect_text": "once {run}", "timeout_ms": 500}));
+        json!({"base": shop, "steps": all})
+    };
+    let first = file("first", &steps("add"));
+    let second = file("second", &steps("look"));
+    let out = ekyuma(&[first.to_str().unwrap()], &second);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("1 of 2 checks passed"), "{text}");
+}
+
+// The cap is one the system enforces on Linux and Android only.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[test]
+fn a_memory_cap_leaves_each_browser_a_stack_to_run_on() {
+    let path = file(
+        "capped",
+        &check(json!([
+            {"as": "buyer", "open": "/chat"},
+            {"as": "seller", "open": "/chat"},
+            {"as": "seller", "expect_text": "connected"},
+        ])),
+    );
+    let out = ekyuma(&["--max-memory-mb", "900"], &path);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
