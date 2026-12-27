@@ -10,7 +10,8 @@ use url::Url;
 use crate::worker::PageCall;
 
 use crate::{
-    FetchRequest, HistoryOp, MAX_CONSOLE, MAX_ERRORS, STATE, State, Units, clip, clip_error,
+    FetchRequest, HistoryOp, MAX_CONSOLE, MAX_DIALOG_TEXT, MAX_DIALOGS, MAX_ERRORS, STATE, State,
+    Units, clip, clip_error,
 };
 
 fn throw(msg: impl Into<String>) -> JsError {
@@ -90,7 +91,9 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let s0 = match op.as_str() {
         "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
-        | "storedkey" | "storedvalue" | "pushstate" | "replacestate" => text(args, 1, ctx).ok(),
+        | "storedkey" | "storedvalue" | "pushstate" | "replacestate" | "dialog" => {
+            text(args, 1, ctx).ok()
+        }
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -114,7 +117,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     // `log` carries its text in slot 2 and `setattr` its value in slot 3.
     let log_text = match op.as_str() {
-        "log" => Some(text(args, 2, ctx)?),
+        "log" | "dialog" => Some(text(args, 2, ctx)?),
         "setattr" => Some(text(args, 3, ctx)?),
         _ => None,
     };
@@ -566,6 +569,21 @@ fn dispatch(
             }
             Ok(JsValue::undefined())
         }
+        "dialog" => {
+            let kind = match one().as_str() {
+                "confirm" => "confirm",
+                "prompt" => "prompt",
+                _ => "alert",
+            };
+            if st.report.dialogs.len() < MAX_DIALOGS {
+                let message = log_text.unwrap_or_default();
+                st.report
+                    .dialogs
+                    .push((kind, message.chars().take(MAX_DIALOG_TEXT).collect()));
+            }
+            Ok(JsValue::undefined())
+        }
+        "accepts" => Ok(JsValue::from(st.accept_dialogs)),
         "error" => {
             if st.report.errors.len() < MAX_ERRORS {
                 st.report.errors.push(clip_error(&one()));

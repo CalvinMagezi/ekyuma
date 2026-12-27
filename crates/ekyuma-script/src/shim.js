@@ -578,6 +578,7 @@ class EventTarget {
     HTMLTemplateElement: 'template', HTMLScriptElement: 'script', HTMLStyleElement: 'style', HTMLLinkElement: 'link',
     HTMLBodyElement: 'body', HTMLHeadElement: 'head', HTMLHtmlElement: 'html', HTMLIFrameElement: 'iframe',
     HTMLCanvasElement: 'canvas', HTMLTableElement: 'table', HTMLUListElement: 'ul', HTMLLIElement: 'li',
+    HTMLDialogElement: 'dialog',
   })) {
     const C = { [cls]: class extends HTMLElement {} }[cls];
     tagClasses[cls] = C;
@@ -1520,8 +1521,6 @@ class EventTarget {
     Object.defineProperty(dp, 'toLocaleString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}) + ', ' + clock12(this, o || {}); } });
     g.Intl = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
   }
-  g.alert = g.confirm = g.prompt = () => undefined;
-
   // Deterministic Math.random: the seed is a run input.
   Math.random = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
 
@@ -1541,6 +1540,33 @@ class EventTarget {
     const own = el.getAttribute('form');
     const form = own ? document.getElementById(own) : el.closest('form');
     return !!form && firing.has(form.__id);
+  }
+
+  const isTicked = (id) => { const c = N('getchecked', id); return c === null ? N('attr', id, 'checked') !== null : c; };
+  // Tick a checkbox or radio as a click does, and answer with how to take it back. `null` when
+  // there is nothing to change.
+  function tick(el) {
+    if (el.localName !== 'input') return null;
+    const type = String(el.getAttribute('type') || '').toLowerCase();
+    if (type === 'checkbox') {
+      const was = isTicked(el.__id);
+      N('setchecked', el.__id, !was);
+      return () => N('setchecked', el.__id, was);
+    }
+    if (type !== 'radio' || isTicked(el.__id)) return null;
+    const name = el.getAttribute('name');
+    const group = [];
+    if (name !== null) {
+      const form = el.closest('form');
+      const all = document.querySelectorAll('input');
+      for (let i = 0; i < all.length; i++) {
+        const o = all[i];
+        if (o !== el && String(o.getAttribute('type') || '').toLowerCase() === 'radio' && o.getAttribute('name') === name && o.closest('form') === form && isTicked(o.__id)) group.push(o.__id);
+      }
+    }
+    for (let i = 0; i < group.length; i++) N('setchecked', group[i], false);
+    N('setchecked', el.__id, true);
+    return () => { N('setchecked', el.__id, false); for (let i = 0; i < group.length; i++) N('setchecked', group[i], true); };
   }
 
   const api = {
@@ -1596,7 +1622,18 @@ class EventTarget {
         if (field && field.hasAttribute('disabled')) return false;
         const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
         ev.isTrusted = true;
+        // A box is ticked before its listeners run, and unticked again if one of them says no. Its
+        // state is set past the element's own `checked`, which is where React keeps the old one to
+        // compare against.
+        const undo = tick(el);
         el.dispatchEvent(ev);
+        if (undo) {
+          if (ev.defaultPrevented) undo();
+          else {
+            el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
         // A summary opens and shuts its details.
         const summary = !ev.defaultPrevented && el.closest && el.closest('summary');
         const details = summary && summary.parentElement;
@@ -1703,6 +1740,9 @@ class EventTarget {
       client: () => ek('sw', 'client'),
       base: () => ek('base'),
       error: (m) => { ek('error', m); },
+      node: (id) => wrap(id),
+      dialog: (kind, message) => ek('dialog', kind, message),
+      accepts: () => ek('accepts'),
     },
   });
   Object.defineProperty(g, '__idbBridge', {

@@ -32,6 +32,7 @@ use ekyuma_dom::{Document, ElementBox, NodeId};
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
+const ACT: &str = include_str!("act.js");
 const IDB: &str = include_str!("idb.js");
 const CACHE: &str = include_str!("cache.js");
 const PAGE_WORKERS: &str = include_str!("page_workers.js");
@@ -41,6 +42,9 @@ const WORKER: &str = include_str!("sw.js");
 const MAX_CONSOLE: usize = 200;
 const MAX_ERRORS: usize = 50;
 const MAX_TEXT: usize = 200;
+/// Pop-ups kept from one call, and how much of each.
+const MAX_DIALOGS: usize = 10;
+const MAX_DIALOG_TEXT: usize = 2000;
 /// An error report is cut longer than a console line: its stack is what says which function failed.
 const MAX_ERROR_TEXT: usize = 800;
 const MAX_SCRIPTS: usize = 1000;
@@ -220,6 +224,9 @@ pub struct Report {
     pub console: Vec<(String, String)>,
     /// Things the page asked for that this engine does not do, as fixed phrases.
     pub unsupported: Vec<&'static str>,
+    /// `(kind, message)` of each `alert`, `confirm` or `prompt` the page showed. The message is
+    /// page text.
+    pub dialogs: Vec<(&'static str, String)>,
     /// The page set `location` or called `assign`/`replace`.
     pub navigation: Option<String>,
     /// `navigation` came from `location.replace`, which takes the current entry's place.
@@ -243,6 +250,8 @@ impl Report {
         self.errors.extend(other.errors);
         self.console.extend(other.console);
         self.unsupported.extend(other.unsupported);
+        self.dialogs.extend(other.dialogs);
+        self.dialogs.truncate(MAX_DIALOGS);
         if other.navigation.is_some() {
             self.navigation = other.navigation;
             self.replaces = other.replaces;
@@ -317,6 +326,8 @@ pub(crate) struct State {
     pub tasks_due: bool,
     /// Goes up when a box is ticked or a field written, which layout can see.
     pub fields: u64,
+    /// Whether the page's `confirm` and `prompt` are answered yes.
+    pub accept_dialogs: bool,
     /// The last layout, and what it was of: the tree, the fields and the sheets.
     pub boxes: Boxes,
     pub boxes_of: Option<(u64, u64, u64)>,
@@ -431,6 +442,13 @@ pub struct ScriptRuntime {
     tasks_run: usize,
 }
 
+/// A key name as a JavaScript string. Every character is written as an escape, so nothing in it
+/// can end the string.
+fn js_string_literal(s: &str) -> String {
+    let body: String = s.encode_utf16().map(|u| format!("\\u{u:04x}")).collect();
+    format!("'{body}'")
+}
+
 fn clip(s: &str) -> String {
     s.chars().take(MAX_TEXT).collect()
 }
@@ -466,6 +484,7 @@ impl ScriptRuntime {
                 cfg,
                 values: HashMap::new(),
                 checked: HashMap::new(),
+                accept_dialogs: false,
                 secret_fields: HashMap::new(),
                 no_run,
                 pending: Vec::new(),
@@ -523,6 +542,7 @@ impl ScriptRuntime {
             .and_then(|()| {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(IDB)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
@@ -906,6 +926,24 @@ impl ScriptRuntime {
         self.pump(net);
         let prevented = v.is_some_and(|v| v.to_boolean());
         (prevented, self.take_report())
+    }
+
+    /// Press a key on a node. Returns whether the page dealt with it; the caller does the key's
+    /// default (send the form, press the button) when it did not.
+    pub fn key(&mut self, id: NodeId, key: &str, net: &mut dyn Net) -> (bool, Report) {
+        let v = self.eval(&format!("__ek.key({}, {})", id.0, js_string_literal(key)));
+        self.pump(net);
+        let prevented = v.is_some_and(|v| v.to_boolean());
+        (prevented, self.take_report())
+    }
+
+    /// Answer the page's `confirm` and `prompt` with yes from now on, or with no (the default).
+    pub fn set_accept_dialogs(&mut self, accept: bool) {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.accept_dialogs = accept;
+            }
+        });
     }
 
     /// Tell the page its form is about to be sent. Returns whether a listener cancelled it; the

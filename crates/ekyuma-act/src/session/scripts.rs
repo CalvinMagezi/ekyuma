@@ -18,8 +18,8 @@ use url::Url;
 
 use super::workers::Workers;
 use super::{
-    ActError, Arrival, Carried, CookieJar, Outcome, Profile, Resolve, Session, origin_string,
-    referer,
+    ActError, Arrival, Carried, CookieJar, DIALOG_CHARS, Dialog, MAX_DIALOGS, Outcome, Profile,
+    Resolve, Session, origin_string, referer,
 };
 use crate::cookies::{Asking, Lane};
 use crate::form;
@@ -814,6 +814,7 @@ impl<R: Resolve> Session<R> {
                 }
             }
         }
+        rt.set_accept_dialogs(self.accept_dialogs);
         rt.set_values(text, checked);
         rt.set_secret_fields(secret);
     }
@@ -842,6 +843,18 @@ impl<R: Resolve> Session<R> {
         }
         for (id, c) in fields.checked {
             self.typed.insert(id, Value::Checked(c));
+        }
+        for (kind, message) in &report.dialogs {
+            if self.dialogs.len() >= MAX_DIALOGS {
+                break;
+            }
+            // Scrubbed before it is cut, so a cut cannot leave half a secret behind.
+            let message = self.scrub(message).chars().take(DIALOG_CHARS).collect();
+            self.dialogs.push(Dialog {
+                kind,
+                message,
+                accepted: self.accept_dialogs && *kind != "alert",
+            });
         }
         self.log_workers();
         for (level, text) in &report.console {
