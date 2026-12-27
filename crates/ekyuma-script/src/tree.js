@@ -146,8 +146,44 @@
       return null;
     }
   }
+  // The iterators that are moved off a node before it leaves, so that they keep their place. Only
+  // the newest are kept, since a page cannot say when it has finished with one.
+  const KEPT = 64;
+  const iterators = [];
+  const { wrap, onLeaving } = g.__domBridge;
+  const lastIn = (node) => { let at = node; while (at.lastChild) at = at.lastChild; return at; };
+  const goes = (gone) => {
+    for (const it of iterators) {
+      if (gone === it.root || !it.root.contains(gone) || !gone.contains(it.referenceNode)) continue;
+      if (it.pointerBeforeReferenceNode) {
+        let next = null;
+        for (let at = gone; at && at !== it.root && !next; at = at.parentNode) next = at.nextSibling;
+        if (next) { it.referenceNode = next; continue; }
+        it.pointerBeforeReferenceNode = false;
+      }
+      it.referenceNode = gone.previousSibling ? lastIn(gone.previousSibling) : gone.parentNode;
+    }
+  };
+  const leaving = (op, a) => {
+    if (op === 'settext' || op === 'setinner') {
+      for (const child of [...wrap(a[0]).childNodes]) goes(child);
+      return;
+    }
+    const node = wrap(op === 'detach' ? a[0] : a[1]);
+    if (!node) return;
+    if (node.parentNode) goes(node);
+    else if (node.nodeType === 11) for (const child of [...node.childNodes]) goes(child);
+  };
+
   class NodeIterator {
-    constructor(root, whatToShow, filter) { set(this, root, whatToShow, filter); this.referenceNode = root; this.pointerBeforeReferenceNode = true; }
+    constructor(root, whatToShow, filter) {
+      set(this, root, whatToShow, filter);
+      this.referenceNode = root;
+      this.pointerBeforeReferenceNode = true;
+      iterators.push(this);
+      if (iterators.length > KEPT) iterators.shift();
+      onLeaving(leaving);
+    }
     __after(node) {
       if (node.firstChild) return node.firstChild;
       for (let at = node; at && at !== this.root; at = at.parentNode) if (at.nextSibling) return at.nextSibling;

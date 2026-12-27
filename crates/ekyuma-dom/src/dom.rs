@@ -175,7 +175,9 @@ impl Document {
 
     /// Whether `id` is a fragment: a loose holder of nodes, such as a template's contents.
     pub fn is_fragment(&self, id: NodeId) -> bool {
-        id != self.root() && matches!(self.node(id).kind, NodeKind::Document)
+        id != self.root()
+            && matches!(self.node(id).kind, NodeKind::Document)
+            && !self.scripted.documents.contains(&id)
     }
 
     /// Every node under `id` and inside any template under it.

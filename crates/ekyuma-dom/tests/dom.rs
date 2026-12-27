@@ -123,3 +123,42 @@ fn garbage_bytes_still_parse() {
     let doc = parse_html(&junk);
     assert!(!doc.is_empty());
 }
+
+#[test]
+fn markup_in_an_attribute_is_escaped_when_written_out() {
+    let doc = parse_html(r#"<p title="</p><img src=x>">x</p>"#);
+    let p = doc.elements_by_tag("p")[0];
+    assert_eq!(
+        doc.outer_html(p),
+        r#"<p title="&lt;/p&gt;&lt;img src=x&gt;">x</p>"#
+    );
+}
+
+#[test]
+fn annotation_xml_that_says_it_holds_html_is_read_as_html() {
+    let doc = parse_html(
+        r#"<math><annotation-xml encoding="text/html"><p>x</p></annotation-xml></math>"#,
+    );
+    let p = doc.elements_by_tag("p")[0];
+    let holder = doc.parent(p).unwrap();
+    assert_eq!(doc.tag(holder), Some("annotation-xml"));
+}
+
+#[test]
+fn a_document_read_beside_the_page_is_never_put_into_it() {
+    let mut doc = parse_html("<p>x</p>");
+    let other = doc
+        .parse_document_beside("<noscript><b>n</b></noscript>")
+        .unwrap();
+    assert!(!doc.is_fragment(other));
+    assert!(
+        doc.append_child(doc.elements_by_tag("p")[0], other)
+            .is_err()
+    );
+    // With scripting off, `noscript` holds elements.
+    assert!(
+        doc.descendants(other)
+            .iter()
+            .any(|n| doc.tag(*n) == Some("b"))
+    );
+}

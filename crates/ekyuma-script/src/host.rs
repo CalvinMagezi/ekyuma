@@ -114,9 +114,8 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let s0 = match op.as_str() {
         "create" | "createns" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav"
-        | "urlpart" | "storedkey" | "storedvalue" | "pushstate" | "replacestate" | "dialog" => {
-            text(args, 1, ctx).ok()
-        }
+        | "parsedoc" | "urlpart" | "storedkey" | "storedvalue" | "pushstate" | "replacestate"
+        | "dialog" => text(args, 1, ctx).ok(),
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -493,9 +492,20 @@ fn dispatch(
         }
         "tag" => {
             let n = node(args, 1, st)?;
-            Ok(string(st.doc.tag(n).unwrap_or("")))
+            let tag = match st.doc.kind(n) {
+                NodeKind::Doctype { name, .. } => Some(name.as_str()),
+                _ => st.doc.tag(n),
+            };
+            Ok(string(tag.unwrap_or("")))
         }
         "parent" => Ok(opt(st.doc.parent(node(args, 1, st)?))),
+        "top" => {
+            let mut at = node(args, 1, st)?;
+            while let Some(up) = st.doc.parent(at) {
+                at = up;
+            }
+            Ok(opt(Some(at)))
+        }
         "first" => Ok(opt(st.doc.first_child(node(args, 1, st)?))),
         "last" => Ok(opt(st.doc.last_child(node(args, 1, st)?))),
         "next" => Ok(opt(st.doc.next_sibling(node(args, 1, st)?))),
@@ -525,6 +535,17 @@ fn dispatch(
         "textnode" => Ok(opt(Some(st.doc.create_text(&one()).map_err(edit_err)?))),
         "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),
         "fragment" => Ok(opt(Some(st.doc.create_fragment().map_err(edit_err)?))),
+        "newdoc" => Ok(opt(Some(st.doc.create_document().map_err(edit_err)?))),
+        "parsedoc" => {
+            let n = st.doc.parse_document_beside(&one()).map_err(edit_err)?;
+            // What a parsed document holds never runs, also once it is moved into the page.
+            for d in st.doc.descendants_and_templates(n) {
+                if st.doc.tag(d) == Some("script") {
+                    st.no_run.insert(d.0);
+                }
+            }
+            Ok(opt(Some(n)))
+        }
         "content" => Ok(opt(st.doc.template_contents(node(args, 1, st)?))),
         "shadow" => Ok(opt(Some(
             st.doc
@@ -633,7 +654,16 @@ fn dispatch(
         "clone" => {
             let n = node(args, 1, st)?;
             let deep = args.get(2).is_some_and(JsValue::to_boolean);
-            Ok(opt(Some(st.doc.clone_node(n, deep).map_err(edit_err)?)))
+            let copy = st.doc.clone_node(n, deep).map_err(edit_err)?;
+            // A copy of a script that may never run may not either.
+            let under = |top| std::iter::once(top).chain(st.doc.descendants_and_templates(top));
+            let inert: Vec<u32> = under(n)
+                .zip(under(copy))
+                .filter(|(from, _)| st.no_run.contains(&from.0))
+                .map(|(_, to)| to.0)
+                .collect();
+            st.no_run.extend(inert);
+            Ok(opt(Some(copy)))
         }
         "byid" => Ok(opt(st.doc.element_by_id(&one()))),
         "getvalue" => {

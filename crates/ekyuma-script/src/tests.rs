@@ -1288,6 +1288,7 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
 mod compat;
 mod cssom;
 mod custom;
+mod documents;
 mod elements;
 mod shadow;
 mod streams;

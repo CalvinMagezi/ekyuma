@@ -118,8 +118,9 @@ fn escape(s: &str, attr: bool, out: &mut String) {
             '&' => out.push_str("&amp;"),
             '\u{a0}' => out.push_str("&nbsp;"),
             '"' if attr => out.push_str("&quot;"),
-            '<' if !attr => out.push_str("&lt;"),
-            '>' if !attr => out.push_str("&gt;"),
+            // In attributes too: markup that is read a second time must not find a tag in one.
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             c => out.push(c),
         }
     }
@@ -177,6 +178,36 @@ impl Document {
         self.push(NodeKind::Document)
     }
 
+    /// A new, empty document beside the page's own, as `createHTMLDocument` starts with. Nothing in
+    /// it is part of the page until it is moved there.
+    pub fn create_document(&mut self) -> Result<NodeId, EditError> {
+        let id = self.push(NodeKind::Document)?;
+        self.scripted.documents.insert(id);
+        Ok(id)
+    }
+
+    /// `DOMParser`: the whole of `html` read as a document of its own, with scripting off.
+    pub fn parse_document_beside(&mut self, html: &str) -> Result<NodeId, EditError> {
+        if crate::parse::estimated_depth(html) > MAX_DEPTH {
+            return Err(EditError::TooDeep);
+        }
+        let parsed = crate::parse::parse_inert(html);
+        if self.nodes.len() + parsed.nodes.len() > MAX_NODES {
+            return Err(EditError::TooManyNodes);
+        }
+        let kids: Vec<NodeId> = parsed.children(parsed.root()).collect();
+        if 1 + kids.iter().map(|k| parsed.height_of(*k)).max().unwrap_or(0) > MAX_DEPTH {
+            return Err(EditError::TooDeep);
+        }
+        let document = self.create_document()?;
+        for k in kids {
+            let copy = self.graft(&parsed, k)?;
+            append(&mut self.nodes, document, copy);
+        }
+        self.revision += 1;
+        Ok(document)
+    }
+
     pub fn create_text(&mut self, text: &str) -> Result<NodeId, EditError> {
         self.push(NodeKind::Text(text.to_string()))
     }
@@ -225,7 +256,8 @@ impl Document {
     }
 
     fn check_insert(&self, parent: NodeId, child: NodeId) -> Result<(), EditError> {
-        if !self.can_hold_children(parent) || child == self.root() {
+        let document = child == self.root() || self.scripted.documents.contains(&child);
+        if !self.can_hold_children(parent) || document {
             return Err(EditError::BadParent);
         }
         let mut at = Some(parent);
