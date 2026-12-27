@@ -108,6 +108,21 @@ fn the_account_first_and_the_password_on_the_next_page() {
     nothing_shows(&mut s);
 }
 
+/// A page that shows an optional code box beside the password box from the start.
+#[test]
+fn a_code_box_beside_the_password_box_does_not_ask_for_a_code() {
+    const FORM: &str = r#"<form action="/session" method="post"><input name="u"><input type="password" name="p"><button>Sign in</button></form>
+<form action="/code" method="post"><input autocomplete="one-time-code" name="c"><button>Use code</button></form>"#;
+    let (port, _) = app(|r: &Req| match (r.method.as_str(), r.path.as_str()) {
+        ("POST", "/session") if good(&r.body) => page("<h1>Dashboard</h1>"),
+        _ => page(FORM),
+    });
+    let mut s = with_login(port, false);
+    let done = s.sign_in(None, None).unwrap();
+    assert_eq!(done.outcome, SignInOutcome::SignedIn);
+    nothing_shows(&mut s);
+}
+
 /// A form drawn by the page's script, sent by its `onsubmit`, the way React apps do it.
 const SPA: &str = r#"<title>App</title><div id=r>Loading</div><script>
 const r = document.querySelector('#r');
