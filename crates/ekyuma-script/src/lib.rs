@@ -46,6 +46,9 @@ const CLONE: &str = include_str!("clone.js");
 /// Not run with the others: see `clone.js`.
 const IDB: &str = include_str!("idb.js");
 const CACHE: &str = include_str!("cache.js");
+/// Run around the others: the first notes what the engine had, the last names what was added.
+const BEFORE: &str = "globalThis.__before = Object.getOwnPropertyNames(globalThis);";
+const TAGS: &str = include_str!("tags.js");
 const PAGE_WORKERS: &str = include_str!("page_workers.js");
 const WORKER: &str = include_str!("sw.js");
 
@@ -567,7 +570,8 @@ impl ScriptRuntime {
             .map_err(|e| e.to_string())
             .and_then(|()| {
                 rt.ctx
-                    .eval(Source::from_bytes(SHIM))
+                    .eval(Source::from_bytes(BEFORE))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(SHIM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
@@ -575,6 +579,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(TAGS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
                     .map(|_| ())
                     .map_err(|e| e.to_string())

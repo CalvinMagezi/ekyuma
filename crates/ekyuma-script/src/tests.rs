@@ -1285,6 +1285,7 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
+mod compat;
 mod cssom;
 mod custom;
 mod elements;
