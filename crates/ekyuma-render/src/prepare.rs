@@ -48,6 +48,13 @@ fn box_the_unknown(doc: &mut Document) {
     }
 }
 
+/// Whether [`readable`] would say any of a sheet differently.
+pub(crate) fn needs_rewording(css: &str) -> bool {
+    ["@container", ":defined", "-webkit-line-clamp"]
+        .iter()
+        .any(|word| css.contains(word))
+}
+
 /// A stylesheet as the engine can follow it. It answers no container query and calls no element
 /// defined, so a page that lays itself out by the first, or hides custom elements until they are
 /// ready by the second, would be drawn without its sidebar, or blank.
@@ -55,7 +62,10 @@ fn box_the_unknown(doc: &mut Document) {
 /// A container is taken to be as wide as the window, which is so for the one that holds an app, and
 /// every element is taken to be defined.
 pub(crate) fn readable(css: &str) -> String {
-    let css = css.replace(":defined", ":not(ek-undefined)");
+    let css = css
+        .replace(":defined", ":not(ek-undefined)")
+        // The engine knows line clamping only by its unprefixed name.
+        .replace("-webkit-line-clamp", "line-clamp");
     let mut parts = css.split("@container");
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -165,6 +175,15 @@ pub(crate) fn html(document: &Document) -> String {
         }
     }
 
+    for id in doc.descendants(doc.root()) {
+        if let Some(style) = doc.attr(id, "style")
+            && style.contains("-webkit-line-clamp")
+        {
+            let said = readable(style);
+            doc.set_attr(id, "style", &said);
+        }
+    }
+
     close_selects(&mut doc);
     box_the_unknown(&mut doc);
 
@@ -216,6 +235,7 @@ mod tests {
                 "@media not (min-width: 1px){a{}}",
             ),
             ("p:defined{}", "p:not(ek-undefined){}"),
+            ("p{-webkit-line-clamp:2}", "p{line-clamp:2}"),
             (
                 "@container not\n(min-width: 1px){a{}}",
                 "@media not\n(min-width: 1px){a{}}",

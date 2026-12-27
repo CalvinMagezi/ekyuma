@@ -4,6 +4,14 @@
 
 - **Blitz is pinned to `0.3.0-beta.6`.** Beta.8 needs `icu_normalizer` 2.4 and Boa 0.22 pins 2.3, so
   the two cannot be linked into one program. Move up when a Boa release allows it.
+- **Said again after layout** (`ekyuma-render/src/adjust.rs`). A short inline element with space to
+  its sides is drawn as an inline box, so a longer one still loses that space. Text filled with a
+  gradient becomes a box too. Clamped text is cut after its lines with no ellipsis. A checkbox or
+  radio the page styles with `appearance: none` gets no tick of ours. `text-overflow` cuts without
+  its dots.
+- **Not drawn at all yet.** CSS counters inside `content`, more than one column, vertical writing,
+  `filter`, `border-image` and `accent-color`.
+- **Measured sizes** (`getBoundingClientRect`) do not get those adjustments.
 - **Fields.** A `placeholder` is drawn by putting it in the field as grey text, and a closed `select`
   by showing only its chosen option, without the arrow. Checkboxes and radios look unlike a browser's.
 - **Fonts.** Liberation stands in for Arial, Helvetica, Times and Courier, with DejaVu Sans behind

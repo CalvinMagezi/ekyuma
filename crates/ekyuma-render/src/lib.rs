@@ -5,7 +5,9 @@
 //! the caller's `fetch`, which is the policy door. Page text is set in the compiled-in fonts. The picture is how Ekyuma draws the page, not proof of how another browser
 //! would.
 
+mod adjust;
 mod fonts;
+mod prefs;
 mod prepare;
 mod styles;
 
@@ -38,7 +40,8 @@ const STACK_BYTES: usize = 64 << 20;
 const UA_EXTRA: &str = "select { display: inline-block; min-height: 1.2em; } \
      select option, select optgroup { display: none; } select option[selected] { display: block; } \
      button, select, input[type=button], input[type=submit], input[type=reset] { box-sizing: border-box; } \
-     button, input, select { font: 13.3333px Arial, sans-serif; } textarea { font: 13.3333px monospace; }";
+     button, input, select { font: 13.3333px Arial, sans-serif; } textarea { font: 13.3333px monospace; } \
+     input[type=checkbox], input[type=radio] { appearance: auto; color: #0075ff; }";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {
@@ -161,6 +164,7 @@ fn load(
     extra_css: &[&str],
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> (HtmlDocument, u32) {
+    prefs::enable();
     let queue = Arc::new(Queue::default());
     let mut config = DocumentConfig {
         viewport: Some(Viewport::new(
@@ -209,10 +213,7 @@ fn load(
             // A linked sheet is said the way the engine reads it, as the page's own are.
             let bytes = bytes.map(|b| match std::str::from_utf8(&b) {
                 // A picture in SVG comes this way too, and its words are not a stylesheet.
-                Ok(css)
-                    if !css.trim_start().starts_with('<')
-                        && (css.contains("@container") || css.contains(":defined")) =>
-                {
+                Ok(css) if !css.trim_start().starts_with('<') && prepare::needs_rewording(css) => {
                     prepare::readable(css).into_bytes()
                 }
                 _ => b,
@@ -242,6 +243,7 @@ fn draw(
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Shot, RenderError> {
     let (mut doc, missing) = load(html, base_url, options, &[UA_EXTRA], fetch);
+    adjust::adjust(&mut doc);
     let text = read_back(&doc)?;
 
     let width = options.width;
