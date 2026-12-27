@@ -1334,3 +1334,16 @@ fn a_stack_shows_no_token_from_the_address() {
     );
     assert!(!all.contains("MODSECRET") && !all.contains("q=1"), "{all}");
 }
+
+#[test]
+fn a_class_field_may_write_to_its_class() {
+    let (rt, report) = run("<p id=a></p><script>
+      class A { id = (A.next = (A.next || 0) + 1); }
+      class B extends A { #mine = Object.defineProperty(B, 'seen', { value: true, configurable: true }); gone = delete B.seen; }
+      class C { static n = (C.first = 1); static { C.second = 2; } again = (C.count = (C.count || 0) + 1) > 1 ? 0 : (C.made = new C()).again; }
+      new A(); new B(); new C();
+      document.getElementById('a').textContent = [new A().id, new B().gone, C.first + C.second, typeof C.made].join();
+    </script>");
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(text_of(&rt, "a"), "3,true,3,object");
+}
