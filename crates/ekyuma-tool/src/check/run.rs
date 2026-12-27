@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 use ekyuma_act::{Action, SignInOutcome};
-use ekyuma_core::Problems;
+use ekyuma_core::{Event, Problems};
 use ekyuma_net::{Network, Origin, Policy, Refusal, display_url};
 use url::Url;
 
-use super::page::{Missing, View};
+use super::page::{Missing, View, shown};
 use super::report::{Failure, Report, StepReport};
 use super::spec::{Check, State, Step};
 use crate::protocol::ProfileSpec;
@@ -17,7 +17,6 @@ use crate::tape::TapeFile;
 
 /// How long one look at a waiting page lasts.
 const LOOK_MS: u32 = 250;
-const PAGE_CHARS: usize = 3_000;
 const MAX_REQUESTS: u32 = 1_000;
 const MAX_MILLIS: u64 = 300_000;
 
@@ -67,6 +66,10 @@ fn policy(check: &Check, base: &Url) -> Result<Policy, String> {
         .check_url(base.as_str());
     let local = matches!(public, Err(Refusal::Name(_) | Refusal::Address { .. }));
     let mut policy = Policy::listed();
+    // First: the first entry for an origin is the one that counts, and `base` may be named here.
+    for o in &check.allow_private {
+        policy = policy.allow_private(o).map_err(bad)?;
+    }
     policy = if local {
         policy.allow_private(&origin)
     } else {
@@ -75,9 +78,6 @@ fn policy(check: &Check, base: &Url) -> Result<Policy, String> {
     .map_err(bad)?;
     for o in &check.allow {
         policy = policy.allow(o).map_err(bad)?;
-    }
-    for o in &check.allow_private {
-        policy = policy.allow_private(o).map_err(bad)?;
     }
     policy.max_requests = check.max_requests.unwrap_or(MAX_REQUESTS);
     policy.max_millis = MAX_MILLIS;
@@ -145,15 +145,14 @@ pub fn run(
 }
 
 fn failure(s: &mut Live, missing: Missing, screenshot: Option<&std::path::Path>) -> Failure {
-    let url = s.page().map(|p| display_url(&p.url)).unwrap_or_default();
+    let url = address(s, false);
     let title = s.tree().ok().and_then(|t| t.title).unwrap_or_default();
-    let page = s.snapshot(PAGE_CHARS).unwrap_or_default();
     let mut failure = Failure {
         why: missing.why,
         closest: missing.closest,
         url,
-        title,
-        page,
+        title: shown(s, &title),
+        page: view(s).map(|v| v.lines()).unwrap_or_default(),
         screenshot: None,
         screenshot_problem: None,
     };
@@ -184,6 +183,26 @@ fn picture(_: &mut Live, _: &std::path::Path) -> Result<(), String> {
     Err("this build cannot draw pictures".to_owned())
 }
 
+fn view(s: &mut Live) -> Result<View, String> {
+    let tree = s.tree().map_err(|e| e.to_string())?;
+    let text = s.shown_text().map_err(|e| e.to_string())?;
+    Ok(View::of(s, &tree, &text))
+}
+
+/// The address as it is matched and shown. A hash router's screen is in the fragment, which is
+/// left out unless it is what is asked about.
+fn address(s: &Live, fragment: bool) -> String {
+    let Some(page) = s.page() else {
+        return String::new();
+    };
+    let mut url = display_url(&page.url);
+    if fragment && let Some(f) = page.url.fragment() {
+        url.push('#');
+        url.push_str(f);
+    }
+    s.scrub(&url)
+}
+
 /// Look until the page gives what is asked, the time is up, or nothing more can happen to it.
 fn until<T>(
     s: &mut Live,
@@ -192,8 +211,7 @@ fn until<T>(
 ) -> Result<T, Missing> {
     let began = Instant::now();
     loop {
-        let tree = s.tree().map_err(|e| Missing::from(e.to_string()))?;
-        let view = View::of(s, &tree);
+        let view = view(s).map_err(Missing::from)?;
         let missing = match look(s, &view) {
             Ok(found) => return Ok(found),
             Err(missing) => missing,
@@ -224,6 +242,9 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
     let reference = |s: &mut Live, target: &super::spec::Target| {
         until(s, wait, |_, view| {
             let node = view.one(target)?;
+            if node.disabled {
+                return Err(Missing::from(format!("{} is disabled", node.describe())));
+            }
             node.reference.clone().ok_or_else(|| {
                 Missing::from(format!("{} is not something to act on", node.describe()))
             })
@@ -325,24 +346,38 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
                 .ok_or_else(|| Missing::from(format!("the page still says \"{text}\"")))
         }),
         Step::ExpectUrl(part) => until(s, wait, |s, _| {
-            let url = s
-                .page()
-                .map(|p| s.scrub(&display_url(&p.url)))
-                .unwrap_or_default();
-            url.contains(part.as_str())
+            address(s, part.contains('#'))
+                .contains(part.as_str())
                 .then_some(())
-                .ok_or_else(|| Missing::from(format!("the address is {url}")))
+                .ok_or_else(|| Missing::from(format!("the address is {}", address(s, false))))
         }),
         Step::ExpectNoProblems { ignore } => {
-            let found = Problems::read(s.events().events());
-            let ignored = |text: &str| ignore.iter().any(|i| text.contains(i.as_str()));
-            let errors = found.errors.iter().filter(|e| !ignored(&e.text)).count();
-            let requests = found.requests.iter().filter(|r| !ignored(&r.url)).count();
-            if errors + requests == 0 {
+            // What is ignored goes before the lists are read, which keep only so many of each.
+            let ignored = |text: &str| {
+                let text = s.scrub(text);
+                ignore.iter().any(|i| text.contains(i.as_str()))
+            };
+            let judged: Vec<Event> = s
+                .events()
+                .events()
+                .iter()
+                .filter(|event| match event {
+                    Event::Console { text, .. } => !ignored(text),
+                    Event::Response { url, .. }
+                    | Event::Refused { url, .. }
+                    | Event::Failed { url, .. } => !ignored(url),
+                    _ => true,
+                })
+                .cloned()
+                .collect();
+            let found = Problems::read(&judged);
+            if found.is_clean() {
                 Ok(())
             } else {
                 Err(Missing::from(format!(
-                    "the run has had errors ({errors}) and broken requests ({requests}), listed below by step"
+                    "the run has had errors ({}) and broken requests ({}), listed below by step",
+                    found.errors.len(),
+                    found.requests.len()
                 )))
             }
         }
@@ -369,12 +404,12 @@ fn expect(view: &View, target: &super::spec::Target, state: &State) -> Result<()
     }
     let node = view.one(target)?;
     if let Some(value) = &state.value
-        && node.value.as_deref() != Some(value.as_str())
+        && !node.holds(value)
     {
-        let holds = node.value.as_deref().unwrap_or("");
         return Err(Missing::from(format!(
-            "{} holds \"{holds}\", not \"{value}\"",
-            node.describe()
+            "{} holds \"{}\", not \"{value}\"",
+            node.describe(),
+            node.shown_value()
         )));
     }
     if let Some(checked) = state.checked

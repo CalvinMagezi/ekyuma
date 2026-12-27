@@ -315,6 +315,29 @@ impl<R: Resolve> Session<R> {
         self.build()
     }
 
+    /// Every word in view, uncut. The page's own words: scrub them like those of [`Session::tree`].
+    pub fn shown_text(&mut self) -> Result<String, ActError> {
+        #[cfg(feature = "screenshot")]
+        let styled = self.styled();
+        #[cfg(not(feature = "screenshot"))]
+        let styled = None;
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        Ok(ekyuma_snapshot::shown_text(&page.document, styled.as_ref()))
+    }
+
+    /// Like [`Session::scrub`], but an account name stays. For comparing a page's words with what
+    /// someone expects of them, never for showing: a test account is often called `admin`.
+    pub fn scrub_for_matching(&self, text: &str) -> String {
+        let secrets: Vec<&Secret> = self
+            .profiles
+            .values()
+            .flat_map(Profile::secrets)
+            .filter(|s| s.name() != "user")
+            .collect();
+        let scrubbed = scrub_all(&secrets, text.as_bytes());
+        scripts::hide_placeholders(&String::from_utf8_lossy(&scrubbed))
+    }
+
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
         self.drain_sockets()?;

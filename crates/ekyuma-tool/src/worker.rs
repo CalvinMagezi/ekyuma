@@ -41,7 +41,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
 
 /// Caps the process itself, so a lane that goes wrong stops instead of taking the machine with it.
 /// A limit that cannot be set is an error, never silently skipped.
-fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
+pub(crate) fn apply_limits(cpu: Option<u64>, mem_mb: Option<u64>) -> Result<(), String> {
     if let Some(secs) = cpu {
         rlimit::setrlimit(rlimit::Resource::CPU, secs, secs)
             .map_err(|e| format!("cpu limit: {e}"))?;

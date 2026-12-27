@@ -27,7 +27,8 @@ Exit code 0 means every check passed, 1 that one did not, 2 that a check could n
 
 A failed check says which step, why, what on the page came nearest, the page as it was, and every error
 and broken request with the step it happened in. `--json` gives the same as data.
-`--screenshots DIR` adds a picture of the page where a check failed.
+`--screenshots DIR` adds a picture of the page where a check failed. `--max-memory-mb` and
+`--max-cpu-secs` hold a run to a limit, as they do the worker.
 
 ### Naming things
 
@@ -97,7 +98,11 @@ export EKYUMA_LOGIN_TEST_PASS=...
 ```
 
 The password is typed only on the origins the variable lists, so a check file cannot send it anywhere
-else, and it is blanked from every report. Use a test account.
+else, and it is blanked from every report.
+
+Use a test account, and read a check file before you run it with a login set. A file that types guesses
+into the app can learn from what comes back blanked
+[whether one of them was the password](techdebt/checks-can-guess.md).
 
 ### Without the app
 

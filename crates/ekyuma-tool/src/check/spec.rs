@@ -22,6 +22,83 @@ struct RawCheck {
     steps: Vec<serde_json::Value>,
 }
 
+/// The roles a snapshot gives, and the others of the ARIA list a page can name itself.
+const ROLES: &[&str] = &[
+    "alert",
+    "alertdialog",
+    "application",
+    "article",
+    "banner",
+    "button",
+    "cell",
+    "checkbox",
+    "columnheader",
+    "combobox",
+    "complementary",
+    "contentinfo",
+    "definition",
+    "dialog",
+    "directory",
+    "document",
+    "feed",
+    "figure",
+    "file",
+    "form",
+    "grid",
+    "gridcell",
+    "group",
+    "heading",
+    "img",
+    "link",
+    "list",
+    "listbox",
+    "listitem",
+    "log",
+    "main",
+    "marquee",
+    "math",
+    "menu",
+    "menubar",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "meter",
+    "navigation",
+    "none",
+    "note",
+    "option",
+    "paragraph",
+    "presentation",
+    "progressbar",
+    "radio",
+    "radiogroup",
+    "region",
+    "row",
+    "rowgroup",
+    "rowheader",
+    "scrollbar",
+    "search",
+    "searchbox",
+    "separator",
+    "slider",
+    "spinbutton",
+    "status",
+    "switch",
+    "tab",
+    "table",
+    "tablist",
+    "tabpanel",
+    "term",
+    "text",
+    "textbox",
+    "timer",
+    "toolbar",
+    "tooltip",
+    "tree",
+    "treegrid",
+    "treeitem",
+];
+
 /// Something on the page, named the way a snapshot names it.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,6 +133,12 @@ impl Target {
     }
 
     fn check(&self) -> Result<(), String> {
+        // A mistyped role matches nothing, which `expect_gone` would take for a pass.
+        if let Some(role) = &self.role
+            && !ROLES.contains(&role.as_str())
+        {
+            return Err(format!("there is no role \"{role}\""));
+        }
         if self.role.is_none() && self.name.is_none() && self.name_has.is_none() {
             return Err("name what you mean with role, name or name_has".to_owned());
         }
@@ -287,6 +370,11 @@ fn step(mut s: RawStep) -> Result<Step, String> {
             disabled: s.disabled.take(),
             count: s.count.take(),
         };
+        if state.count.is_some()
+            && (state.value.is_some() || state.checked.is_some() || state.disabled.is_some())
+        {
+            return Err("give count in a step of its own".to_owned());
+        }
         found.push(Step::Expect(target(t)?, state));
     }
     if let Some(t) = s.expect_gone.take() {
@@ -350,6 +438,11 @@ mod tests {
             (r#"{"click":{"name":"a"},"open":"/"}"#, "give one of"),
             (r#"{"fill":{"name":"a"}}"#, "needs text"),
             (r#"{"click":{"name":"a","nth":0}}"#, "from 1"),
+            (r#"{"expect_gone":{"role":"buton"}}"#, "no role"),
+            (
+                r#"{"expect":{"name":"a"},"count":1,"disabled":false}"#,
+                "of its own",
+            ),
         ] {
             let error = steps(bad).unwrap_err();
             assert!(error.starts_with("step 1: "), "{error}");

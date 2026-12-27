@@ -173,6 +173,24 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             "",
         ),
         ("POST", "/api/sync") => page("503 Service Unavailable", "busy", ""),
+        // What trips up a check: a long run of text, a button that is not ready at once, and more
+        // errors than a list of them holds.
+        ("GET", "/awkward") => page(
+            "200 OK",
+            &format!(
+                r#"<title>Awkward</title><h1>Awkward</h1><p>{}the very last words</p>
+            <button id=later disabled>Later</button><p id=did></p>
+            <script>
+              const later = document.getElementById('later');
+              setTimeout(() => {{ later.disabled = false; }}, 300);
+              later.addEventListener('click', () => {{ document.getElementById('did').textContent = 'clicked'; }});
+              for (let i = 0; i < 40; i++) console.error('noise ' + i);
+              console.error('real fault');
+            </script>"#,
+                "and so on ".repeat(60)
+            ),
+            "",
+        ),
         _ => page(
             "404 Not Found",
             "<title>Not found</title><h1>Not found</h1>",

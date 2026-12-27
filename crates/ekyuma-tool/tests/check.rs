@@ -93,7 +93,14 @@ fn a_failure_says_why_what_is_near_and_what_broke_on_the_way() {
         "{why}"
     );
     assert_eq!(failure["closest"][0], "button \"Add\"", "{failure}");
-    assert!(failure["page"].as_str().unwrap().contains("Todos"));
+    assert!(
+        failure["page"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l.as_str().unwrap().contains("Todos")),
+        "{failure}"
+    );
     if let Some(picture) = failure["screenshot"].as_str() {
         assert!(std::fs::read(picture).unwrap().starts_with(b"\x89PNG"));
     } else {
@@ -163,4 +170,93 @@ fn a_recorded_check_runs_again_with_no_app() {
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
     let out = ekyuma(&["--replay", tape, path], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+#[test]
+fn long_text_late_buttons_and_fragments_are_judged_rightly() {
+    let base = base();
+    let path = file(
+        "awkward",
+        &json!({ "base": base, "steps": [
+            {"open": "/awkward#done"},
+            {"click": {"role": "button", "name": "Later"}},
+            {"expect_text": "clicked"},
+            {"expect_text": "the very last words"},
+            {"expect_url": "/awkward#done"},
+            {"expect_no_problems": true, "ignore": ["noise", "real fault"]},
+        ]}),
+    );
+    let out = ekyuma(&[path.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+
+    // Words past the point where a snapshot cuts are still there to be found.
+    let path = file(
+        "still-says",
+        &json!({ "base": base, "timeout_ms": 500, "steps": [
+            {"open": "/awkward"},
+            {"expect_no_text": "the very last words"},
+        ]}),
+    );
+    let out = ekyuma(&[path.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+
+    // An error past the thirtieth counts, when the first ones are let pass.
+    let path = file(
+        "past-thirty",
+        &json!({ "base": base, "steps": [
+            {"open": "/awkward"},
+            {"expect_no_problems": true, "ignore": ["noise"]},
+        ]}),
+    );
+    let out = ekyuma(&[path.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(1), "{}", said(&out));
+    assert!(said(&out).contains("errors (1)"), "{}", said(&out));
+}
+
+#[test]
+fn an_account_name_that_is_a_word_on_the_page_does_not_hide_it_from_the_check() {
+    let base = base();
+    let path = file(
+        "common-name",
+        &json!({ "base": base, "timeout_ms": 500, "steps": [
+            {"open": "/login"},
+            {"fill_secret": {"role": "textbox", "name": "Email"}, "login": "t", "secret": "user"},
+            {"open": "/todo"},
+            {"expect": {"role": "heading", "name": "Todos"}},
+            {"expect_text": "Todos"},
+        ]}),
+    );
+    let login = [
+        ("EKYUMA_LOGIN_T_ORIGINS", base.as_str()),
+        ("EKYUMA_LOGIN_T_USER", "Todos"),
+        ("EKYUMA_LOGIN_T_PASS", ekyuma_fixtures::PASSWORD),
+    ];
+    let out = ekyuma(&[path.to_str().unwrap()], &login);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}
+
+#[test]
+fn what_the_file_itself_says_is_shown_as_written_and_cannot_forge_the_report() {
+    let base = base();
+    let path = file(
+        "as-written",
+        &json!({ "name": "x\r\u{1b}[2JPASS", "base": base, "timeout_ms": 500, "steps": [
+            {"open": "/login"},
+            {"fill_secret": {"role": "textbox", "name": "Email"}, "login": "t", "secret": "user"},
+            {"expect_text": ekyuma_fixtures::PASSWORD},
+        ]}),
+    );
+    let login = [
+        ("EKYUMA_LOGIN_T_ORIGINS", base.as_str()),
+        ("EKYUMA_LOGIN_T_USER", ekyuma_fixtures::USER),
+        ("EKYUMA_LOGIN_T_PASS", ekyuma_fixtures::PASSWORD),
+    ];
+    let out = ekyuma(&[path.to_str().unwrap()], &login);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    // A guess is not marked right or wrong by whether it comes back blanked.
+    assert!(text.contains(ekyuma_fixtures::PASSWORD), "{text}");
+    // What the page holds still is blanked, and no control codes reach the terminal.
+    assert!(!text.contains(ekyuma_fixtures::USER), "{text}");
+    assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
 }

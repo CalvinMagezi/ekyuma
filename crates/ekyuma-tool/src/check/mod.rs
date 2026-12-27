@@ -11,7 +11,8 @@ use std::path::{Path, PathBuf};
 
 use crate::tape::TapeFile;
 
-const USAGE: &str = "usage: ekyuma check [--json] [--screenshots DIR] [--record FILE | --replay FILE] CHECK.json...";
+const USAGE: &str = "usage: ekyuma check [--json] [--screenshots DIR] [--record FILE | --replay FILE] \
+                     [--max-cpu-secs N] [--max-memory-mb N] CHECK.json...";
 
 /// The most a check file may be.
 const MAX_FILE: u64 = 1 << 20;
@@ -21,6 +22,8 @@ struct Args {
     json: bool,
     screenshots: Option<PathBuf>,
     tape: Option<(bool, PathBuf)>,
+    cpu: Option<u64>,
+    mem: Option<u64>,
     files: Vec<PathBuf>,
 }
 
@@ -35,6 +38,17 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         match a.as_str() {
             "--json" => out.json = true,
             "--screenshots" => out.screenshots = Some(path()?),
+            "--max-cpu-secs" | "--max-memory-mb" => {
+                let number = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("{a} needs a number"))?;
+                if a == "--max-cpu-secs" {
+                    out.cpu = Some(number);
+                } else {
+                    out.mem = Some(number);
+                }
+            }
             "--record" | "--replay" => {
                 if out.tape.replace((a == "--record", path()?)).is_some() {
                     return Err("one of --record or --replay, once".to_owned());
@@ -77,6 +91,10 @@ pub fn run(args: impl Iterator<Item = String>) -> u8 {
             return 2;
         }
     };
+    if let Err(m) = crate::worker::apply_limits(args.cpu, args.mem) {
+        eprintln!("ekyuma: {m}");
+        return 2;
+    }
     // Every file is read before any runs, so a typing mistake does not wait behind the others.
     let mut checks = Vec::new();
     for path in &args.files {
@@ -107,6 +125,13 @@ pub fn run(args: impl Iterator<Item = String>) -> u8 {
             Ok(tape) => run::run(check, tape.as_mut(), picture.as_deref(), &var),
             Err(m) => Err(m.clone()),
         };
+        // A run that never started leaves no empty recording in the way of the next.
+        if result.is_err()
+            && tape.is_ok_and(|t| t.is_some())
+            && let Some((true, p)) = &args.tape
+        {
+            let _ = std::fs::remove_file(p);
+        }
         match result {
             Ok(mut report) => {
                 report.file = path.display().to_string();
