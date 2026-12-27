@@ -1256,6 +1256,7 @@ fn a_page_that_measures_for_ever_stops_being_laid_out() {
 
 mod idb;
 mod platform;
+mod reach;
 mod slow;
 mod workers;
 

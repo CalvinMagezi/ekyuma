@@ -76,6 +76,8 @@
     return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); }, eachNumbered: (f) => { eachEntry(numbered, f); } };
   };
   const listeners = byTarget();
+  // Told of each error nothing caught, once `reach.js` has said how.
+  let uncaught = null;
   // An error nothing caught, told as a browser's console tells it: its kind and where it was thrown.
   const say = (x) => {
     let told = 'an error that could not be read';
@@ -87,6 +89,7 @@
       } else told = String(x && x.message || x);
     } catch (_e) { /* the page's own error object would not say */ }
     ek('error', told);
+    if (uncaught) uncaught(x);
   };
   let now = 0;
   let nextTimer = 1;
@@ -533,8 +536,6 @@ class EventTarget {
       }
       N('defaultclick', this.__id, form ? form.__id : -1);
     }
-    focus() {}
-    blur() {}
     scrollIntoView() {}
     getBoundingClientRect() { const b = boxOf(this); return b ? new g.DOMRect(b.x, b.y, b.width, b.height) : new g.DOMRect(); }
     getClientRects() { const b = boxOf(this); return b && b.shown ? [new g.DOMRect(b.x, b.y, b.width, b.height)] : []; }
@@ -600,7 +601,6 @@ class EventTarget {
     get URL() { return g.location.href; }
     get location() { return beside(this) ? null : g.location; }
     get defaultView() { return beside(this) ? null : g; }
-    get activeElement() { return this.body; }
     get currentScript() { return beside(this) ? null : currentScript; }
     createElement(t) { const made = wrap(N('create', String(t))); return beside(this) ? owned(this, made) : upgraded(made); }
     createElementNS(ns, t) {
@@ -613,8 +613,6 @@ class EventTarget {
     // A copy for another document runs no element's code; one for the page is upgraded.
     importNode(n, deep) { const copy = wrap(N('clone', n.__id, !!deep)); return beside(this) ? owned(this, copy) : upgraded(copy); }
     adoptNode(n) { if (n.parentNode) n.remove(); if (beside(this)) madeBy.set(n, this); else madeBy.delete(n); return n; }
-    elementFromPoint() { return null; }
-    createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t.content; } }; }
     createTextNode(s) { return owned(this, wrap(N('textnode', String(s)))); }
     createComment(s) { return owned(this, wrap(N('commentnode', String(s)))); }
     createDocumentFragment() { return owned(this, wrap(N('fragment'))); }
@@ -1332,7 +1330,6 @@ class EventTarget {
     def(E, 'normalize', { value() {} });
     def(E, 'isSameNode', { value(o) { return this === o; } });
     def(E, 'isEqualNode', { value(o) { return !!o && this.nodeType === o.nodeType && this.nodeType === 1 ? this.outerHTML === o.outerHTML : this === o || (!!o && this.nodeValue === o.nodeValue && this.nodeType === o.nodeType); } });
-    def(E, 'compareDocumentPosition', { value(o) { if (this === o) return 0; if (this.contains(o)) return 20; if (o.contains(this)) return 10; const all = document.querySelectorAll('*'); const a = all.indexOf(this); const b = all.indexOf(o); return (a < b ? 4 : 2) | 32; } });
     def(E, 'contentEditable', { get() { return this.getAttribute('contenteditable') || 'inherit'; }, set(v) { this.setAttribute('contenteditable', String(v)); } });
     def(E, 'isContentEditable', { get() { const v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; } });
     def(E, 'draggable', { get() { return this.getAttribute('draggable') === 'true'; }, set(v) { this.setAttribute('draggable', v ? 'true' : 'false'); } });
@@ -1426,10 +1423,8 @@ class EventTarget {
     defd('scripts', { get() { return D.querySelectorAll('script'); } });
     defd('fonts', { get() { return { ready: Promise.resolve(), status: 'loaded', load() { return Promise.resolve([]); }, check() { return true; }, addEventListener() {}, removeEventListener() {}, forEach() {} }; } });
     if (!D.getElementsByName) D.getElementsByName = (n) => D.querySelectorAll('[name="' + String(n).replace(/"/g, '') + '"]');
-    if (!D.elementsFromPoint) D.elementsFromPoint = () => [];
     if (!D.getSelection) D.getSelection = () => g.getSelection();
   }
-  g.getSelection = () => ({ rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0, toString: () => '', removeAllRanges() {}, addRange() {}, removeRange() {}, collapse() {}, getRangeAt() { throw new Error('IndexSizeError'); } });
   g.reportError = (e) => { say(e); };
   g.print = () => {};
   g.open = () => null;
@@ -1938,7 +1933,7 @@ class EventTarget {
     return out.join('');
   };
   g.Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
-  g.CSS = { supports: () => false, escape: (s) => String(s) };
+  g.CSS = { escape: (s) => String(s) };
   g.postMessage = function (data) { g.setTimeout(() => { const ev = new Event('message'); ev.data = data; ev.origin = g.location.origin; g.dispatchEvent(ev); }, 0); };
   // A small English-only Intl: enough for apps that format dates and numbers, never a source of
   // locale-dependent behaviour (a run is the same on every machine).
@@ -2204,6 +2199,7 @@ class EventTarget {
     },
   });
   Object.defineProperty(g, '__dateBridge', { configurable: true, value: (name, seconds) => ek('zone', name, seconds) });
+  Object.defineProperty(g, '__reachBridge', { configurable: true, value: { boxOf, isProperty, onUncaught: (f) => { uncaught = f; } } });
   Object.defineProperty(g, '__cryptoBridge', { configurable: true, value: (...a) => ek('webcrypto', ...a) });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,

@@ -46,6 +46,7 @@ const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
 const PLATFORM: &str = include_str!("platform.js");
 const DATES: &str = include_str!("dates.js");
+const REACH: &str = include_str!("reach.js");
 const CUSTOM: &str = include_str!("custom.js");
 const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
@@ -643,6 +644,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CUSTOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(REACH)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TAGS)))
@@ -902,6 +904,7 @@ impl ScriptRuntime {
                 }
                 None => inline,
             };
+            self.call_api("nameIds", &[]);
             self.eval(&format!("__ek.setScript({})", id.0));
             self.eval_page_script(&code, address);
             self.pump(net);
@@ -912,8 +915,11 @@ impl ScriptRuntime {
             self.preload_hinted_modules(net);
         }
         for id in module_queue {
+            self.call_api("nameIds", &[]);
             self.run_module_script(id, net);
         }
+        // Once more for the handlers written in the markup, of a page with no script of its own.
+        self.call_api("nameIds", &[]);
         self.eval("__ek.lifecycle()");
         self.pump(net);
         self.take_report()
