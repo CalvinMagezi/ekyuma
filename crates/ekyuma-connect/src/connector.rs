@@ -311,7 +311,11 @@ impl Connector {
         self
     }
 
-    fn tape(&self) -> Option<MutexGuard<'_, Tape>> {
+    pub(crate) fn tape_handle(&self) -> Option<Arc<Mutex<Tape>>> {
+        self.tape.clone()
+    }
+
+    pub(crate) fn tape(&self) -> Option<MutexGuard<'_, Tape>> {
         let tape = self.tape.as_ref()?;
         Some(tape.lock().unwrap_or_else(PoisonError::into_inner))
     }

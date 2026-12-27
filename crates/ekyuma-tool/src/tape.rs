@@ -8,7 +8,7 @@ use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use ekyuma_connect::{Exchange, Failure, SystemResolver, Tape};
+use ekyuma_connect::{Exchange, Failure, Frame, Heard, SystemResolver, Tape};
 use ekyuma_core::{Secret, scrub_all};
 use ekyuma_net::{Resolve, ResolveFailure};
 use serde::{Deserialize, Serialize};
@@ -75,6 +75,67 @@ impl From<Line> for Exchange {
     }
 }
 
+/// One WebSocket delivery, on a line of its own.
+#[derive(Serialize, Deserialize)]
+struct FrameLine {
+    frame: u32,
+    at: u64,
+    step: u32,
+    after: u32,
+    asked: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    closed: Option<(u16, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    broke: Option<String>,
+}
+
+impl From<Frame> for FrameLine {
+    fn from(f: Frame) -> Self {
+        let mut line = Self {
+            frame: f.socket,
+            at: f.at_ms,
+            step: f.step,
+            after: f.after,
+            asked: f.asked,
+            text: None,
+            bytes: None,
+            closed: None,
+            broke: None,
+        };
+        match f.heard {
+            Heard::Text(t) => line.text = Some(t),
+            Heard::Binary(b) => line.bytes = Some(b),
+            Heard::Closed { code, reason } => line.closed = Some((code, reason)),
+            Heard::Broke(why) => line.broke = Some(why),
+        }
+        line
+    }
+}
+
+impl FrameLine {
+    fn frame(self) -> Option<Frame> {
+        let heard = None
+            .or(self.text.map(Heard::Text))
+            .or(self.bytes.map(Heard::Binary))
+            .or(self
+                .closed
+                .map(|(code, reason)| Heard::Closed { code, reason }))
+            .or(self.broke.map(Heard::Broke))?;
+        Some(Frame {
+            socket: self.frame,
+            at_ms: self.at,
+            step: self.step,
+            after: self.after,
+            asked: self.asked,
+            heard,
+        })
+    }
+}
+
 /// A run's recording, being made or being played.
 pub struct TapeFile {
     tape: Arc<Mutex<Tape>>,
@@ -101,6 +162,7 @@ impl TapeFile {
         let file = File::open(path).map_err(|e| format!("cannot open the recording: {e}"))?;
         let mut reader = BufReader::new(file.take(MAX_FILE + 1));
         let mut exchanges = Vec::new();
+        let mut frames = Vec::new();
         let mut line = Vec::new();
         let mut read = 0;
         loop {
@@ -117,12 +179,17 @@ impl TapeFile {
                 break;
             }
             // The text of a line is page content, so a bad one is not quoted back.
-            let line: Line = serde_json::from_slice(&line)
-                .map_err(|_| "a line of the recording cannot be read".to_owned())?;
-            exchanges.push(line.into());
+            let unreadable = || "a line of the recording cannot be read".to_owned();
+            if let Ok(answer) = serde_json::from_slice::<Line>(&line) {
+                exchanges.push(answer.into());
+            } else {
+                let delivery: FrameLine =
+                    serde_json::from_slice(&line).map_err(|_| unreadable())?;
+                frames.push(delivery.frame().ok_or_else(unreadable)?);
+            }
         }
         Ok(Self {
-            tape: Arc::new(Mutex::new(Tape::play(exchanges))),
+            tape: Arc::new(Mutex::new(Tape::play(exchanges).with_frames(frames))),
             out: None,
         })
     }
@@ -159,12 +226,20 @@ impl TapeFile {
     /// Write what has been recorded since the last time. A file that cannot be written is given
     /// up, and the run goes on as it would have.
     pub(crate) fn write(&mut self) {
-        let new = self.lock().drain();
+        let (new, frames) = {
+            let mut tape = self.lock();
+            tape.next_step();
+            (tape.drain(), tape.drain_frames())
+        };
         let Some(out) = &mut self.out else {
             return;
         };
-        let written = new.into_iter().try_for_each(|exchange| {
-            let mut line = serde_json::to_vec(&Line::from(exchange))?;
+        let answers = new.into_iter().map(|e| serde_json::to_vec(&Line::from(e)));
+        let deliveries = frames
+            .into_iter()
+            .map(|f| serde_json::to_vec(&FrameLine::from(f)));
+        let written = answers.chain(deliveries).try_for_each(|line| {
+            let mut line = line?;
             line.push(b'\n');
             out.write_all(&line)
         });

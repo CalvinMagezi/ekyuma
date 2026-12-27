@@ -20,7 +20,12 @@ the form of a token it was given can act differently in a replay.
 
 - Requests are matched by method and address, in order, and not by their bodies. A step that sends
   something different gets the answer the recorded step got.
-- WebSockets are not recorded, and a replayed run cannot open one.
+- A replayed WebSocket delivers each recorded message once the page has sent as many as it had sent
+  when the message came, and the run has got as far (page time, the host's requests and the run's
+  own), and in the order they came across sockets. What the
+  page sends is not compared. A replay that makes fewer requests of the worker can see a message
+  later, and one that stops sooner not at all. A recording with WebSockets cannot be played by
+  0.1.13 or before.
 - A request that failed after its name was looked up (refused, cut off, a bad answer) fails the
   same way in a replay. A name that could not be looked up is not in the file: a replay says the
   recording has no answer to it.

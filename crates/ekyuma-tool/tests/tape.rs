@@ -482,3 +482,133 @@ fn a_request_that_failed_fails_the_same_way_in_a_replay() {
     assert_eq!(runs[1], runs[0]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A page that talks over a WebSocket, and notes what it heard and when.
+const CHATTING: &str = r#"<p id="out">waiting</p><script>
+const seen = [];
+const show = () => { document.getElementById('out').textContent = seen.join(' | '); };
+const socket = new WebSocket('ws://' + location.host + '/ws');
+const say = (text) => socket.send(text);
+socket.onmessage = (event) => {
+  const data = event.data.startsWith('{') ? 'welcome' : event.data;
+  seen.push(data + ' at ' + Date.now());
+  if (data === 'welcome') say('one');
+  if (data === 'you said one') setTimeout(() => say('two'), 2000);
+  show();
+};
+socket.onclose = (event) => { seen.push('closed ' + event.code); show(); };
+</script>"#;
+
+fn frame(out: &mut impl Write, opcode: u8, payload: &[u8]) {
+    let mut bytes = vec![0x80 | opcode, payload.len() as u8];
+    bytes.extend_from_slice(payload);
+    let _ = out.write_all(&bytes);
+}
+
+/// What the client sent next, unmasked.
+fn heard(from: &mut impl Read) -> Option<Vec<u8>> {
+    let mut head = [0u8; 6];
+    from.read_exact(&mut head).ok()?;
+    let mut payload = vec![0u8; usize::from(head[1] & 0x7f)];
+    from.read_exact(&mut payload).ok()?;
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= head[2 + i % 4];
+    }
+    Some(payload)
+}
+
+fn chat_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            if !head.starts_with("GET /ws") {
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{CHATTING}",
+                    CHATTING.len()
+                );
+                continue;
+            }
+            let key = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
+                .unwrap()
+                .trim();
+            let _ = write!(
+                c,
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {}\r\n\r\n",
+                ekyuma_connect::ws_accept_key(key)
+            );
+            thread::spawn(move || {
+                frame(
+                    &mut c,
+                    1,
+                    format!(r#"{{"access_token":"{}"}}"#, ISSUED[0]).as_bytes(),
+                );
+                while let Some(said) = heard(&mut c) {
+                    let said = String::from_utf8_lossy(&said).into_owned();
+                    // A slow server, on the machine's clock.
+                    thread::sleep(Duration::from_millis(200));
+                    frame(&mut c, 1, format!("you said {said}").as_bytes());
+                    if said == "two" {
+                        frame(&mut c, 8, &1000u16.to_be_bytes());
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_websocket_replays_what_it_heard_and_when() {
+    let origin = format!("http://127.0.0.1:{}", chat_app());
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-socket-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    let journey = |args: &[&str]| {
+        let mut w = Worker::start(args);
+        let init = w.ask(json!({"id":1,"op":"init",
+            "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
+        assert!(init.get("error").is_none(), "{init}");
+        let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+        assert!(open.get("error").is_none(), "{open}");
+        let mut seen = vec![w.snapshot()];
+        for id in 3..9 {
+            let waited = w.ask(json!({"id":id,"op":"wait","ms":10000}));
+            assert!(waited.get("error").is_none(), "{waited}");
+            seen.push(w.snapshot());
+            if seen.last().unwrap().contains("closed 1000") {
+                break;
+            }
+        }
+        seen
+    };
+    let recorded = journey(&["--record", file]);
+    let last = recorded.last().unwrap();
+    for part in [
+        "welcome at ",
+        "you said one at ",
+        "you said two at ",
+        "closed 1000",
+    ] {
+        assert!(last.contains(part), "{recorded:#?}");
+    }
+    let replayed = journey(&["--replay", file]);
+    assert_eq!(replayed, recorded);
+    let kept = std::fs::read_to_string(file).unwrap();
+    assert!(!kept.contains(ISSUED[0]), "{kept}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

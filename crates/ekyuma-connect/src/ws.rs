@@ -9,15 +9,17 @@
 
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use ekyuma_net::{Door, LinkDown, Network, Refusal, Resolve};
+use ekyuma_net::{Door, LinkDown, Network, Pinned, Refusal, Resolve};
 use url::Url;
 
 use crate::clock::Clock;
 use crate::connector::{Conn, Connector, FetchError, USER_AGENT, map_io};
 use crate::echo;
 use crate::http::{self, HttpError};
+use crate::tape::{Exchange, Failure, Heard, OPENING, Tape};
 
 /// Largest message (after fragments are joined) and largest single frame accepted.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
@@ -36,10 +38,35 @@ pub enum Message {
     },
 }
 
+/// Where a socket of a taped run records, or plays from.
+struct Taped {
+    tape: Arc<Mutex<Tape>>,
+    socket: u32,
+}
+
+impl Taped {
+    fn tape(&self) -> MutexGuard<'_, Tape> {
+        self.tape.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Drop for Taped {
+    fn drop(&mut self) {
+        self.tape().gone(self.socket);
+    }
+}
+
+/// How a recording names a socket's number, subprotocol and handshake size.
+const SENT: &str = "x-ekyuma-sent";
+const NUMBER: &str = "x-ekyuma-socket";
+const PROTOCOL: &str = "sec-websocket-protocol";
+
 /// An open WebSocket.
 pub struct WebSocket {
     stream: Box<dyn Conn>,
-    control: TcpStream,
+    /// None on a played socket, which has no connection.
+    control: Option<TcpStream>,
+    taped: Option<Taped>,
     inbuf: Vec<u8>,
     fragments: Option<(bool, Vec<u8>)>,
     protocol: String,
@@ -124,7 +151,63 @@ impl Connector {
             return Err(Refusal::TimeBudget.into());
         }
         door.link_mut().begin()?;
-        let (control, mut stream) = self.dial(&pinned, Duration::from_millis(left))?;
+        let Some(tape) = self.tape_handle() else {
+            return self.handshake(door, &pinned, headers, protocols, clock, left);
+        };
+        let address = pinned.url().to_string();
+        if self.tape().is_some_and(|t| t.playing()) {
+            return play_opening(tape, door, &address, clock);
+        }
+        let (sent_before, bytes_before) = (door.link().sent_bytes(), door.link().bytes());
+        let mut result = self.handshake(door, &pinned, headers, protocols, clock, left);
+        let sent = door.link().sent_bytes() - sent_before;
+        let mut exchange = Exchange {
+            method: OPENING.to_owned(),
+            url: address,
+            status: 0,
+            headers: Vec::new(),
+            body: Vec::new(),
+            wire: (door.link().bytes() - bytes_before).saturating_sub(sent),
+            unpacked: 0,
+            failed: None,
+        };
+        let mut held = tape.lock().unwrap_or_else(PoisonError::into_inner);
+        match &mut result {
+            Ok(ws) => {
+                let socket = held.new_socket();
+                exchange.status = 101;
+                exchange.headers = vec![
+                    (NUMBER.to_owned(), socket.to_string()),
+                    (PROTOCOL.to_owned(), ws.protocol.clone()),
+                ];
+                exchange.headers.push((SENT.to_owned(), sent.to_string()));
+                ws.taped = Some(Taped {
+                    tape: tape.clone(),
+                    socket,
+                });
+            }
+            Err(why) => {
+                exchange.failed = Some(Failure {
+                    why: why.to_string(),
+                    sent: sent > 0,
+                });
+            }
+        }
+        held.keep(exchange);
+        result
+    }
+
+    /// Dial and upgrade, with the server.
+    fn handshake<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        pinned: &Pinned,
+        headers: &[(String, String)],
+        protocols: &[String],
+        clock: &dyn Clock,
+        left: u64,
+    ) -> Result<WebSocket, FetchError> {
+        let (control, mut stream) = self.dial(pinned, Duration::from_millis(left))?;
         let key = base64(&key_bytes(clock.page_ms()));
         let target = {
             let u = pinned.url();
@@ -209,7 +292,8 @@ impl Connector {
         let metered = reader.into_inner();
         Ok(WebSocket {
             stream: metered.inner,
-            control,
+            control: Some(control),
+            taped: None,
             inbuf,
             fragments: None,
             protocol,
@@ -218,6 +302,51 @@ impl Connector {
             mask_state: (clock.page_ms() as u32) ^ 0x9e37_79b9,
         })
     }
+}
+
+/// The socket a recording opened at this address, with no connection.
+fn play_opening<R: Resolve>(
+    tape: Arc<Mutex<Tape>>,
+    door: &mut Door<R>,
+    address: &str,
+    clock: &dyn Clock,
+) -> Result<WebSocket, FetchError> {
+    let e = tape
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .answer(OPENING, address)
+        .ok_or(FetchError::Protocol("the recording has no answer to this"))?;
+    let header = |name: &str| {
+        e.headers
+            .iter()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.as_str())
+    };
+    door.link_mut()
+        .sent(header(SENT).and_then(|n| n.parse().ok()).unwrap_or(0));
+    door.add_bytes(e.wire, clock.now_ms())?;
+    if let Some(failed) = &e.failed {
+        return Err(FetchError::played(failed.why.clone()));
+    }
+    let socket = header(NUMBER)
+        .and_then(|n| n.parse().ok())
+        .ok_or(FetchError::Protocol(
+            "the recording of a WebSocket cannot be read",
+        ))?;
+    tape.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .opened(socket);
+    Ok(WebSocket {
+        stream: Box::new(io::Cursor::new(Vec::new())),
+        control: None,
+        taped: Some(Taped { tape, socket }),
+        inbuf: Vec::new(),
+        fragments: None,
+        protocol: header(PROTOCOL).unwrap_or("").to_owned(),
+        sent_close: false,
+        closed: false,
+        mask_state: 0,
+    })
 }
 
 impl WebSocket {
@@ -232,24 +361,33 @@ impl WebSocket {
 
     /// Send one text message.
     pub fn send_text(&mut self, text: &str) -> Result<(), FetchError> {
-        if text.len() > MAX_MESSAGE {
-            return Err(FetchError::BadRequest("the message is larger than 1 MB"));
-        }
-        self.write_frame(0x1, text.as_bytes())
+        self.send(0x1, text.as_bytes())
     }
 
     /// Send one binary message.
     pub fn send_binary(&mut self, bytes: &[u8]) -> Result<(), FetchError> {
-        if bytes.len() > MAX_MESSAGE {
+        self.send(0x2, bytes)
+    }
+
+    fn send(&mut self, opcode: u8, payload: &[u8]) -> Result<(), FetchError> {
+        if payload.len() > MAX_MESSAGE {
             return Err(FetchError::BadRequest("the message is larger than 1 MB"));
         }
-        self.write_frame(0x2, bytes)
+        if self.control.is_some() {
+            self.write_frame(opcode, payload)?;
+        } else if self.closed {
+            return Err(FetchError::Protocol("the WebSocket is closed"));
+        }
+        if let Some(taped) = &self.taped {
+            taped.tape().said(taped.socket);
+        }
+        Ok(())
     }
 
     /// Start the closing handshake. The socket reads as closed once the peer answers or `poll`
     /// sees the stream end.
     pub fn close(&mut self, code: u16, reason: &str) {
-        if self.sent_close || self.closed {
+        if self.sent_close || self.closed || self.control.is_none() {
             return;
         }
         self.sent_close = true;
@@ -273,11 +411,87 @@ impl WebSocket {
         clock: &dyn Clock,
         wait: Duration,
     ) -> Result<Vec<Message>, FetchError> {
-        let messages = self.receive(door, clock, wait)?;
-        Ok(messages
-            .into_iter()
-            .map(|m| echo::message(door, m))
-            .collect())
+        let result = if self.control.is_none() {
+            self.play(door, clock)
+        } else {
+            self.receive(door, clock, wait)
+        };
+        // What the run is told, and what is written down: cleaned of the secrets that were sent.
+        let result = result.map(|messages| {
+            messages
+                .into_iter()
+                .map(|m| echo::message(door, m))
+                .collect::<Vec<_>>()
+        });
+        if let Some(taped) = self.taped.as_ref().filter(|_| self.control.is_some()) {
+            let mut tape = taped.tape();
+            let mut hear = |heard| tape.hear(taped.socket, clock.page_ms(), heard);
+            match &result {
+                Ok(messages) => messages.iter().for_each(|m| {
+                    hear(match m {
+                        Message::Text(t) => Heard::Text(t.clone()),
+                        Message::Binary(b) => Heard::Binary(b.clone()),
+                        Message::Closed { code, reason } => Heard::Closed {
+                            code: *code,
+                            reason: reason.clone(),
+                        },
+                    });
+                }),
+                Err(why) => hear(Heard::Broke(why.to_string())),
+            }
+        }
+        result
+    }
+
+    /// What the recording says has arrived by now.
+    fn play<R: Resolve>(
+        &mut self,
+        door: &mut Door<R>,
+        clock: &dyn Clock,
+    ) -> Result<Vec<Message>, FetchError> {
+        let mut out = Vec::new();
+        let Some(taped) = &self.taped else {
+            return Ok(out);
+        };
+        let mut tape = taped.tape();
+        while !self.closed {
+            let message = match tape.due(taped.socket, clock.page_ms()) {
+                None => break,
+                Some(Heard::Text(t)) => Message::Text(t.clone()),
+                Some(Heard::Binary(b)) => Message::Binary(b.clone()),
+                Some(Heard::Closed { code, reason }) => Message::Closed {
+                    code: *code,
+                    reason: reason.clone(),
+                },
+                // What came before it is given first.
+                Some(Heard::Broke(_)) if !out.is_empty() => break,
+                Some(Heard::Broke(why)) => {
+                    let why = why.clone();
+                    tape.heard(taped.socket);
+                    self.closed = true;
+                    return Err(FetchError::played(why));
+                }
+            };
+            tape.heard(taped.socket);
+            let payload = match &message {
+                Message::Text(t) => t.len(),
+                Message::Binary(b) => b.len(),
+                Message::Closed { reason, .. } => {
+                    self.closed = true;
+                    // The code before it.
+                    reason.len() + 2
+                }
+            };
+            // As it came: the payload behind a frame's head.
+            let head = match payload {
+                0..126 => 2,
+                126..=0xffff => 4,
+                _ => 10,
+            };
+            door.add_bytes((payload + head) as u64, clock.now_ms())?;
+            out.push(message);
+        }
+        Ok(out)
     }
 
     fn receive<R: Resolve>(
@@ -302,7 +516,9 @@ impl WebSocket {
             } else {
                 Duration::from_millis(1)
             };
-            self.control.set_read_timeout(Some(t)).ok();
+            if let Some(control) = &self.control {
+                control.set_read_timeout(Some(t)).ok();
+            }
             match self.stream.read(&mut chunk) {
                 Ok(0) => {
                     self.closed = true;
@@ -471,7 +687,11 @@ impl WebSocket {
         let mask = self.mask_state.to_be_bytes();
         f.extend_from_slice(&mask);
         f.extend(payload.iter().enumerate().map(|(i, b)| b ^ mask[i % 4]));
-        self.control
+        // A played socket has nobody to write to.
+        let Some(control) = &self.control else {
+            return Ok(());
+        };
+        control
             .set_write_timeout(Some(Duration::from_secs(10)))
             .ok();
         self.stream

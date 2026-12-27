@@ -8,7 +8,7 @@
 //! it gives [`Tape::set_scrub`].
 
 use crate::echo;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 use crate::tokens::{self, PLACEHOLDER, Tokens};
 
@@ -20,6 +20,9 @@ pub struct Failure {
     /// Whether the request had left before it failed.
     pub sent: bool,
 }
+
+/// The method a recording gives a WebSocket's opening.
+pub(crate) const OPENING: &str = "WEBSOCKET";
 
 /// One request and what came back.
 #[derive(Clone, PartialEq, Eq)]
@@ -35,6 +38,46 @@ pub struct Exchange {
     pub unpacked: u64,
     /// Set when no answer came: the rest is then empty, apart from what had arrived.
     pub failed: Option<Failure>,
+}
+
+/// What a WebSocket delivered.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Heard {
+    Text(String),
+    Binary(Vec<u8>),
+    Closed {
+        code: u16,
+        reason: String,
+    },
+    /// It broke the rules or a budget, and this is what the run was told.
+    Broke(String),
+}
+
+/// One delivery on one socket, and how far the run had got when it came, which is where a replay
+/// gives it back.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Frame {
+    /// The number the run's recording gave the socket.
+    pub socket: u32,
+    /// The page's time.
+    pub at_ms: u64,
+    /// How many requests the host had made of the worker.
+    pub step: u32,
+    /// How many messages had been sent on this socket.
+    pub after: u32,
+    /// How many requests of the run had been answered.
+    pub asked: u32,
+    pub heard: Heard,
+}
+
+/// Sizes only: a message can carry a session.
+impl std::fmt::Debug for Frame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Frame")
+            .field("socket", &self.socket)
+            .field("at_ms", &self.at_ms)
+            .finish()
+    }
 }
 
 /// Sizes only: an answer can carry a session.
@@ -58,6 +101,16 @@ pub struct Tape {
     scrub: Option<Scrub>,
     /// What the answers so far have called tokens.
     tokens: Tokens,
+    /// Recording: deliveries not taken yet.
+    frames: Vec<Frame>,
+    /// Playing: what each socket has still to deliver, and where each delivery came among those
+    /// of all sockets.
+    to_hear: HashMap<u32, VecDeque<(usize, Frame)>>,
+    /// The sockets that are open, and how many messages each has sent.
+    open: HashMap<u32, u32>,
+    step: u32,
+    sockets: u32,
+    answered: u32,
 }
 
 impl std::fmt::Debug for Tape {
@@ -83,7 +136,116 @@ impl Tape {
             exchanges: exchanges.into(),
             scrub: None,
             tokens: Tokens::default(),
+            frames: Vec::new(),
+            to_hear: HashMap::new(),
+            open: HashMap::new(),
+            step: 0,
+            sockets: 0,
+            answered: 0,
         }
+    }
+
+    /// Give the sockets of a played run what they delivered when it was recorded.
+    pub fn with_frames(mut self, frames: Vec<Frame>) -> Self {
+        for (order, frame) in frames.into_iter().enumerate() {
+            let waiting = self.to_hear.entry(frame.socket).or_default();
+            waiting.push_back((order, frame));
+        }
+        self
+    }
+
+    /// The host's request is done. A replay counts them as the recording did.
+    pub fn next_step(&mut self) {
+        self.step = self.step.saturating_add(1);
+    }
+
+    pub(crate) fn new_socket(&mut self) -> u32 {
+        self.sockets += 1;
+        self.open.insert(self.sockets, 0);
+        self.sockets
+    }
+
+    /// A played socket is open.
+    pub(crate) fn opened(&mut self, socket: u32) {
+        self.open.insert(socket, 0);
+    }
+
+    pub(crate) fn said(&mut self, socket: u32) {
+        if let Some(sent) = self.open.get_mut(&socket) {
+            *sent = sent.saturating_add(1);
+        }
+    }
+
+    pub(crate) fn gone(&mut self, socket: u32) {
+        self.open.remove(&socket);
+    }
+
+    pub(crate) fn hear(&mut self, socket: u32, at_ms: u64, heard: Heard) {
+        match &heard {
+            Heard::Text(text) => self.tokens.note("", &mut [], text.as_bytes()),
+            Heard::Binary(bytes) => self.tokens.note("", &mut [], bytes),
+            _ => {}
+        }
+        self.frames.push(Frame {
+            socket,
+            at_ms,
+            step: self.step,
+            after: self.open.get(&socket).copied().unwrap_or(0),
+            asked: self.answered,
+            heard,
+        });
+    }
+
+    /// The socket's next delivery and its place among all of them, once the run has sent what it
+    /// had sent and got as far as it had when it was recorded.
+    fn ready(&self, socket: u32, now_ms: u64) -> Option<(usize, &Frame)> {
+        let (order, next) = self.to_hear.get(&socket)?.front()?;
+        // Within one instant the host's requests and the run's own say how far it has got.
+        let reached = now_ms > next.at_ms
+            || now_ms == next.at_ms
+                && (self.step > next.step || self.step == next.step && self.answered >= next.asked);
+        (*self.open.get(&socket)? >= next.after && reached).then_some((*order, next))
+    }
+
+    /// What `socket` may deliver now. One that another open socket has an earlier delivery for
+    /// waits for it, so that the page hears them in the order it did.
+    pub(crate) fn due(&self, socket: u32, now_ms: u64) -> Option<&Heard> {
+        let (order, next) = self.ready(socket, now_ms)?;
+        let earlier = self
+            .open
+            .keys()
+            .filter_map(|&other| self.ready(other, now_ms))
+            .any(|(o, _)| o < order);
+        (!earlier).then_some(&next.heard)
+    }
+
+    /// The delivery [`Tape::due`] showed has been given.
+    pub(crate) fn heard(&mut self, socket: u32) {
+        if let Some(waiting) = self.to_hear.get_mut(&socket) {
+            waiting.pop_front();
+        }
+    }
+
+    /// Take the deliveries recorded since the last time, with the secrets out of them.
+    pub fn drain_frames(&mut self) -> Vec<Frame> {
+        let taken = std::mem::take(&mut self.frames);
+        taken
+            .into_iter()
+            .map(|mut f| {
+                let clean = |bytes: &[u8]| self.tokens.clean(&self.clean(bytes));
+                let text = |t: &str| String::from_utf8_lossy(&clean(t.as_bytes())).into_owned();
+                f.heard = match f.heard {
+                    Heard::Text(t) => Heard::Text(text(&t)),
+                    Heard::Binary(b) => Heard::Binary(clean(&b)),
+                    Heard::Closed { code, reason } => Heard::Closed {
+                        code,
+                        reason: text(&reason),
+                    },
+                    Heard::Broke(why) => Heard::Broke(why),
+                };
+                f
+            })
+            .collect()
     }
 
     pub fn playing(&self) -> bool {
@@ -113,6 +275,7 @@ impl Tape {
     }
 
     pub(crate) fn keep(&mut self, mut exchange: Exchange) {
+        self.count(&exchange.method);
         // A token written in another character set is learned from what the text reads as.
         let content_type = exchange
             .headers
@@ -138,7 +301,15 @@ impl Tape {
             .find(method, |recorded| recorded == url)
             .or_else(|| self.find(method, |recorded| tokens::same_address(recorded, &url)))?;
         self.used[at] = true;
+        self.count(method);
         Some(self.exchanges[at].clone())
+    }
+
+    /// A socket's opening is not counted: it is not a request a page waits on.
+    fn count(&mut self, method: &str) {
+        if method != OPENING {
+            self.answered = self.answered.saturating_add(1);
+        }
     }
 
     /// The first answer not yet given among those `wanted`, or the last of them.
@@ -267,6 +438,46 @@ mod tests {
         assert_eq!(body("https://a.example.com/"), Some(b"two".to_vec()));
         assert_eq!(body("https://a.example.com/y"), None);
         assert_eq!(tape.answer("POST", "https://a.example.com/x"), None);
+    }
+
+    #[test]
+    fn sockets_deliver_in_the_order_they_did_and_no_sooner() {
+        let frame = |socket, after, asked, text: &str| Frame {
+            socket,
+            at_ms: 5,
+            step: 0,
+            after,
+            asked,
+            heard: Heard::Text(text.to_owned()),
+        };
+        let mut tape = Tape::play(vec![got("https://a.example.com/", "x")])
+            .with_frames(vec![frame(2, 0, 0, "b"), frame(1, 1, 1, "a")]);
+        tape.opened(1);
+        tape.opened(2);
+        let text = |heard: Option<&Heard>| match heard {
+            Some(Heard::Text(t)) => t.clone(),
+            _ => String::new(),
+        };
+        assert_eq!(text(tape.due(1, 5)), "");
+        assert_eq!(text(tape.due(2, 4)), "");
+        assert_eq!(text(tape.due(2, 5)), "b");
+        tape.heard(2);
+        // Not before its socket has sent, nor before the request made ahead of it.
+        assert_eq!(text(tape.due(1, 5)), "");
+        tape.said(1);
+        assert_eq!(text(tape.due(1, 5)), "");
+        assert!(tape.answer("GET", "https://a.example.com/").is_some());
+        assert_eq!(text(tape.due(1, 5)), "a");
+    }
+
+    #[test]
+    fn a_token_in_a_binary_message_is_taken_out() {
+        let mut tape = Tape::record();
+        let socket = tape.new_socket();
+        let sent = br#"{"access_token":"tok-9f8e7d6c5b4a"}"#.to_vec(); // gitleaks:allow
+        tape.hear(socket, 0, Heard::Binary(sent));
+        let kept = tape.drain_frames().remove(0).heard;
+        assert!(matches!(kept, Heard::Binary(b) if b == br#"{"access_token":"recorded"}"#));
     }
 
     #[test]
