@@ -99,6 +99,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::DownloadFailed(_) => "download_failed".to_owned(),
         ActError::NoDownload => "no_download".to_owned(),
         ActError::UnknownFile => "unknown_file".to_owned(),
+        ActError::UploadTooLarge => "upload_too_large".to_owned(),
         ActError::FileOrigin => "file_origin".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
@@ -145,16 +146,37 @@ fn build_upload(spec: FileSpec) -> Result<Upload, String> {
         .decode(&spec.data)
         .map_err(|_| "a file's data is not base64".to_owned())?;
     let origins: Vec<&str> = spec.origins.iter().map(String::as_str).collect();
+    let file_name = spec.file_name.as_deref().unwrap_or(&spec.name);
     Upload::new(
         &spec.name,
-        spec.file_name.as_deref().unwrap_or(&spec.name),
+        file_name,
         spec.content_type
             .as_deref()
-            .unwrap_or("application/octet-stream"),
+            .unwrap_or_else(|| type_of(file_name)),
         &origins,
         data,
     )
     .map_err(describe)
+}
+
+/// The type a browser would give a file of this name, for the common kinds.
+fn type_of(file_name: &str) -> &'static str {
+    let ending = file_name.rsplit('.').next().unwrap_or("");
+    match ending.to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" => "text/plain",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
 }
 
 fn build_profile(spec: &ProfileSpec) -> Result<Profile, String> {

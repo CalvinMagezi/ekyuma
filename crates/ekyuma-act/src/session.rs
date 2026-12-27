@@ -12,7 +12,7 @@ use url::Url;
 use crate::cookies::{Asking, CookieJar, Lane};
 use crate::form::{self, FieldValue};
 use crate::profile::Profile;
-use crate::upload::Upload;
+use crate::upload::{MAX_UPLOAD_BYTES, Upload};
 use uploads::Part;
 
 /// What an agent can ask for. Things are named by snapshot references, secrets by profile and label.
@@ -113,6 +113,8 @@ pub enum ActError {
     DownloadFailed(u16),
     NoDownload,
     UnknownFile,
+    /// One form holds more file bytes than one request may carry.
+    UploadTooLarge,
     /// The file does not list the origin it was about to be attached on or sent to.
     FileOrigin,
 }
@@ -171,6 +173,7 @@ impl fmt::Display for ActError {
             ActError::DownloadFailed(s) => write!(f, "the file was not sent: status {s}"),
             ActError::NoDownload => f.write_str("there is no kept file with that number"),
             ActError::UnknownFile => f.write_str("the lane was given no file of that name"),
+            ActError::UploadTooLarge => f.write_str("the form's files are over 10 MiB together"),
             ActError::FileOrigin => f.write_str("the file is not allowed to go to this origin"),
         }
     }
@@ -432,7 +435,8 @@ impl<R: Resolve> Session<R> {
         let get = req.method == Method::Get && req.body.is_empty();
         self.initiator = Some(from.clone());
         // The answer to a login is never kept as a file: it says whether the login worked.
-        let keeps_files = !self.sending_login;
+        // Taken, so what the answer page asks for next is judged for itself.
+        let keeps_files = !std::mem::take(&mut self.sending_login);
         let asked_by = from.clone();
         let served = self.served_by_worker(url, get);
         self.initiator = None;
@@ -859,6 +863,7 @@ impl<R: Resolve> Session<R> {
         let mut entries: Vec<(&str, Entry)> = Vec::new();
         let mut carried = Carried::default();
         let mut login = false;
+        let mut file_bytes = 0;
         for f in &fields {
             let entry = match &f.value {
                 FieldValue::Text(t) => Entry::Text(t),
@@ -880,6 +885,10 @@ impl<R: Resolve> Session<R> {
                     }
                     // Only the body carries contents; a name alone may go in an address.
                     if multipart {
+                        file_bytes += file.len();
+                        if file_bytes > MAX_UPLOAD_BYTES {
+                            return Err(ActError::UploadTooLarge);
+                        }
                         carried.hold_to(file.origins(), |o| file.allows(o));
                     }
                     Entry::File(file)
@@ -933,7 +942,6 @@ impl<R: Resolve> Session<R> {
         let before = self.door.link().sent_bytes();
         self.sending_login = login;
         let answer = self.navigate(&url, req, Arrival::New, Some(page_origin));
-        self.sending_login = false;
         let left = self.door.link().sent_bytes() > before;
         let lost = match &answer {
             Err(ActError::Load(LoadError::Fetch(FetchError::Link(d)))) => Some(*d),

@@ -257,6 +257,65 @@ fn an_upload_can_answer_with_a_file_but_a_login_cannot() {
 }
 
 #[test]
+fn one_request_cannot_be_made_to_hold_a_file_many_times() {
+    let (port, _) = app(site);
+    let base = format!("http://127.0.0.1:{port}");
+    let mut s = session(&[port]);
+    let big = "a".repeat(6 * 1024 * 1024);
+    s.add_upload(upload("big", &base, &big)).unwrap();
+    s.open(&base).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    let attach = |r: &str, f: &[&str]| Action::Attach {
+        reference: r.to_owned(),
+        files: f.iter().map(|s| (*s).to_owned()).collect(),
+    };
+    let extra = reference(&snap, "file \"Extra\"");
+    assert!(s.act(attach(&extra, &["big", "big"])).is_err());
+    s.act(attach(&extra, &["big"])).unwrap();
+    s.act(attach(&reference(&snap, "file \"CV\""), &["big"]))
+        .unwrap();
+    let send = reference(&snap, "button \"Send\"");
+    let e = s.act(Action::Click { reference: send }).unwrap_err();
+    assert!(matches!(e, ActError::UploadTooLarge), "{e}");
+}
+
+#[test]
+fn a_script_that_empties_the_box_is_obeyed_and_cannot_fill_one() {
+    let (port, log) = app(|req: &Req| match req.path.as_str() {
+        "/up" => page("ok"),
+        _ => page(
+            "<form action=/up method=post enctype=multipart/form-data><input type=file name=a aria-label=A onchange=\"this.value=''\"><input type=file name=b aria-label=B><input type=file name=c aria-label=C><button type=button onclick=\"this.form.c.value='fake.pdf'\">Fake</button><button>Send</button></form>",
+        ),
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.add_upload(upload("one", &base, "first")).unwrap();
+    s.add_upload(upload("two", &base, "second")).unwrap();
+    s.open(&base).unwrap();
+    for (name, file) in [("A", "one"), ("B", "two")] {
+        let snap = s.snapshot(10_000).unwrap();
+        s.act(Action::Attach {
+            reference: reference(&snap, &format!("file \"{name}\"")),
+            files: vec![file.to_owned()],
+        })
+        .unwrap();
+    }
+    let fake = reference(&s.snapshot(10_000).unwrap(), "button \"Fake\"");
+    s.act(Action::Click { reference: fake }).unwrap();
+    let shown = s.snapshot(10_000).unwrap();
+    assert!(shown.contains("two.txt"), "{shown}");
+    assert!(!shown.contains("one.txt"), "{shown}");
+    assert!(!shown.contains("fake.pdf"), "{shown}");
+    let send = reference(&shown, "button \"Send\"");
+    s.act(Action::Click { reference: send }).unwrap();
+    let log = log.lock().unwrap();
+    let post = log.iter().find(|r| r.method == "POST").unwrap();
+    assert!(!post.body.contains("first"), "{}", post.body);
+    assert!(post.body.contains("second"), "{}", post.body);
+}
+
+#[test]
 fn a_file_needs_an_origin_a_plain_type_and_a_small_size() {
     let origin = &["https://app.example.com"];
     let make = |kind: &str, origins: &[&str], len: usize| {

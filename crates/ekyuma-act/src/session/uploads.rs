@@ -1,5 +1,7 @@
 //! Attaching a lane's files to a form and encoding them as a browser does (`multipart/form-data`).
 
+use std::collections::HashSet;
+
 use ekyuma_dom::NodeId;
 use ekyuma_net::{Origin, Resolve};
 
@@ -43,7 +45,11 @@ impl<R: Resolve> Session<R> {
             return Err(ActError::NotApplicable("this box takes one file"));
         }
         let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::FileOrigin)?;
-        for label in labels {
+        for (i, label) in labels.iter().enumerate() {
+            // Each copy would be sent in full, so a long list of one file could fill the machine.
+            if labels[..i].contains(label) {
+                return Err(ActError::NotApplicable("the same file is named twice"));
+            }
             let file = self.uploads.get(label).ok_or(ActError::UnknownFile)?;
             if !file.allows(&origin) {
                 return Err(ActError::FileOrigin);
@@ -73,17 +79,19 @@ pub(super) enum Part<'a> {
     },
 }
 
+const BOUNDARY: &str = "----EkyumaFormBoundary";
+const DIGITS: usize = 16;
+
 /// The body and its `Content-Type`. The boundary is counted up, not drawn at random, so a run
-/// replays byte for byte; it moves on until no part contains it.
+/// replays byte for byte; its number is the first that no part contains.
 pub(super) fn multipart(parts: &[Part]) -> (Vec<u8>, String) {
-    let mut n = 0u64;
-    let boundary = loop {
-        let candidate = format!("----EkyumaFormBoundary{n:016}");
-        if !parts.iter().any(|p| p.contains(candidate.as_bytes())) {
-            break candidate;
-        }
-        n += 1;
-    };
+    // One pass over the content, however many numbers a page or a file has written into it.
+    let mut taken = HashSet::new();
+    for part in parts {
+        part.each(|bytes| numbers_after_boundary(bytes, &mut taken));
+    }
+    let n = (0u64..).find(|n| !taken.contains(n)).unwrap_or_default();
+    let boundary = format!("{BOUNDARY}{n:0DIGITS$}");
     let mut body = Vec::new();
     for part in parts {
         body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
@@ -117,17 +125,35 @@ pub(super) fn multipart(parts: &[Part]) -> (Vec<u8>, String) {
     (body, format!("multipart/form-data; boundary={boundary}"))
 }
 
+fn numbers_after_boundary(hay: &[u8], taken: &mut HashSet<u64>) {
+    let prefix = BOUNDARY.as_bytes();
+    for window in hay.windows(prefix.len() + DIGITS) {
+        if let Some(digits) = window.strip_prefix(prefix)
+            && digits.iter().all(u8::is_ascii_digit)
+            && let Ok(n) = String::from_utf8_lossy(digits).parse()
+        {
+            taken.insert(n);
+        }
+    }
+}
+
 impl Part<'_> {
-    fn contains(&self, needle: &[u8]) -> bool {
-        let has = |hay: &[u8]| hay.windows(needle.len()).any(|w| w == needle);
+    fn each(&self, mut f: impl FnMut(&[u8])) {
         match self {
-            Part::Text { name, value } => has(name.as_bytes()) || has(value.as_bytes()),
+            Part::Text { name, value } => {
+                f(name.as_bytes());
+                f(value.as_bytes());
+            }
             Part::File {
                 name,
                 file_name,
                 data,
                 ..
-            } => has(name.as_bytes()) || has(file_name.as_bytes()) || has(data),
+            } => {
+                f(name.as_bytes());
+                f(file_name.as_bytes());
+                f(data);
+            }
         }
     }
 }
