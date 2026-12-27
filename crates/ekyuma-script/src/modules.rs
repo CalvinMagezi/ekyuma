@@ -216,6 +216,7 @@ pub(crate) fn preload_hints(
             url: url.clone(),
             headers: Vec::new(),
             body: None,
+            form: None,
         }) && (200..300).contains(&r.status)
         {
             loader.insert(&url, r.body.clone());
@@ -287,6 +288,7 @@ pub(crate) fn prefetch(
                     url: next.clone(),
                     headers: Vec::new(),
                     body: None,
+                    form: None,
                 }) {
                     Ok(r) if (200..300).contains(&r.status) => {
                         loader.insert(&next, r.body.clone());

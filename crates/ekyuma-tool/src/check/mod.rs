@@ -106,6 +106,11 @@ pub fn run(args: impl Iterator<Item = String>) -> u8 {
             }
         }
     }
+    // The same deep stack as the worker's: a page's nested scripts would end the process without it.
+    crate::worker::guarded(args.mem, || execute(&args, &checks))
+}
+
+fn execute(args: &Args, checks: &[(&PathBuf, spec::Check)]) -> u8 {
     let var = |name: &str| std::env::var(name).ok();
     let mut reports = Vec::new();
     let mut code = 0;

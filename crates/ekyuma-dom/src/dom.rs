@@ -1,3 +1,4 @@
+use crate::sheets::Scripted;
 use html5ever::QualName;
 use html5ever::{local_name, ns};
 use url::Url;
@@ -108,6 +109,8 @@ pub struct Document {
     pub(crate) nodes: Vec<Node>,
     pub(crate) quirks: bool,
     pub(crate) revision: u64,
+    /// Boxed, so that a page with none costs a document one word.
+    pub(crate) scripted: Box<Scripted>,
 }
 
 impl Document {
@@ -172,7 +175,9 @@ impl Document {
 
     /// Whether `id` is a fragment: a loose holder of nodes, such as a template's contents.
     pub fn is_fragment(&self, id: NodeId) -> bool {
-        id != self.root() && matches!(self.node(id).kind, NodeKind::Document)
+        id != self.root()
+            && matches!(self.node(id).kind, NodeKind::Document)
+            && !self.scripted.documents.contains(&id)
     }
 
     /// Every node under `id` and inside any template under it.

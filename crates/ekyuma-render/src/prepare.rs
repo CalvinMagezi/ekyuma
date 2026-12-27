@@ -148,7 +148,7 @@ pub(crate) fn close_selects(doc: &mut Document) {
 
 /// `width` is that of the window the page will be drawn in.
 pub(crate) fn html(document: &Document, width: u32) -> String {
-    let mut doc = document.clone();
+    let mut doc = document.for_style();
 
     for id in doc.elements_by_tag("style") {
         let css = doc.text_content(id);

@@ -190,8 +190,8 @@ fn headings_lists_tables_and_landmarks() {
         "- main",
         "- heading \"Stats\" level=2",
         "- table",
-        "- columnheader",
-        "- text \"Name\"",
+        "- columnheader \"Name\"",
+        "- cell \"x\"",
     ] {
         assert!(out.contains(want), "missing {want}:\n{out}");
     }

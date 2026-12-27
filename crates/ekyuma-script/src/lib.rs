@@ -12,6 +12,7 @@
 //! runtime per thread; a second one is refused.
 
 mod cache;
+mod cssom;
 mod hooks;
 mod host;
 mod modules;
@@ -21,7 +22,7 @@ mod urls;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
-pub use net::{FetchRequest, FetchResponse, Net, WsEvent};
+pub use net::{FetchRequest, FetchResponse, FormPart, HeldFile, Net, WsEvent};
 pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, WorkerRequest};
 
 use std::cell::RefCell;
@@ -36,11 +37,19 @@ use ekyuma_net::redact_places;
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
+const ACT: &str = include_str!("act.js");
 const ELEMENTS: &str = include_str!("elements.js");
+const TREE: &str = include_str!("tree.js");
+const STREAMS: &str = include_str!("streams.js");
+const CUSTOM: &str = include_str!("custom.js");
+const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
 /// Not run with the others: see `clone.js`.
 const IDB: &str = include_str!("idb.js");
 const CACHE: &str = include_str!("cache.js");
+/// Run around the others: the first notes what the engine had, the last names what was added.
+const BEFORE: &str = "globalThis.__before = Object.getOwnPropertyNames(globalThis);";
+const TAGS: &str = include_str!("tags.js");
 const PAGE_WORKERS: &str = include_str!("page_workers.js");
 const WORKER: &str = include_str!("sw.js");
 
@@ -48,10 +57,14 @@ const WORKER: &str = include_str!("sw.js");
 const MAX_CONSOLE: usize = 200;
 const MAX_ERRORS: usize = 50;
 const MAX_TEXT: usize = 200;
+/// Pop-ups kept from one call, and how much of each.
+const MAX_DIALOGS: usize = 10;
+const MAX_DIALOG_TEXT: usize = 16 * 1024;
 /// An error report is cut longer than a console line: its stack is what says which function failed.
 const MAX_ERROR_TEXT: usize = 800;
 const MAX_SCRIPTS: usize = 1000;
-const MAX_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+// Real applications ship single bundles of several megabytes.
+const MAX_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
 /// The most virtual time a module waits for answers before the page goes on without it.
 const MAX_MODULE_WAIT_MS: u32 = 120_000;
 
@@ -77,6 +90,28 @@ pub struct Config {
     pub layout: Option<Layout>,
     /// Service workers and caches.
     pub service: Service,
+    /// What `document.cookie` reads and writes. Without it a page has no cookies.
+    pub cookies: Option<PageCookies>,
+}
+
+/// The host's cookie jar, for one page.
+#[derive(Clone)]
+pub struct PageCookies {
+    /// The cookies a page at the address may read, as `document.cookie` writes them.
+    pub read: std::rc::Rc<ReadCookies>,
+    /// One write to `document.cookie`.
+    pub write: std::rc::Rc<WriteCookie>,
+}
+
+/// Given the page's address and clock.
+pub type ReadCookies = dyn Fn(&Url, i64) -> String;
+/// Given the page's address, the line written and the clock.
+pub type WriteCookie = dyn Fn(&Url, &str, i64);
+
+impl std::fmt::Debug for PageCookies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PageCookies")
+    }
 }
 
 /// Every element's box.
@@ -182,6 +217,7 @@ impl Default for Config {
             history_from: String::new(),
             layout: None,
             service: Service::default(),
+            cookies: None,
         }
     }
 }
@@ -229,6 +265,9 @@ pub struct Report {
     pub console: Vec<(String, String)>,
     /// Things the page asked for that this engine does not do, as fixed phrases.
     pub unsupported: Vec<&'static str>,
+    /// `(kind, message, accepted)` of each `alert`, `confirm` or `prompt` the page showed. The
+    /// message is page text.
+    pub dialogs: Vec<(&'static str, String, bool)>,
     /// The page set `location` or called `assign`/`replace`.
     pub navigation: Option<String>,
     /// `navigation` came from `location.replace`, which takes the current entry's place.
@@ -236,7 +275,7 @@ pub struct Report {
     /// What the page did to its history, in order.
     pub history: Vec<HistoryOp>,
     /// Clicks the page made with `element.click()` that no listener cancelled.
-    pub clicks: Vec<NodeId>,
+    pub clicks: Vec<(NodeId, Option<NodeId>)>,
     /// Forms the page submitted with `form.submit()`.
     pub submits: Vec<NodeId>,
     /// Timers that fired.
@@ -252,6 +291,8 @@ impl Report {
         self.errors.extend(other.errors);
         self.console.extend(other.console);
         self.unsupported.extend(other.unsupported);
+        self.dialogs.extend(other.dialogs);
+        self.dialogs.truncate(MAX_DIALOGS);
         if other.navigation.is_some() {
             self.navigation = other.navigation;
             self.replaces = other.replaces;
@@ -295,6 +336,32 @@ impl Report {
 }
 
 impl State {
+    /// `node` and every node under it, when a move of it may have to be noted: a script.
+    /// The script that takes it in counts too.
+    pub(crate) fn moved(&self, parent: NodeId, node: NodeId) -> Vec<NodeId> {
+        if !self.doc.has_beside() {
+            return Vec::new();
+        }
+        let mut all = vec![parent, node];
+        all.extend(self.doc.descendants_and_templates(node));
+        all.retain(|n| self.doc.tag(*n) == Some("script"));
+        all
+    }
+
+    /// As in a browser, a script put into a document beside the page is used up there: it does not
+    /// run either when it is moved into the page.
+    pub(crate) fn started(&mut self, parent: NodeId, scripts: &[NodeId]) {
+        if scripts.is_empty() || !self.doc.is_connected_beside(parent) {
+            return;
+        }
+        // One with nothing to run is not used up: it runs once it is given something.
+        let holds = |n: &NodeId| {
+            self.doc.attr(*n, "src").is_some() || !self.doc.text_content(*n).is_empty()
+        };
+        let used: Vec<u32> = scripts.iter().filter(|n| holds(n)).map(|n| n.0).collect();
+        self.no_run.extend(used);
+    }
+
     /// What relative addresses resolve against.
     pub(crate) fn base(&self) -> Url {
         self.doc.base_url(&self.url)
@@ -308,6 +375,8 @@ pub(crate) struct State {
     pub values: HashMap<u32, String>,
     pub checked: HashMap<u32, bool>,
     pub secret_fields: HashMap<u32, String>,
+    /// What is in each file box.
+    pub files: HashMap<u32, Vec<HeldFile>>,
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
     /// Answers a slow connection has not delivered yet.
@@ -328,6 +397,8 @@ pub(crate) struct State {
     pub tasks_due: bool,
     /// Goes up when a box is ticked or a field written, which layout can see.
     pub fields: u64,
+    /// Whether the page's `confirm` and `prompt` are answered yes.
+    pub accept_dialogs: bool,
     /// The last layout, and what it was of: the tree, the fields and the sheets.
     pub boxes: Boxes,
     pub boxes_of: Option<(u64, u64, u64)>,
@@ -358,7 +429,7 @@ impl State {
                 return self.boxes.get(&node).cloned();
             }
             self.laid += cost;
-            self.boxes = (layout.lay_out)(&self.as_filled_in())?;
+            self.boxes = (layout.lay_out)(&self.as_filled_in().composed())?;
             self.boxes_of = Some(now);
         }
         // One that is not in the page, or is inside a `template`, is nowhere.
@@ -445,6 +516,13 @@ pub struct ScriptRuntime {
     tasks_run: usize,
 }
 
+/// A key name as a JavaScript string. Every character is written as an escape, so nothing in it
+/// can end the string.
+fn js_string_literal(s: &str) -> String {
+    let body: String = s.encode_utf16().map(|u| format!("\\u{u:04x}")).collect();
+    format!("'{body}'")
+}
+
 // The addresses in a stack are masked before the cut, so that half an address cannot slip through.
 fn clip(s: &str) -> String {
     redact_places(s).chars().take(MAX_TEXT).collect()
@@ -481,7 +559,9 @@ impl ScriptRuntime {
                 cfg,
                 values: HashMap::new(),
                 checked: HashMap::new(),
+                accept_dialogs: false,
                 secret_fields: HashMap::new(),
+                files: HashMap::new(),
                 no_run,
                 pending: Vec::new(),
                 held: Vec::new(),
@@ -538,10 +618,17 @@ impl ScriptRuntime {
             .map_err(|e| e.to_string())
             .and_then(|()| {
                 rt.ctx
-                    .eval(Source::from_bytes(SHIM))
+                    .eval(Source::from_bytes(BEFORE))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(SHIM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CUSTOM)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(TAGS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
                     .map(|_| ())
                     .map_err(|e| e.to_string())
@@ -578,6 +665,15 @@ impl ScriptRuntime {
                     st.checked = checked;
                     st.fields += 1;
                 }
+            }
+        });
+    }
+
+    /// What the agent put in the file boxes, so a script reading `input.files` sees it.
+    pub fn set_files(&mut self, files: impl IntoIterator<Item = (NodeId, Vec<HeldFile>)>) {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.files = files.into_iter().map(|(n, f)| (n.0, f)).collect();
             }
         });
     }
@@ -764,6 +860,7 @@ impl ScriptRuntime {
                     url: u.to_string(),
                     headers: Vec::new(),
                     body: None,
+                    form: None,
                 }) {
                     Ok(r) if !(200..300).contains(&r.status) => {
                         self.note_error(&format!(
@@ -774,7 +871,7 @@ impl ScriptRuntime {
                     }
                     Ok(r) if r.body.len() <= MAX_SCRIPT_BYTES => r.body,
                     Ok(_) => {
-                        self.note_error("a script is larger than 2 MB");
+                        self.note_error("a script is larger than 8 MB");
                         continue;
                     }
                     Err(e) => {
@@ -860,8 +957,12 @@ impl ScriptRuntime {
                 url: u.to_string(),
                 headers: Vec::new(),
                 body: None,
+                form: None,
             }) {
-                Ok(r) if (200..300).contains(&r.status) && r.body.len() <= MAX_SCRIPT_BYTES * 8 => {
+                Ok(r)
+                    if (200..300).contains(&r.status)
+                        && r.body.len() <= modules::MAX_MODULE_BYTES =>
+                {
                     let mut k = u;
                     k.set_fragment(None);
                     (k.to_string(), r.body)
@@ -961,6 +1062,39 @@ impl ScriptRuntime {
         self.pump(net);
         let prevented = v.is_some_and(|v| v.to_boolean());
         (prevented, self.take_report())
+    }
+
+    /// A click made with the keyboard: `click` without the mouse events before it.
+    pub fn click_by_key(&mut self, id: NodeId, net: &mut dyn Net) -> (bool, Report) {
+        let v = self.eval(&format!("__ek.keyClick({})", id.0));
+        self.pump(net);
+        let prevented = v.is_some_and(|v| v.to_boolean());
+        (prevented, self.take_report())
+    }
+
+    /// Give a field the focus, ahead of writing into it.
+    pub fn focus(&mut self, id: NodeId, net: &mut dyn Net) -> Report {
+        self.eval(&format!("__ek.focusField({})", id.0));
+        self.pump(net);
+        self.take_report()
+    }
+
+    /// Press a key on a node. Returns whether the page dealt with it; the caller does the key's
+    /// default (send the form, press the button) when it did not.
+    pub fn key(&mut self, id: NodeId, key: &str, net: &mut dyn Net) -> (bool, Report) {
+        let v = self.eval(&format!("__ek.key({}, {})", id.0, js_string_literal(key)));
+        self.pump(net);
+        let prevented = v.is_some_and(|v| v.to_boolean());
+        (prevented, self.take_report())
+    }
+
+    /// Answer the page's `confirm` and `prompt` with yes from now on, or with no (the default).
+    pub fn set_accept_dialogs(&mut self, accept: bool) {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.accept_dialogs = accept;
+            }
+        });
     }
 
     /// Tell the page its form is about to be sent. Returns whether a listener cancelled it; the

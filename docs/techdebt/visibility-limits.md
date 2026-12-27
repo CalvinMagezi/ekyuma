@@ -14,7 +14,6 @@ acted on, so a wrong answer never takes a control away. What the mark gets wrong
   narrow panel inside one. A query by name alone, or about style or scrolling, is not applied.
 - **The window is always 1280 by 800**, as `window.innerWidth` is. A `screenshot` of another width can
   show a different menu from the one the snapshot marks.
-- Styles a script writes into a sheet (`insertRule`) are not seen. Some styling libraries do that.
 - Popovers are never marked, because whether one is open is not tracked.
 - A name leaves out words hidden by attribute or by stylesheet, so it has the same blind spots as the
   mark above.
@@ -37,3 +36,7 @@ finishes. Past that only the lane's CPU cap stops a slow one, and it is off unle
 `--max-cpu-secs`. Sheets
 count against the run's requests and data, as in a browser. A page whose styles crash the engine now
 does so at `snapshot`, not only at `screenshot`.
+
+`getComputedStyle` knows what layout found, the element's own `style` and initial values. A value
+that only a stylesheet sets (other than `display`, `visibility` and `position`) reads as the initial
+one, and only `margin` and `padding` shorthands are taken apart.

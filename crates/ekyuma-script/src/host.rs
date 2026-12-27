@@ -3,14 +3,15 @@
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Source};
-use ekyuma_dom::{EditError, Namespace, NodeId, NodeKind};
+use ekyuma_dom::{EditError, FieldState, Namespace, NodeId, NodeKind, Selector};
 
 use url::Url;
 
 use crate::worker::PageCall;
 
 use crate::{
-    FetchRequest, HistoryOp, MAX_CONSOLE, MAX_ERRORS, STATE, State, Units, clip, clip_error,
+    FetchRequest, FormPart, HistoryOp, MAX_CONSOLE, MAX_DIALOG_TEXT, MAX_DIALOGS, MAX_ERRORS,
+    STATE, State, Units, clip, clip_error,
 };
 
 fn throw(msg: impl Into<String>) -> JsError {
@@ -47,6 +48,24 @@ fn node(args: &[JsValue], i: usize, st: &State) -> JsResult<NodeId> {
 
 fn opt(n: Option<NodeId>) -> JsValue {
     JsValue::from(n.map_or(-1.0, |n| f64::from(n.0)))
+}
+
+fn selector(text: &str) -> JsResult<Selector> {
+    Selector::parse(text).map_err(|e| throw(format!("SyntaxError: {e}")))
+}
+
+impl FieldState for State {
+    fn checked(&self, id: NodeId) -> Option<bool> {
+        self.checked.get(&id.0).copied()
+    }
+
+    fn value(&self, id: NodeId) -> Option<&str> {
+        // All a selector can learn of a secret field is that something is in it.
+        if self.secret_fields.contains_key(&id.0) {
+            return Some("*");
+        }
+        self.values.get(&id.0).map(String::as_str)
+    }
 }
 
 fn edit_err(e: EditError) -> JsError {
@@ -95,9 +114,8 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     let s0 = match op.as_str() {
         "create" | "createns" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav"
-        | "urlpart" | "storedkey" | "storedvalue" | "pushstate" | "replacestate" => {
-            text(args, 1, ctx).ok()
-        }
+        | "parsedoc" | "urlpart" | "storedkey" | "storedvalue" | "pushstate" | "replacestate"
+        | "dialog" => text(args, 1, ctx).ok(),
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -121,9 +139,15 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     };
     // `log` carries its text in slot 2 and `setattr` its value in slot 3.
     let log_text = match op.as_str() {
-        "log" => Some(text(args, 2, ctx)?),
+        "log" | "dialog" => Some(text(args, 2, ctx)?),
         "setattr" => Some(text(args, 3, ctx)?),
         _ => None,
+    };
+    // A `FormData` body comes apart in slot 8.
+    let form = if op == "fetch" {
+        form_parts(args.get(9), ctx)?
+    } else {
+        None
     };
     // `keep` takes a key and a value as they are.
     let pair = if op == "keep" {
@@ -152,6 +176,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
                 log_text,
                 headers,
                 body,
+                form,
                 pair,
                 state,
             },
@@ -168,6 +193,7 @@ struct Pre {
     log_text: Option<String>,
     headers: Vec<(String, String)>,
     body: Option<String>,
+    form: Option<Vec<FormPart>>,
     pair: Option<(Units, Units)>,
     state: Option<String>,
 }
@@ -218,6 +244,27 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
             });
         }
         "sw" => return Some(crate::worker::op(args, ctx)),
+        "cookieget" => with(&|st| {
+            let now = st.cfg.epoch_ms + st.now_ms;
+            st.cfg
+                .cookies
+                .as_ref()
+                .map_or_else(|| string(""), |c| string(&(c.read)(&st.url, now)))
+        }),
+        "cookies" => with(&|st| JsValue::from(st.cfg.cookies.is_some())),
+        "cookieset" => {
+            let line = text_clone(args, 1);
+            with(&|st| {
+                let now = st.cfg.epoch_ms + st.now_ms;
+                if let Some(c) = &st.cfg.cookies {
+                    (c.write)(&st.url, &line, now);
+                }
+                JsValue::undefined()
+            })
+        }
+        "sheetset" | "sheetinsert" | "sheetdelete" | "adopted" => {
+            return Some(crate::cssom::op(op, args, ctx));
+        }
         "secure" => with(&|st| JsValue::from(st.cfg.service.caches.is_some())),
         "controller" => with(&|st| {
             st.cfg
@@ -308,6 +355,48 @@ fn flat_pairs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<(String, S
     Ok(out)
 }
 
+/// A `FormData` as five strings an entry: kind, name, and what the kind needs.
+fn form_parts(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Option<Vec<FormPart>>> {
+    const WIDTH: u64 = 5;
+    let Some(obj) = v.and_then(JsValue::as_object) else {
+        return Ok(None);
+    };
+    let arr = JsArray::from_object(obj.clone())?;
+    let len = arr.length(ctx)?;
+    if len > 200 * WIDTH {
+        return Err(throw("a form holds at most 200 entries"));
+    }
+    let mut out = Vec::new();
+    let mut i = 0;
+    // Counted before each string is copied: one large string may be named by every entry.
+    let mut total = 0;
+    while i + WIDTH <= len {
+        let mut s: [String; 5] = Default::default();
+        for (k, slot) in s.iter_mut().enumerate() {
+            let text = arr.get(i + k as u64, ctx)?.to_string(ctx)?;
+            total += text.len();
+            if total > crate::net::MAX_BODY {
+                return Err(throw("the request body is larger than 1 MB"));
+            }
+            *slot = text.to_std_string_escaped();
+        }
+        let [kind, name, a, b, c] = s;
+        out.push(match kind.as_str() {
+            "t" => FormPart::Text { name, value: a },
+            "b" => FormPart::Blob {
+                name,
+                file_name: a,
+                content_type: b,
+                text: c,
+            },
+            "f" => FormPart::Held { name, label: a },
+            _ => return Err(throw("that is not a form entry")),
+        });
+        i += WIDTH;
+    }
+    Ok(Some(out))
+}
+
 fn dispatch(
     op: &str,
     args: &[JsValue],
@@ -322,6 +411,7 @@ fn dispatch(
         log_text,
         headers,
         body,
+        form,
         pair: kept,
         state: kept_state,
     } = pre;
@@ -402,9 +492,14 @@ fn dispatch(
         }
         "tag" => {
             let n = node(args, 1, st)?;
-            Ok(string(st.doc.tag(n).unwrap_or("")))
+            let tag = match st.doc.kind(n) {
+                NodeKind::Doctype { name, .. } => Some(name.as_str()),
+                _ => st.doc.tag(n),
+            };
+            Ok(string(tag.unwrap_or("")))
         }
         "parent" => Ok(opt(st.doc.parent(node(args, 1, st)?))),
+        "top" => Ok(opt(Some(st.doc.top_of(node(args, 1, st)?)))),
         "first" => Ok(opt(st.doc.first_child(node(args, 1, st)?))),
         "last" => Ok(opt(st.doc.last_child(node(args, 1, st)?))),
         "next" => Ok(opt(st.doc.next_sibling(node(args, 1, st)?))),
@@ -434,17 +529,37 @@ fn dispatch(
         "textnode" => Ok(opt(Some(st.doc.create_text(&one()).map_err(edit_err)?))),
         "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),
         "fragment" => Ok(opt(Some(st.doc.create_fragment().map_err(edit_err)?))),
+        "newdoc" => Ok(opt(Some(st.doc.create_document().map_err(edit_err)?))),
+        "parsedoc" => {
+            let n = st.doc.parse_document_beside(&one()).map_err(edit_err)?;
+            // What a parsed document holds never runs, also once it is moved into the page.
+            for d in st.doc.descendants_and_templates(n) {
+                if st.doc.tag(d) == Some("script") {
+                    st.no_run.insert(d.0);
+                }
+            }
+            Ok(opt(Some(n)))
+        }
         "content" => Ok(opt(st.doc.template_contents(node(args, 1, st)?))),
+        "shadow" => Ok(opt(Some(
+            st.doc
+                .attach_shadow(node(args, 1, st)?)
+                .map_err(|_| throw("NotSupportedError: a shadow root cannot be attached here"))?,
+        ))),
         "append" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
+            let moved = st.moved(p, c);
             st.doc.append_child(p, c).map_err(edit_err)?;
+            st.started(p, &moved);
             Ok(JsValue::undefined())
         }
         "insert" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
             let r = num(args, 3)?;
             let reference = (r >= 0.0).then(|| node(args, 3, st)).transpose()?;
+            let moved = st.moved(p, c);
             st.doc.insert_before(p, c, reference).map_err(edit_err)?;
+            st.started(p, &moved);
             Ok(JsValue::undefined())
         }
         "detach" => {
@@ -491,13 +606,27 @@ fn dispatch(
         "settext" => {
             let n = node(args, 1, st)?;
             st.doc.set_text_content(n, &two()).map_err(edit_err)?;
+            if st.doc.has_beside() && st.doc.tag(n) == Some("script") {
+                st.started(n, &[n]);
+            }
             Ok(JsValue::undefined())
         }
-        "inner" => Ok(string(&st.doc.inner_html(node(args, 1, st)?))),
-        "outer" => Ok(string(&st.doc.outer_html(node(args, 1, st)?))),
+        "inner" => {
+            let n = node(args, 1, st)?;
+            let beside = args.get(2).is_some_and(JsValue::to_boolean);
+            Ok(string(&st.doc.inner_html_as(n, beside)))
+        }
+        "outer" => {
+            let n = node(args, 1, st)?;
+            let beside = args.get(2).is_some_and(JsValue::to_boolean);
+            Ok(string(&st.doc.outer_html_as(n, beside)))
+        }
         "setinner" => {
             let n = node(args, 1, st)?;
-            st.doc.set_inner_html(n, &two()).map_err(edit_err)?;
+            let beside = args.get(3).is_some_and(JsValue::to_boolean);
+            st.doc
+                .set_inner_html_as(n, &two(), beside)
+                .map_err(edit_err)?;
             // Scripts made by innerHTML never run, as in a browser.
             for d in st.doc.descendants_and_templates(n) {
                 if st.doc.tag(d) == Some("script") {
@@ -509,37 +638,44 @@ fn dispatch(
         "qs" => {
             let n = node(args, 1, st)?;
             let first = args.get(3).is_some_and(JsValue::to_boolean);
-            let sel = sel.unwrap_or_default();
+            let sel = selector(&sel.unwrap_or_default())?;
+            let mut found = st
+                .doc
+                .descendants(n)
+                .into_iter()
+                .filter(|m| sel.matches_in(&st.doc, *m, Some(n), st));
             let list = if first {
-                st.doc
-                    .query_selector(n, &sel)
-                    .map_err(|e| throw(e.to_string()))?
-                    .into_iter()
-                    .collect()
+                found.next().into_iter().collect()
             } else {
-                st.doc
-                    .query_selector_all(n, &sel)
-                    .map_err(|e| throw(e.to_string()))?
+                found.collect()
             };
-            ids(list, ctx)
+            Ok(ids(list, ctx)?)
         }
         "matches" => {
             let n = node(args, 1, st)?;
-            let sel = ekyuma_dom::Selector::parse(&sel.unwrap_or_default())
-                .map_err(|e| throw(e.to_string()))?;
-            Ok(JsValue::from(sel.matches(&st.doc, n)))
+            let sel = selector(&sel.unwrap_or_default())?;
+            Ok(JsValue::from(sel.matches_in(&st.doc, n, Some(n), st)))
         }
         "closest" => {
             let n = node(args, 1, st)?;
-            Ok(opt(st
-                .doc
-                .closest(n, &sel.unwrap_or_default())
-                .map_err(|e| throw(e.to_string()))?))
+            let sel = selector(&sel.unwrap_or_default())?;
+            let near = std::iter::successors(Some(n), |m| st.doc.parent(*m))
+                .find(|m| sel.matches_in(&st.doc, *m, Some(n), st));
+            Ok(opt(near))
         }
         "clone" => {
             let n = node(args, 1, st)?;
             let deep = args.get(2).is_some_and(JsValue::to_boolean);
-            Ok(opt(Some(st.doc.clone_node(n, deep).map_err(edit_err)?)))
+            let copy = st.doc.clone_node(n, deep).map_err(edit_err)?;
+            // A copy of a script that may never run may not either.
+            let under = |top| std::iter::once(top).chain(st.doc.descendants_and_templates(top));
+            let inert: Vec<u32> = under(n)
+                .zip(under(copy))
+                .filter(|(from, _)| st.no_run.contains(&from.0))
+                .map(|(_, to)| to.0)
+                .collect();
+            st.no_run.extend(inert);
+            Ok(opt(Some(copy)))
         }
         "byid" => Ok(opt(st.doc.element_by_id(&one()))),
         "getvalue" => {
@@ -555,6 +691,25 @@ fn dispatch(
             st.values.insert(n.0, crate::UNSET.to_owned());
             st.fields += 1;
             Ok(JsValue::undefined())
+        }
+        "files" => {
+            let n = node(args, 1, st)?;
+            // A script that emptied the box sees it empty at once.
+            let emptied = st.values.get(&n.0).is_some_and(String::is_empty);
+            let held = st.files.get(&n.0).filter(|_| !emptied);
+            let flat: Vec<JsValue> = held
+                .into_iter()
+                .flatten()
+                .flat_map(|f| {
+                    [
+                        string(&f.label),
+                        string(&f.name),
+                        string(&f.content_type),
+                        JsValue::from(f.size as f64),
+                    ]
+                })
+                .collect();
+            Ok(JsArray::from_iter(flat, ctx).into())
         }
         "setvalue" => {
             let n = node(args, 1, st)?;
@@ -611,6 +766,25 @@ fn dispatch(
             }
             Ok(JsValue::undefined())
         }
+        "dialog" => {
+            let kind = match one().as_str() {
+                "confirm" => "confirm",
+                "prompt" => "prompt",
+                _ => "alert",
+            };
+            if st.report.dialogs.len() < MAX_DIALOGS {
+                // Never cut: what is left of a secret after a cut would not be recognised when
+                // the message is scrubbed.
+                let mut message = log_text.unwrap_or_default();
+                if message.chars().count() > MAX_DIALOG_TEXT {
+                    message = "(a message too long to pass on)".to_owned();
+                }
+                let accepted = kind != "alert" && st.accept_dialogs;
+                st.report.dialogs.push((kind, message, accepted));
+            }
+            Ok(JsValue::undefined())
+        }
+        "accepts" => Ok(JsValue::from(st.accept_dialogs)),
         "error" => {
             if st.report.errors.len() < MAX_ERRORS {
                 st.report.errors.push(clip_error(&one()));
@@ -653,7 +827,9 @@ fn dispatch(
         "histfrom" => Ok(string(&st.cfg.history_from)),
         "defaultclick" => {
             let n = node(args, 1, st)?;
-            st.report.clicks.push(n);
+            let form = args.get(2).and_then(JsValue::as_number);
+            let form = form.is_some_and(|f| f >= 0.0).then(|| node(args, 2, st));
+            st.report.clicks.push((n, form.transpose()?));
             Ok(JsValue::undefined())
         }
         "submit" => {
@@ -727,6 +903,7 @@ fn dispatch(
                     url: url.to_string(),
                     headers,
                     body,
+                    form,
                 },
             ));
             Ok(JsValue::from(f64::from(id)))

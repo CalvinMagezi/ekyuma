@@ -35,16 +35,21 @@ pub(crate) fn is_submit_control(doc: &Document, id: NodeId) -> bool {
     }
 }
 
-/// The form a control belongs to: its `form` attribute, else the nearest `<form>` above it.
+/// The form a control belongs to: its `form` attribute, else the nearest `<form>` above it. On a
+/// page with shadow trees, only a form written in the same tree as the control.
 pub(crate) fn owner(doc: &Document, id: NodeId) -> Option<NodeId> {
+    let here = |n: NodeId| doc.tag(n) == Some("form") && doc.tree_of(n) == doc.tree_of(id);
     if let Some(fid) = doc.attr(id, "form") {
-        return doc
-            .element_by_id(fid)
-            .filter(|n| doc.tag(*n) == Some("form"));
+        return doc.element_by_id(fid).filter(|n| here(*n)).or_else(|| {
+            let forms = doc.elements_by_tag("form");
+            forms
+                .into_iter()
+                .find(|n| here(*n) && doc.attr(*n, "id") == Some(fid))
+        });
     }
     let mut p = doc.parent(id);
     while let Some(n) = p {
-        if doc.tag(n) == Some("form") {
+        if here(n) {
             return Some(n);
         }
         p = doc.parent(n);
@@ -175,6 +180,17 @@ pub(crate) fn collect(
             }
             _ => {}
         }
+    }
+    // A library sends a form with a button it puts in, clicks and takes out again. The button is
+    // gone from the form by now, and which one was pressed still has to be said.
+    if let Some(s) = submitter.filter(|s| owner(doc, *s).is_none() && is_submit_control(doc, *s))
+        && let Some(name) = doc.attr(s, "name").filter(|n| !n.is_empty())
+        && !is_disabled(doc, s)
+    {
+        out.push(Field {
+            name: name.to_owned(),
+            value: FieldValue::Text(doc.attr(s, "value").unwrap_or("").to_owned()),
+        });
     }
     out
 }

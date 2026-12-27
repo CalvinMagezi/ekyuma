@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::{Cell, Ref, RefCell};
+use std::collections::HashSet;
 
 use html5ever::interface::{ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
@@ -10,6 +11,8 @@ use crate::edit;
 
 struct Sink {
     nodes: RefCell<Vec<Node>>,
+    /// The `annotation-xml` elements whose `encoding` says they hold HTML.
+    html_inside: RefCell<HashSet<u32>>,
     quirks: Cell<QuirksMode>,
 }
 
@@ -65,6 +68,7 @@ impl TreeSink for Sink {
             nodes: self.nodes.into_inner(),
             quirks: self.quirks.get() != QuirksMode::NoQuirks,
             revision: 0,
+            scripted: Default::default(),
         }
     }
 
@@ -104,6 +108,9 @@ impl TreeSink for Sink {
         }));
         if let Some(contents) = template_contents {
             self.nodes.borrow_mut()[contents.0 as usize].host = Some(element);
+        }
+        if flags.mathml_annotation_xml_integration_point {
+            self.html_inside.borrow_mut().insert(element.0);
         }
         element
     }
@@ -199,8 +206,8 @@ impl TreeSink for Sink {
         }
     }
 
-    fn is_mathml_annotation_xml_integration_point(&self, _target: &NodeId) -> bool {
-        false
+    fn is_mathml_annotation_xml_integration_point(&self, target: &NodeId) -> bool {
+        self.html_inside.borrow().contains(&target.0)
     }
 }
 
@@ -208,6 +215,7 @@ pub(crate) fn new_sink() -> impl TreeSink<Output = Document, Handle = NodeId> {
     Sink {
         nodes: RefCell::new(vec![Node::new(NodeKind::Document)]),
         quirks: Cell::new(QuirksMode::NoQuirks),
+        html_inside: Default::default(),
     }
 }
 
@@ -292,4 +300,12 @@ pub fn parse_html(html: &str) -> Result<Document, ParseError> {
         return Err(ParseError::TooDeep);
     }
     Ok(parse_document(new_sink(), Default::default()).one(html))
+}
+
+/// A document that will never run its scripts, so `noscript` holds elements as it does with
+/// scripting off.
+pub(crate) fn parse_inert(html: &str) -> Document {
+    let mut opts = html5ever::ParseOpts::default();
+    opts.tree_builder.scripting_enabled = false;
+    parse_document(new_sink(), opts).one(html)
 }

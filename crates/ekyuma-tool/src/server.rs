@@ -1,5 +1,8 @@
+use crate::branches::{self, Branches, Forked, ToTrunk};
+use crate::supervise::time_for_branch;
 use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 use ekyuma_act::{
     ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError,
@@ -22,6 +25,8 @@ pub struct Limits {
     /// The same for the lines before the run is set up: `init` carries the files to upload.
     pub max_init_line: usize,
     pub default_snapshot_chars: usize,
+    /// The longest one request may take. A branch is given a little less.
+    pub max_request: Duration,
 }
 
 impl Default for Limits {
@@ -30,22 +35,43 @@ impl Default for Limits {
             max_line: 1 << 20,
             max_init_line: 16 << 20,
             default_snapshot_chars: 12_000,
+            max_request: Duration::from_secs(50),
         }
     }
 }
 
 pub(crate) type Live = Session<Names>;
 
-fn ok(id: &Value, result: Value) -> String {
+pub(crate) fn ok(id: &Value, result: Value) -> String {
     json!({ "id": id, "ok": true, "result": result }).to_string()
 }
 
-fn err(id: &Value, code: &str, message: &str) -> String {
+pub(crate) fn err(id: &Value, code: &str, message: &str) -> String {
     json!({ "id": id, "ok": false, "error": { "code": code, "message": message } }).to_string()
 }
 
 fn outcome(o: &Outcome) -> Value {
     json!({ "navigated": o.navigated, "status": o.status, "url": o.url })
+}
+
+/// A reply's result with the pop-ups the page has shown, when there were any.
+fn with_dialogs(s: &mut Live, mut result: Value) -> Value {
+    let shown = s.take_dialogs();
+    if !shown.is_empty() {
+        let list: Vec<Value> = shown
+            .iter()
+            .map(|d| match d.kind {
+                "alert" => json!({ "kind": d.kind, "message": d.message }),
+                _ => json!({
+                    "kind": d.kind,
+                    "message": d.message,
+                    "answered": if d.accepted { "yes" } else { "no" },
+                }),
+            })
+            .collect();
+        result["dialogs"] = json!(list);
+    }
+    result
 }
 
 const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky, lossy or offline";
@@ -98,6 +124,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::NotApplicable(_) => "not_applicable".to_owned(),
         ActError::Unsupported(_) => "unsupported".to_owned(),
         ActError::Disabled => "disabled".to_owned(),
+        ActError::BadValue(_) => "bad_value".to_owned(),
         ActError::UnknownProfile => "unknown_profile".to_owned(),
         ActError::UnknownSecret => "unknown_secret".to_owned(),
         ActError::UnknownOption => "unknown_option".to_owned(),
@@ -115,6 +142,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::PageMoved => "page_moved".to_owned(),
         ActError::NotSent => "not_sent".to_owned(),
         ActError::Worker => "service_worker".to_owned(),
+        ActError::InABranch => "in_a_branch".to_owned(),
         ActError::DownloadTooLarge => "download_too_large".to_owned(),
         ActError::TooManyDownloads => "too_many_downloads".to_owned(),
         ActError::DownloadFailed(_) => "download_failed".to_owned(),
@@ -262,72 +290,156 @@ pub fn serve<R: BufRead, W: Write>(input: R, output: W, limits: Limits) -> std::
 }
 
 /// [`serve`], recording what the run is answered or playing a recording. See [`TapeFile`].
+///
+/// The `fork` op copies the whole process. A copy never returns from this function: it serves its
+/// branch and then ends the process.
 pub fn serve_taped<R: BufRead, W: Write>(
     mut input: R,
     mut output: W,
     limits: Limits,
-    mut tape: Option<TapeFile>,
+    tape: Option<TapeFile>,
 ) -> std::io::Result<()> {
     writeln!(output, "{}", hello_line())?;
     output.flush()?;
-    let mut session: Option<Live> = None;
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let max_line = if session.is_some() {
-            limits.max_line
-        } else {
-            limits.max_init_line
-        };
-        // Read at most one byte past the limit so an endless line cannot fill memory.
-        let n = (&mut input)
-            .take(max_line as u64 + 1)
-            .read_until(b'\n', &mut line)?;
-        if n == 0 {
+    let mut lane = Lane {
+        session: None,
+        limits,
+        tape,
+        branches: Branches::default(),
+    };
+    let served = lane.run(&mut input, &mut output);
+    let mut trunk = match served {
+        Ok(Some(trunk)) => trunk,
+        Ok(None) => {
+            lane.branches.end_all();
             return Ok(());
         }
-        if line.len() > max_line {
-            writeln!(
-                output,
-                "{}",
-                err(
-                    &Value::Null,
-                    "line_too_long",
-                    "request line over the limit; the worker stops"
-                )
-            )?;
+        Err(e) => {
+            lane.branches.end_all();
+            return Err(e);
+        }
+    };
+    // From here this process is a branch. It has its own copy of the lane, takes its requests from
+    // the trunk, and must not go back into the caller's code.
+    let branch = std::panic::AssertUnwindSafe(|| lane.run(&mut trunk.requests, &mut trunk.replies));
+    let failed = !matches!(std::panic::catch_unwind(branch), Ok(Ok(_)));
+    std::process::exit(i32::from(failed))
+}
+
+/// One process's side of a run.
+struct Lane {
+    session: Option<Live>,
+    limits: Limits,
+    tape: Option<TapeFile>,
+    branches: Branches,
+}
+
+impl Lane {
+    /// Answer requests until the end. `Some` means the process was just copied and this is the new
+    /// branch, which now takes its requests from the trunk.
+    fn run<R: BufRead, W: Write>(
+        &mut self,
+        input: &mut R,
+        output: &mut W,
+    ) -> std::io::Result<Option<ToTrunk>> {
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let max_line = if self.session.is_some() {
+                self.limits.max_line
+            } else {
+                self.limits.max_init_line
+            };
+            // Read at most one byte past the limit so an endless line cannot fill memory.
+            let n = (&mut *input)
+                .take(max_line as u64 + 1)
+                .read_until(b'\n', &mut line)?;
+            if n == 0 {
+                return Ok(None);
+            }
+            if line.len() > max_line {
+                writeln!(
+                    output,
+                    "{}",
+                    err(
+                        &Value::Null,
+                        "line_too_long",
+                        "request line over the limit; the worker stops"
+                    )
+                )?;
+                output.flush()?;
+                return Ok(None);
+            }
+            let reply = match serde_json::from_slice::<Request>(&line) {
+                Err(_) => {
+                    // Echo the id when the line was JSON at all, so a host can match the reply.
+                    let id = serde_json::from_slice::<Value>(&line)
+                        .ok()
+                        .and_then(|v| v.get("id").cloned())
+                        .unwrap_or(Value::Null);
+                    err(&id, "bad_request", "not a request this worker understands")
+                }
+                Ok(req) => {
+                    let id = req.id.clone();
+                    let elsewhere = req
+                        .branch
+                        .as_deref()
+                        .filter(|name| Some(*name) != self.branches.own());
+                    if let Some(name) = elsewhere {
+                        let closing = matches!(req.op, Op::Close {});
+                        let session = self.session.as_mut();
+                        let wait = time_for_branch(self.limits.max_request, &line);
+                        self.branches
+                            .forward(&id, name, &line, wait, closing, session)
+                    } else if matches!(req.op, Op::Close {}) {
+                        // A branch takes its log with it, so its last answer says what it did
+                        // and what it did not spend.
+                        let result = match (self.branches.log_from(), &self.session) {
+                            (Some(from), Some(s)) => {
+                                let mut result = branches::unused(s.budget_unused());
+                                result["events"] = Value::Array(events_from(s, from));
+                                result
+                            }
+                            _ => json!({}),
+                        };
+                        // Before the reply: a host told the run is closed finds no process left.
+                        self.branches.end_all();
+                        writeln!(output, "{}", ok(&id, result))?;
+                        output.flush()?;
+                        return Ok(None);
+                    } else if let Op::Fork { count } = req.op {
+                        let Some(session) = self.session.as_mut() else {
+                            writeln!(output, "{}", err(&id, "not_initialized", "send init first"))?;
+                            output.flush()?;
+                            continue;
+                        };
+                        let count = count.unwrap_or(1);
+                        match self.branches.fork(&id, count, session, self.tape.as_mut()) {
+                            Forked::Reply(reply) => reply,
+                            Forked::Copy(trunk) => return Ok(Some(trunk)),
+                        }
+                    } else {
+                        let mut reply = handle(
+                            &mut self.session,
+                            &id,
+                            req.op,
+                            &self.limits,
+                            self.tape.as_ref(),
+                        );
+                        if let Some(s) = self.session.as_mut() {
+                            reply = with_downloads(s, reply);
+                        }
+                        // Written before the reply, so what a host was told of is in the file.
+                        if let Some(tape) = &mut self.tape {
+                            tape.write();
+                        }
+                        reply
+                    }
+                }
+            };
+            writeln!(output, "{reply}")?;
             output.flush()?;
-            return Ok(());
         }
-        let reply = match serde_json::from_slice::<Request>(&line) {
-            Err(_) => {
-                // Echo the id when the line was JSON at all, so a host can match the reply.
-                let id = serde_json::from_slice::<Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("id").cloned())
-                    .unwrap_or(Value::Null);
-                err(&id, "bad_request", "not a request this worker understands")
-            }
-            Ok(req) => {
-                let id = req.id.clone();
-                if matches!(req.op, Op::Close) {
-                    writeln!(output, "{}", ok(&id, json!({})))?;
-                    output.flush()?;
-                    return Ok(());
-                }
-                let mut reply = handle(&mut session, &id, req.op, &limits, tape.as_ref());
-                if let Some(s) = session.as_mut() {
-                    reply = with_downloads(s, reply);
-                }
-                // Written before the reply, so what a host was told of is in the file.
-                if let Some(tape) = &mut tape {
-                    tape.write();
-                }
-                reply
-            }
-        };
-        writeln!(output, "{reply}")?;
-        output.flush()?;
     }
 }
 
@@ -361,6 +473,16 @@ pub(crate) fn scrubbed(s: &Live, v: Value) -> Value {
         }
         other => other,
     }
+}
+
+/// The event log from entry `since`, as it is answered.
+fn events_from(s: &Live, since: usize) -> Vec<Value> {
+    let events = s.events().events();
+    events[since.min(events.len())..]
+        .iter()
+        .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
+        .map(|v| scrubbed(s, v))
+        .collect()
 }
 
 fn handle(
@@ -441,11 +563,19 @@ fn handle(
             Err(e) => act_error(id, &e),
         },
         Op::Open { url } => match s.open(&url) {
-            Ok(o) => ok(id, with_usage(s, outcome(&o))),
+            Ok(o) => {
+                let result = with_dialogs(s, outcome(&o));
+                ok(id, with_usage(s, result))
+            }
             Err(e) => act_error(id, &e),
         },
-        Op::Snapshot { max_chars } => {
-            match s.snapshot(max_chars.unwrap_or(limits.default_snapshot_chars)) {
+        Op::Snapshot {
+            max_chars,
+            from,
+            find,
+        } => {
+            let max_chars = max_chars.unwrap_or(limits.default_snapshot_chars);
+            match s.snapshot_part(max_chars, from, find.as_deref()) {
                 Ok(text) => ok(id, json!({ "text": text })),
                 Err(e) => act_error(id, &e),
             }
@@ -456,15 +586,34 @@ fn handle(
                 Err(e) => act_error(id, &e),
             }
         }
-        Op::Act { action } => match s.act(action.into()) {
-            Ok(o) => ok(id, with_usage(s, outcome(&o))),
-            Err(e) => act_error(id, &e),
-        },
+        Op::Act {
+            action,
+            accept_dialogs,
+        } => {
+            s.set_accept_dialogs(accept_dialogs);
+            let done = s.act(action.into());
+            s.set_accept_dialogs(false);
+            match done {
+                Ok(o) => {
+                    let result = with_dialogs(s, outcome(&o));
+                    ok(id, with_usage(s, result))
+                }
+                Err(e) => {
+                    // A pop-up can be why it failed, so the failure carries it.
+                    let mut reply: Value =
+                        serde_json::from_str(&act_error(id, &e)).unwrap_or_default();
+                    let error = with_dialogs(s, reply["error"].take());
+                    reply["error"] = error;
+                    reply.to_string()
+                }
+            }
+        }
         Op::Wait { ms } => match s.wait(ms) {
-            Ok(w) => ok(
-                id,
-                with_usage(s, json!({ "waited_ms": w.waited_ms, "changed": w.changed })),
-            ),
+            Ok(w) => {
+                let result =
+                    with_dialogs(s, json!({ "waited_ms": w.waited_ms, "changed": w.changed }));
+                ok(id, with_usage(s, result))
+            }
             Err(e) => act_error(id, &e),
         },
         Op::Screenshot {
@@ -472,6 +621,7 @@ fn handle(
             height,
             full_page,
         } => screenshot(s, id, width, height, full_page),
+        Op::Pdf { width } => pdf(s, id, width),
         Op::Network { network } => match Network::from_name(&network) {
             Some(n) => match s.set_network(n) {
                 Ok(()) => ok(id, with_usage(s, json!({ "network": n.name() }))),
@@ -480,16 +630,10 @@ fn handle(
             None => err(id, "bad_request", NOT_A_NETWORK),
         },
         Op::Usage => ok(id, scrubbed(s, usage(s))),
-        Op::Log { since } => {
-            let events = s.events().events();
-            let from = since.min(events.len());
-            let list: Vec<Value> = events[from..]
-                .iter()
-                .map(|e| serde_json::to_value(e).unwrap_or(Value::Null))
-                .map(|v| scrubbed(s, v))
-                .collect();
-            ok(id, json!({ "events": list, "next": events.len() }))
-        }
+        Op::Log { since } => ok(
+            id,
+            json!({ "events": events_from(s, since), "next": s.events().events().len() }),
+        ),
         Op::Problems { since } => {
             let events = s.events().events();
             let found = Problems::read(&events[since.min(events.len())..]);
@@ -509,7 +653,7 @@ fn handle(
             }
             Err(e) => act_error(id, &e),
         },
-        Op::Init { .. } | Op::Close => unreachable!("handled above"),
+        Op::Init { .. } | Op::Close {} | Op::Fork { .. } => unreachable!("handled above"),
     }
 }
 
@@ -542,6 +686,29 @@ fn screenshot(
         ),
         Err(e) => act_error(id, &e),
     }
+}
+
+#[cfg(feature = "screenshot")]
+fn pdf(s: &mut Live, id: &Value, width: Option<u32>) -> String {
+    use base64::Engine as _;
+
+    match s.pdf(width) {
+        Ok((shot, pdf)) => ok(
+            id,
+            json!({
+                "pdf": base64::engine::general_purpose::STANDARD.encode(&pdf.bytes),
+                "pages": pdf.pages,
+                "missing": shot.missing,
+                "cut": shot.cut,
+            }),
+        ),
+        Err(e) => act_error(id, &e),
+    }
+}
+
+#[cfg(not(feature = "screenshot"))]
+fn pdf(_: &mut Live, id: &Value, _: Option<u32>) -> String {
+    err(id, "unsupported", "this build cannot draw pictures")
 }
 
 #[cfg(not(feature = "screenshot"))]

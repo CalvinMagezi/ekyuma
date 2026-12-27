@@ -504,6 +504,46 @@ fn a_field_in_a_disabled_fieldset_takes_no_typing() {
     assert!(matches!(refused, Err(ekyuma_act::ActError::Disabled)));
 }
 
+#[test]
+fn a_page_reads_its_cookies_but_not_the_ones_marked_http_only() {
+    let (port, log) = app(|req| match req.path.as_str() {
+        "/" => {
+            let body = "<p id=o></p><script>\
+                const o = document.getElementById('o');\
+                o.textContent = 'sees [' + document.cookie + '] ' + navigator.cookieEnabled;\
+                document.cookie = 'csrf=' + document.cookie.split('=')[1] + '-back; Path=/';\
+                fetch('/next').then(() => { o.textContent += ' then [' + document.cookie + ']'; });\
+                </script>";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Set-Cookie: sid=CANARYSESSION; HttpOnly; Path=/\r\n\
+                 Set-Cookie: token=abc; Path=/\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        _ => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\
+              Set-Cookie: late=1; Path=/\r\n\r\nok"
+            .to_owned(),
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("sees [token=abc] true"), "{snap}");
+    assert!(
+        snap.contains("then [token=abc; csrf=abc-back; late=1]"),
+        "{snap}"
+    );
+    assert!(!snap.contains("CANARY"), "{snap}");
+    let sent = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.path == "/next")
+        .map(|r| r.headers["cookie"].clone())
+        .unwrap();
+    assert_eq!(sent, "sid=CANARYSESSION; token=abc; csrf=abc-back");
+}
+
 /// What a developer looks for when a page misbehaves is all in one place, a server that is not
 /// there included.
 #[test]
@@ -537,4 +577,33 @@ fn problems_name_the_error_the_bad_answer_and_the_request_nothing_answered() {
         .collect();
     assert_eq!(answered, [(Some(500), false), (None, true)], "{found:?}");
     assert!(!found.requests[0].url.contains("abc"), "{found:?}");
+}
+
+#[test]
+fn a_button_a_library_puts_in_clicks_and_takes_out_still_sends_the_form_and_says_which_it_was() {
+    let (port, log) = app(|_: &Req| {
+        page(
+            "<form method=post action=/save><input name=x value=1><button id=no form=nowhere hidden></button></form>\
+             <button id=b>Delete</button><button id=e>Elsewhere</button>\
+             <script>\
+             const make = () => { const s = document.createElement('button'); s.type = 'submit';\
+               s.name = 'action'; s.value = 'delete'; document.forms[0].append(s); s.click(); s.remove(); };\
+             document.getElementById('b').onclick = make;\
+             document.getElementById('e').onclick = () => document.getElementById('no').click();\
+             </script>",
+        )
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    click(&mut s, "Elsewhere");
+    assert!(!log.lock().unwrap().iter().any(|r| r.method == "POST"));
+    click(&mut s, "Delete");
+    let posted: Vec<String> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| r.body.clone())
+        .collect();
+    assert_eq!(posted, ["x=1&action=delete"]);
 }

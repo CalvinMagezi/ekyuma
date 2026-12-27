@@ -82,6 +82,21 @@ fn end_with(parent: u32) {
     });
 }
 
+/// The longest the lane has to answer one request. A `wait` is given its own time on top, and no
+/// host is made to wait past the usual for it.
+fn time_for(max_request: Duration, wait_ms: u64) -> Duration {
+    max_request.max(Duration::from_millis(wait_ms) + WAIT_MARGIN)
+}
+
+/// The longest a lane waits for a branch to answer `line`. Under the lane's own time, so that a
+/// branch which never answers is ended alone and does not cost the lane and every other branch.
+pub(crate) fn time_for_branch(max_request: Duration, line: &[u8]) -> Duration {
+    let time = time_for(max_request, read_request(line).wait_ms);
+    // A tenth, and never under a second: ending the branch and answering takes time on a busy
+    // machine, and the lane's timer is running all the while.
+    time.saturating_sub((time / 10).max(Duration::from_secs(1)))
+}
+
 /// What a lane said on stderr as it died.
 #[derive(Debug, Clone, Copy)]
 enum Fault {
@@ -406,10 +421,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             }
             sign_ins += 1;
         }
-        // A `wait` is given its own time, and no host is made to wait past the usual for it.
-        let wait = settings
-            .max_request
-            .max(Duration::from_millis(asked.wait_ms) + WAIT_MARGIN);
+        let wait = time_for(settings.max_request, asked.wait_ms);
         let (code, reason) = match lane.ask(&line, wait, settings.max_resident_mb) {
             Answer::Reply(reply) => {
                 if succeeded(&reply) {
@@ -483,6 +495,18 @@ mod tests {
     #[test]
     fn a_running_process_says_what_it_holds() {
         assert!(resident_mb(std::process::id()).is_some_and(|mb| mb > 0));
+    }
+
+    #[test]
+    fn a_branch_is_given_up_on_well_before_the_lane_is() {
+        for secs in [1, 5, 50, 600] {
+            let max = Duration::from_secs(secs);
+            let margin = time_for(max, 0) - time_for_branch(max, b"{}");
+            assert!(margin >= Duration::from_secs(1), "{secs}");
+        }
+        // A `wait` in a branch still gets all it asked for.
+        let asked = br#"{"op":"wait","ms":30000}"#;
+        assert!(time_for_branch(Duration::from_secs(1), asked) > Duration::from_secs(30));
     }
 
     #[test]

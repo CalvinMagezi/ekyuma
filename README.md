@@ -35,6 +35,13 @@ looked for, what was near, the page as it was, and the errors and failed request
 requests against it with no network. What the file holds and leaves out is in
 [docs/techdebt/replay-limits.md](docs/techdebt/replay-limits.md).
 
+## Branching a run
+
+`{"op":"fork","count":3}` answers with three branch names. Add `"branch":"b1"` to any later request to
+send it to that copy, which starts with the page as it stood: what was typed, what scripts hold in
+memory, cookies and storage. `{"op":"close","branch":"b1"}` ends one. Linux and Android. What is not
+copied is in [docs/techdebt/branch-limits.md](docs/techdebt/branch-limits.md).
+
 ## What it is built on
 
 Mature pure-Rust crates where they exist (html5ever, Stylo, Taffy, Parley, Vello through Blitz, Boa for

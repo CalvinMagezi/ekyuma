@@ -1,5 +1,7 @@
-use std::collections::HashMap;
+use std::cell::{Ref, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::rc::Rc;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
 use ekyuma_core::{Event, EventLog, Secret, one_line, scrub_all, scrub_cut};
@@ -7,7 +9,7 @@ use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{
-    Diff, Overrides, RefError, Snapshot, Value, diff, is_disabled, render, snapshot,
+    Diff, Overrides, RefError, Snapshot, Value, View, diff, full, is_disabled, snapshot, view,
 };
 use url::Url;
 
@@ -46,7 +48,7 @@ pub enum Action {
         reference: String,
         files: Vec<String>,
     },
-    /// Only `Enter` is supported, which submits the field's form.
+    /// One key: a name such as `Enter` or `Escape`, or a single character.
     Press {
         reference: String,
         key: String,
@@ -65,6 +67,21 @@ pub struct Outcome {
     pub url: String,
 }
 
+/// A pop-up the page showed with `alert`, `confirm` or `prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dialog {
+    pub kind: &'static str,
+    /// Page text, with secrets scrubbed out.
+    pub message: String,
+    /// Whether it was answered yes. Always false for an alert, which asks nothing.
+    pub accepted: bool,
+}
+
+/// Pop-ups kept until the caller asks, and how much of each is passed on after scrubbing.
+const MAX_DIALOGS: usize = 10;
+const DIALOG_CHARS: usize = 300;
+const RADIO_OFF: &str = "a radio cannot be unchecked; check another one in its group";
+
 #[derive(Debug)]
 pub enum ActError {
     NoPage,
@@ -75,6 +92,8 @@ pub enum ActError {
     /// The page needs something this engine does not do yet (scripts, file upload, multipart).
     Unsupported(&'static str),
     Disabled,
+    /// The field does not take what was typed. Says the form it takes.
+    BadValue(&'static str),
     UnknownProfile,
     UnknownSecret,
     UnknownOption,
@@ -107,6 +126,8 @@ pub enum ActError {
     /// The page's service worker failed the navigation. What it said is page text, so it is in
     /// the log's console lines and not here.
     Worker,
+    /// A branch was asked to sign in.
+    InABranch,
     /// A file would take the run past the bytes it may hold.
     DownloadTooLarge,
     /// The run already holds as many files as it may.
@@ -129,14 +150,19 @@ impl fmt::Display for ActError {
             ActError::Load(e) => write!(f, "{e}"),
             ActError::NotApplicable(m) => write!(f, "not applicable: {m}"),
             ActError::Unsupported(m) => write!(f, "not supported yet: {m}"),
-            ActError::Disabled => f.write_str("the control is disabled"),
+            ActError::Disabled => f.write_str(
+                "the control is disabled; the page may want another field or box filled first",
+            ),
+            ActError::BadValue(m) => write!(f, "the field does not take that: {m}"),
             ActError::UnknownProfile => f.write_str("no such profile"),
             ActError::UnknownSecret => f.write_str("the profile has no such secret"),
-            ActError::UnknownOption => f.write_str("the select has no such option"),
+            ActError::UnknownOption => f.write_str(
+                "the select has no such option; use one of the options the snapshot lists",
+            ),
             ActError::SecretOrigin => {
                 f.write_str("the profile does not allow its secrets on this origin")
             }
-            ActError::NoHistory => f.write_str("nothing to go back to"),
+            ActError::NoHistory => f.write_str("nothing to go back to; open a url instead"),
             ActError::SecretVisible => {
                 f.write_str("the page shows a secret that cannot be blanked, so no picture is made")
             }
@@ -162,10 +188,13 @@ impl fmt::Display for ActError {
                 "this login was sent three times without getting in, so it is not tried again",
             ),
             ActError::PageMoved => {
-                f.write_str("the page moved while the login was being typed: look at the page")
+                f.write_str("the page moved while the field was being typed into: look at the page")
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
+            ActError::InABranch => f.write_str(
+                "a branch cannot sign in, so that branches do not multiply password tries: sign in on the trunk, then fork",
+            ),
             ActError::DownloadTooLarge => {
                 f.write_str("the file is larger than what this run may still keep")
             }
@@ -184,10 +213,45 @@ impl fmt::Display for ActError {
 impl std::error::Error for ActError {}
 
 mod account;
+mod branch;
+pub use branch::Allowance;
 mod downloads;
+/// A list of changes cut at a line within the budget. What changed in place comes first then,
+/// since a fresh look would not say that it had changed.
+fn cut(text: &str, max_chars: usize) -> String {
+    if text.len() <= max_chars {
+        return text.to_owned();
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_by_key(|l| match l.as_bytes().first() {
+        Some(b'~') => 0,
+        Some(b'-') => 1,
+        _ => 2,
+    });
+    let mut out = String::new();
+    let mut shown = 0;
+    for l in &lines {
+        if out.len() + l.len() + 1 > max_chars && shown > 0 {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+        shown += 1;
+    }
+    if shown < lines.len() {
+        out.push_str(&format!(
+            "… {} more changes not shown; take a snapshot, with find=text for one thing\n",
+            lines.len() - shown
+        ));
+    }
+    out
+}
+
 mod history;
+mod keys;
 mod picture;
 mod scripts;
+pub(crate) use scripts::EPOCH_BASE_MS;
 mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
@@ -196,7 +260,8 @@ mod workers;
 pub use account::{Account, Line};
 use downloads::Downloads;
 pub use downloads::{
-    DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,
+    DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, DownloadShare, Downloaded,
+    MAX_DOWNLOAD_BYTES,
 };
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
@@ -216,7 +281,8 @@ pub struct Session<R: Resolve> {
     door: Door<R>,
     clock: Box<dyn Clock>,
     log: EventLog,
-    jar: CookieJar,
+    /// Shared with the running page, whose `document.cookie` is this jar.
+    jar: Rc<RefCell<CookieJar>>,
     /// While a worker serves a page load: the origin that asked for it, or `Some(None)` for the
     /// agent. `None` at all other times.
     initiator: Option<Option<Origin>>,
@@ -224,15 +290,22 @@ pub struct Session<R: Resolve> {
     page: Option<Page>,
     epoch: u32,
     typed: HashMap<NodeId, Value>,
+    /// Pop-ups shown since the caller last asked, and whether it said to answer them yes.
+    dialogs: Vec<Dialog>,
+    accept_dialogs: bool,
     secret_fields: HashMap<NodeId, (String, String)>,
     history: history::History,
     previous: Option<Snapshot>,
     scripts_enabled: bool,
     runtime: Option<ScriptRuntime>,
     /// The page's open WebSockets, by the number the page's runtime gave them.
-    sockets: HashMap<u32, ekyuma_connect::WebSocket>,
+    /// `None` in a branch, for a socket that stayed with the run it came from and that the page
+    /// has not yet been told about.
+    sockets: HashMap<u32, Option<ekyuma_connect::WebSocket>>,
     /// How deep script-driven navigation has chained.
     chain: u8,
+    /// This session is a branch of another, and may not send a login by itself.
+    branch: bool,
     /// How often each profile's password was sent without getting in.
     tried: HashMap<String, u8>,
     /// The status each request that carried a password was answered with, if it was answered.
@@ -249,6 +322,9 @@ pub struct Session<R: Resolve> {
     uploads: HashMap<String, Upload>,
     /// The labels of the files in each file box of the open page.
     attached: HashMap<NodeId, Vec<String>>,
+    /// The labels of every file put in a box of the open page. Its scripts may keep hold of a file
+    /// after its box is emptied, as they may in a browser.
+    handed: HashSet<String>,
     /// The request being sent carries a login, so its answer is not kept as a file.
     sending_login: bool,
     /// Moves on when the page loses the passwords typed into it.
@@ -277,12 +353,14 @@ impl<R: Resolve> Session<R> {
             door,
             clock,
             log: EventLog::default(),
-            jar: CookieJar::new(),
+            jar: Rc::default(),
             initiator: None,
             profiles: HashMap::new(),
             page: None,
             epoch: 0,
             typed: HashMap::new(),
+            dialogs: Vec::new(),
+            accept_dialogs: false,
             secret_fields: HashMap::new(),
             history: history::History::default(),
             previous: None,
@@ -290,6 +368,7 @@ impl<R: Resolve> Session<R> {
             runtime: None,
             sockets: HashMap::new(),
             chain: 0,
+            branch: false,
             tried: HashMap::new(),
             passwords_sent: Vec::new(),
             clicks_left: 0,
@@ -299,6 +378,7 @@ impl<R: Resolve> Session<R> {
             downloads: Downloads::default(),
             uploads: HashMap::new(),
             attached: HashMap::new(),
+            handed: HashSet::new(),
             sending_login: false,
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
@@ -325,8 +405,8 @@ impl<R: Resolve> Session<R> {
         &self.log
     }
 
-    pub fn cookies(&self) -> &CookieJar {
-        &self.jar
+    pub fn cookies(&self) -> Ref<'_, CookieJar> {
+        self.jar.borrow()
     }
 
     pub fn page(&self) -> Option<&Page> {
@@ -389,11 +469,29 @@ impl<R: Resolve> Session<R> {
 
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
+        self.snapshot_part(max_chars, 0, None)
+    }
+
+    /// Part of that page: the lines from `from` on, or only those holding `find`.
+    pub fn snapshot_part(
+        &mut self,
+        max_chars: usize,
+        from: usize,
+        find: Option<&str>,
+    ) -> Result<String, ActError> {
         self.drain_sockets()?;
         let snap = self.build(false)?;
-        let text = self.scrub(&render(&snap, max_chars));
+        // Scrubbed whole and then searched, so that a search finds nothing a reader could not see.
+        let whole = self.scrub(&full(&snap));
         self.previous = Some(snap);
-        Ok(text)
+        Ok(view(
+            &whole,
+            &View {
+                max_chars,
+                from,
+                find,
+            },
+        ))
     }
 
     /// What changed since the last snapshot of this page, or the full snapshot after a navigation.
@@ -403,9 +501,16 @@ impl<R: Resolve> Session<R> {
         let out = match &self.previous {
             Some(prev) if prev.epoch == snap.epoch => {
                 let d: Diff = diff(prev, &snap);
-                self.scrub(&d.render())
+                cut(&self.scrub(&d.render()), max_chars)
             }
-            _ => self.scrub(&render(&snap, max_chars)),
+            _ => view(
+                &self.scrub(&full(&snap)),
+                &View {
+                    max_chars,
+                    from: 0,
+                    find: None,
+                },
+            ),
         };
         self.previous = Some(snap);
         Ok(out)
@@ -424,6 +529,17 @@ impl<R: Resolve> Session<R> {
     }
 
     /// `text` with every known secret blanked out. For anything a caller will read.
+    /// Answer the page's `confirm` and `prompt` with yes until this is called again. They are
+    /// answered no otherwise, so nothing a pop-up guards happens unless the caller asked for it.
+    pub fn set_accept_dialogs(&mut self, accept: bool) {
+        self.accept_dialogs = accept;
+    }
+
+    /// The pop-ups shown since the last call.
+    pub fn take_dialogs(&mut self) -> Vec<Dialog> {
+        std::mem::take(&mut self.dialogs)
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());
@@ -510,7 +626,10 @@ impl<R: Resolve> Session<R> {
                     req,
                     &*self.clock,
                     &mut self.log,
-                    Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
+                    Some(&mut Lane::new(
+                        &mut self.jar.borrow_mut(),
+                        Asking::page_load(from),
+                    )),
                 )
                 .map_err(ActError::Load)?;
                 let file = !is_html(reply.header("content-type")) || reply.is_attachment();
@@ -547,6 +666,7 @@ impl<R: Resolve> Session<R> {
         self.typed.clear();
         self.secret_fields.clear();
         self.attached.clear();
+        self.handed.clear();
         self.previous = None;
         let epoch = self.epoch;
         self.start_scripts()?;
@@ -581,7 +701,11 @@ impl<R: Resolve> Session<R> {
             Action::Fill { reference, text } => {
                 let id = self.resolve(reference)?;
                 self.require_text_field(id)?;
+                self.require_shape(id, text)?;
                 self.log_action("fill", reference);
+                if self.focus_field(id)? {
+                    return Err(ActError::PageMoved);
+                }
                 self.secret_fields.remove(&id);
                 self.typed.insert(id, Value::Text(text.clone()));
                 let navigated = self.script_changed(id)?;
@@ -601,29 +725,50 @@ impl<R: Resolve> Session<R> {
                 let page = self.page.as_ref().ok_or(ActError::NoPage)?;
                 let doc = &page.document;
                 if doc.tag(id) != Some("select") {
-                    return Err(ActError::NotApplicable("only a select has options"));
+                    return Err(ActError::NotApplicable(
+                        "only a select has options; click this, then click the choice it shows",
+                    ));
                 }
                 if is_disabled(doc, id) {
                     return Err(ActError::Disabled);
                 }
                 // The snapshot shows an option without what cannot be seen, so it is matched so.
                 let shown = one_line(option);
-                let value = doc
+                let options: Vec<(String, String)> = doc
                     .descendants(id)
                     .into_iter()
                     .filter(|o| doc.tag(*o) == Some("option"))
-                    .find(|o| {
-                        let v = form::option_value(doc, *o);
+                    .map(|o| {
                         let label = doc
-                            .text_content(*o)
+                            .text_content(o)
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ");
-                        one_line(&v) == shown || one_line(&label) == shown
+                        (form::option_value(doc, o), label)
                     })
-                    .map(|o| form::option_value(doc, o))
+                    .collect();
+                // As written first; then forgiving case, when only one option is meant.
+                let exact = options.iter().find(|(v, l)| {
+                    v == option || l == option || one_line(v) == shown || one_line(l) == shown
+                });
+                let wanted = shown.to_lowercase();
+                let close: Vec<_> = options
+                    .iter()
+                    .filter(|(v, l)| {
+                        one_line(v).to_lowercase() == wanted || one_line(l).to_lowercase() == wanted
+                    })
+                    .collect();
+                let value = exact
+                    .or(match close.as_slice() {
+                        [one] => Some(*one),
+                        _ => None,
+                    })
+                    .map(|(v, _)| v.clone())
                     .ok_or(ActError::UnknownOption)?;
                 self.log_action("select", reference);
+                if self.focus_field(id)? {
+                    return Err(ActError::PageMoved);
+                }
                 self.typed.insert(id, Value::Text(value));
                 let navigated = self.script_changed(id)?;
                 Ok(self.outcome(navigated))
@@ -631,17 +776,7 @@ impl<R: Resolve> Session<R> {
             Action::Check { reference, checked } => {
                 let id = self.resolve(reference)?;
                 self.log_action("check", reference);
-                if self.runtime.is_none() {
-                    self.set_checked(id, *checked)?;
-                    return Ok(self.outcome(false));
-                }
-                // A running page hears a click, as when a person ticks the box.
-                self.check_tickable(id, *checked)?;
-                let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
-                if form::is_checked(doc, id, &self.typed) == *checked {
-                    return Ok(self.outcome(false));
-                }
-                self.click(id)
+                self.check(id, *checked)
             }
             Action::Attach { reference, files } => {
                 let id = self.resolve(reference)?;
@@ -650,15 +785,12 @@ impl<R: Resolve> Session<R> {
             }
             Action::Press { reference, key } => {
                 let id = self.resolve(reference)?;
-                if !key.eq_ignore_ascii_case("enter") {
-                    return Err(ActError::Unsupported("keys other than Enter"));
-                }
+                let key = keys::name(key).ok_or(ActError::Unsupported(
+                    "that key; use Enter, Escape, Space, Tab, Backspace, Delete, an arrow, Home, \
+                     End, PageUp, PageDown or one character",
+                ))?;
                 self.log_action("press", reference);
-                let page = self.page.as_ref().ok_or(ActError::NoPage)?;
-                let form = form::owner(&page.document, id)
-                    .ok_or(ActError::NotApplicable("the field is not in a form"))?;
-                let button = form::default_button(&page.document, form);
-                self.request_submit(form, button)
+                self.press(id, &key)
             }
             Action::Submit { reference } => {
                 let id = self.resolve(reference)?;
@@ -685,6 +817,10 @@ impl<R: Resolve> Session<R> {
         shown: &str,
     ) -> Result<bool, ActError> {
         self.require_text_field(id)?;
+        // Before the origin is checked, so the check is of the page the secret is typed into.
+        if self.focus_field(id)? {
+            return Err(ActError::PageMoved);
+        }
         let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::SecretOrigin)?;
         let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
         if p.secret(secret).is_none() {
@@ -729,7 +865,9 @@ impl<R: Resolve> Session<R> {
                         | "color"
                 ));
         if !ok {
-            return Err(ActError::NotApplicable("not a text field"));
+            return Err(ActError::NotApplicable(
+                "not a text field; use click, check or select for it",
+            ));
         }
         if is_disabled(doc, id) || e.has_attr("readonly") {
             return Err(ActError::Disabled);
@@ -747,15 +885,15 @@ impl<R: Resolve> Session<R> {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         if !e.is_html("input") || !matches!(ty.as_str(), "checkbox" | "radio") {
-            return Err(ActError::NotApplicable("not a checkbox or radio"));
+            return Err(ActError::NotApplicable(
+                "not a checkbox or radio; use click for it",
+            ));
         }
         if is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
         if ty == "radio" && !checked {
-            return Err(ActError::NotApplicable(
-                "a radio cannot be unchecked directly",
-            ));
+            return Err(ActError::NotApplicable(RADIO_OFF));
         }
         Ok(())
     }
@@ -892,7 +1030,9 @@ impl<R: Resolve> Session<R> {
                 Ok(self.outcome(false))
             }
             "button" => Err(ActError::Unsupported("a button that runs page scripts")),
-            _ => Err(ActError::NotApplicable("nothing to click here")),
+            _ => Err(ActError::NotApplicable(
+                "nothing happens when this is clicked; pick another reference from the snapshot",
+            )),
         }
     }
 
@@ -914,6 +1054,18 @@ impl<R: Resolve> Session<R> {
                 .or_else(|| doc.attr(form, fallback))
                 .map(str::to_owned)
         };
+        // Sending a dialog's own form shuts the dialog and goes nowhere. With scripts on the
+        // page was already told, and this is not reached.
+        if attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+            let mut at = doc.parent(form);
+            while let Some(n) = at.filter(|n| doc.tag(*n) != Some("dialog")) {
+                at = doc.parent(n);
+            }
+            if let (Some(dialog), Some(page)) = (at, self.page.as_mut()) {
+                page.document.remove_attr(dialog, "open");
+            }
+            return Ok(self.outcome(false));
+        }
         let enctype = attr("formenctype", "enctype")
             .unwrap_or_default()
             .to_ascii_lowercase();

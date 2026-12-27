@@ -3,7 +3,9 @@
 
 use crate::supervise::{Settings, is_lane, supervise};
 use crate::{Limits, TapeFile, serve_taped};
+use std::cell::Cell;
 use std::io::{BufReader, Write, stderr, stdin, stdout};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::time::Duration;
 
@@ -91,9 +93,9 @@ const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 /// The stack the lane is served on, or `None` to stay on the caller's. The script engine reads,
 /// compiles and walks code by recursion, so nesting costs stack: 144 functions inside one another
 /// overflow the 8 MB a process starts with, and the process dies with no reply. Only the pages of a
-/// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`, as
-/// does the heap the C library sets aside for a second thread (64 MB with glibc). So a capped lane
-/// takes an eighth, and one capped too tightly to spare that keeps the stack it was started with.
+/// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`.
+/// So a capped lane takes an eighth, and one capped too tightly to spare that keeps the stack it was
+/// started with.
 fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
     let most: u64 = if cfg!(target_pointer_width = "64") {
         256
@@ -110,19 +112,23 @@ fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
 
 const ROOMY_CAP_MB: u64 = 512;
 
-/// Runs `work` on a thread with `bytes` of stack. Where the system will not start one, or none is
-/// asked for, it runs on the caller's. A panic answers 101, as it does on the main thread.
-fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8 + Sync) -> u8 {
+/// Runs `work` on a stack of `bytes`, on this same thread: the process must keep to one thread, or
+/// it cannot be copied to branch a run. Where the system will not give the stack, or none is asked
+/// for, it runs on the caller's. A panic answers 101, as it does on the main thread.
+fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8) -> u8 {
     let Some(bytes) = bytes else { return work() };
-    std::thread::scope(|scope| {
-        match std::thread::Builder::new()
-            .stack_size(bytes)
-            .spawn_scoped(scope, &work)
-        {
-            Ok(thread) => thread.join().unwrap_or(101),
-            Err(_) => work(),
-        }
-    })
+    let started = Cell::new(false);
+    let grown = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        stacker::grow(bytes, || {
+            started.set(true);
+            work()
+        })
+    }));
+    match grown {
+        Ok(code) => code,
+        Err(_) if !started.get() => work(),
+        Err(_) => 101,
+    }
 }
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
@@ -172,12 +178,16 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         }
         // A second process could not be had, so this one is the lane.
     }
-    guarded(mem, || lane(tape.as_ref()))
+    let limits = Limits {
+        max_request: Duration::from_secs(request),
+        ..Limits::default()
+    };
+    guarded(mem, || lane(tape.as_ref(), limits))
 }
 
 /// Runs a lane's work on a stack deep enough for nested page scripts, and keeps what a panic was
 /// working on out of its message.
-pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8 + Sync) -> u8 {
+pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8) -> u8 {
     // A panic's message can quote what it was working on, which may be a page's text.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
@@ -191,7 +201,7 @@ pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8 + Sync) -> u8 {
     code
 }
 
-fn lane(tape: Option<&(bool, String)>) -> u8 {
+fn lane(tape: Option<&(bool, String)>, limits: Limits) -> u8 {
     let tape = match tape {
         Some((true, path)) => TapeFile::record(Path::new(path)).map(Some),
         Some((false, path)) => TapeFile::replay(Path::new(path)).map(Some),
@@ -207,7 +217,7 @@ fn lane(tape: Option<&(bool, String)>) -> u8 {
     match serve_taped(
         BufReader::new(stdin().lock()),
         stdout().lock(),
-        Limits::default(),
+        limits,
         tape,
     ) {
         Ok(()) => 0,

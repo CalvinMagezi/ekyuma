@@ -320,3 +320,295 @@ fn a_lost_answer_is_recorded_and_costs_the_same_played_again() {
         .abs_diff(again["network_ms"].as_u64().unwrap());
     assert!(apart <= 10, "{live} {again}");
 }
+
+/// What the server below hands out: none of it may be in a recording.
+const ISSUED: [&str; 3] = [
+    "access-9f8e7d6c5b4a",
+    "c2lnbmF0dXJlLWJ5dGVz",
+    "sess-1a2b3c4d5e6f",
+];
+const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzYW0ifQ.c2lnbmF0dXJlLWJ5dGVz";
+
+/// A page that gets tokens from its server and sends them back in addresses, as apps do.
+const TOKENED: &str = r#"<p id="out">waiting</p><script>
+(async () => {
+  const t = await (await fetch('/token')).json();
+  const sub = JSON.parse(atob(t.id_token.split('.')[1])).sub;
+  const a = await (await fetch('/me?access_token=' + t.access_token)).text();
+  const b = await (await fetch('/session/' + t.access_token + '/name')).text();
+  document.getElementById('out').textContent = [sub, a, b].join(' ');
+})();
+</script>"#;
+
+fn token_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let (kind, body) = if head.starts_with(b"GET /token") {
+                let body = format!(r#"{{"access_token":"{}","id_token":"{JWT}"}}"#, ISSUED[0]);
+                ("application/json", body)
+            } else if head.starts_with(b"GET /me") {
+                ("text/plain", "first".to_owned())
+            } else if head.starts_with(b"GET /session") {
+                ("text/plain", "second".to_owned())
+            } else {
+                ("text/html", TOKENED.to_owned())
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nSet-Cookie: sid={}\r\n\
+                 X-CSRF-Token: {}\r\nContent-Length: {}\r\n\r\n{body}",
+                ISSUED[2],
+                ISSUED[2],
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn a_recording_keeps_no_token_the_server_gave_and_still_replays() {
+    let port = token_app();
+    let origin = format!("http://127.0.0.1:{port}");
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-tokens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    for args in [["--record", file], ["--replay", file]] {
+        let mut w = Worker::start(&args);
+        let init = w.ask(json!({"id":1,"op":"init",
+            "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
+        assert!(init.get("error").is_none(), "{init}");
+        let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+        assert!(open.get("error").is_none(), "{open}");
+        let seen = w.snapshot();
+        assert!(seen.contains("sam first second"), "{args:?}: {seen}");
+    }
+    let kept = std::fs::read_to_string(file).unwrap();
+    for token in ISSUED {
+        assert!(!kept.contains(token), "{token} is in the recording: {kept}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Cuts off the first request for its data without a word, and answers the next.
+const RETRYING: &str = r#"<p id="out">waiting</p><script>
+(async () => {
+  const seen = [];
+  for (let tries = 0; tries < 2; tries++) {
+    try { seen.push(await (await fetch('/data')).text()); }
+    catch (e) { seen.push('failed (' + e.message + ')'); }
+  }
+  document.getElementById('out').textContent = seen.join(' then ');
+})();
+</script>"#;
+
+fn cutting_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let mut cut = false;
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let data = head.starts_with(b"GET /data");
+            if data && !cut {
+                cut = true;
+                continue;
+            }
+            let (kind, body) = if data {
+                ("text/plain", "news")
+            } else {
+                ("text/html", RETRYING)
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn a_request_that_failed_fails_the_same_way_in_a_replay() {
+    let origin = format!("http://127.0.0.1:{}", cutting_app());
+    // Nothing listens here.
+    let gone = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
+    };
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-failed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    let runs: Vec<(String, Value)> = [["--record", file], ["--replay", file]]
+        .iter()
+        .map(|args| {
+            let mut w = Worker::start(args);
+            let init = w.ask(json!({"id":1,"op":"init",
+                "policy":{"scope":"listed","allow_private":[origin, gone],"scripts":true}}));
+            assert!(init.get("error").is_none(), "{init}");
+            let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+            assert!(open.get("error").is_none(), "{open}");
+            let seen = w.snapshot();
+            let refused = w.ask(json!({"id":3,"op":"open","url":format!("{gone}/")}));
+            (seen, refused)
+        })
+        .collect();
+    assert!(
+        runs[0].0.contains("failed (") && runs[0].0.contains("then news"),
+        "{}",
+        runs[0].0
+    );
+    assert_eq!(runs[0].1["error"]["code"], "fetch_failed", "{}", runs[0].1);
+    assert_eq!(runs[1], runs[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A page that talks over a WebSocket, and notes what it heard and when.
+const CHATTING: &str = r#"<p id="out">waiting</p><script>
+const seen = [];
+const show = () => { document.getElementById('out').textContent = seen.join(' | '); };
+const socket = new WebSocket('ws://' + location.host + '/ws');
+const say = (text) => socket.send(text);
+socket.onmessage = (event) => {
+  const data = event.data.startsWith('{') ? 'welcome' : event.data;
+  seen.push(data + ' at ' + Date.now());
+  if (data === 'welcome') say('one');
+  if (data === 'you said one') setTimeout(() => say('two'), 2000);
+  show();
+};
+socket.onclose = (event) => { seen.push('closed ' + event.code); show(); };
+</script>"#;
+
+fn frame(out: &mut impl Write, opcode: u8, payload: &[u8]) {
+    let mut bytes = vec![0x80 | opcode, payload.len() as u8];
+    bytes.extend_from_slice(payload);
+    let _ = out.write_all(&bytes);
+}
+
+/// What the client sent next, unmasked.
+fn heard(from: &mut impl Read) -> Option<Vec<u8>> {
+    let mut head = [0u8; 6];
+    from.read_exact(&mut head).ok()?;
+    let mut payload = vec![0u8; usize::from(head[1] & 0x7f)];
+    from.read_exact(&mut payload).ok()?;
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= head[2 + i % 4];
+    }
+    Some(payload)
+}
+
+fn chat_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            if !head.starts_with("GET /ws") {
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{CHATTING}",
+                    CHATTING.len()
+                );
+                continue;
+            }
+            let key = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Sec-WebSocket-Key: "))
+                .unwrap()
+                .trim();
+            let _ = write!(
+                c,
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
+                 Sec-WebSocket-Accept: {}\r\n\r\n",
+                ekyuma_connect::ws_accept_key(key)
+            );
+            thread::spawn(move || {
+                frame(
+                    &mut c,
+                    1,
+                    format!(r#"{{"access_token":"{}"}}"#, ISSUED[0]).as_bytes(),
+                );
+                while let Some(said) = heard(&mut c) {
+                    let said = String::from_utf8_lossy(&said).into_owned();
+                    // A slow server, on the machine's clock.
+                    thread::sleep(Duration::from_millis(200));
+                    frame(&mut c, 1, format!("you said {said}").as_bytes());
+                    if said == "two" {
+                        frame(&mut c, 8, &1000u16.to_be_bytes());
+                    }
+                }
+            });
+        }
+    });
+    port
+}
+
+#[test]
+fn a_websocket_replays_what_it_heard_and_when() {
+    let origin = format!("http://127.0.0.1:{}", chat_app());
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-socket-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    let journey = |args: &[&str]| {
+        let mut w = Worker::start(args);
+        let init = w.ask(json!({"id":1,"op":"init",
+            "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
+        assert!(init.get("error").is_none(), "{init}");
+        let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+        assert!(open.get("error").is_none(), "{open}");
+        let mut seen = vec![w.snapshot()];
+        for id in 3..9 {
+            let waited = w.ask(json!({"id":id,"op":"wait","ms":10000}));
+            assert!(waited.get("error").is_none(), "{waited}");
+            seen.push(w.snapshot());
+            if seen.last().unwrap().contains("closed 1000") {
+                break;
+            }
+        }
+        seen
+    };
+    let recorded = journey(&["--record", file]);
+    let last = recorded.last().unwrap();
+    for part in [
+        "welcome at ",
+        "you said one at ",
+        "you said two at ",
+        "closed 1000",
+    ] {
+        assert!(last.contains(part), "{recorded:#?}");
+    }
+    let replayed = journey(&["--replay", file]);
+    assert_eq!(replayed, recorded);
+    let kept = std::fs::read_to_string(file).unwrap();
+    assert!(!kept.contains(ISSUED[0]), "{kept}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
