@@ -851,7 +851,7 @@ impl<R: Resolve> Session<R> {
 
         let echoed = |f: &form::Field| match &f.value {
             FieldValue::Text(t) => self.door.holds_label(t),
-            FieldValue::Secret { .. } => false,
+            FieldValue::Secret { .. } | FieldValue::File(_) => false,
         };
         if fields.iter().any(echoed) {
             return Err(ActError::SecretEchoed);
