@@ -670,3 +670,35 @@ fn a_blurred_shape_fades_out_rather_than_showing_its_edge() {
     assert!(green > 200, "the edge is still hard: {green}");
     assert!(at(&s, 50, 50)[1] < 60);
 }
+
+/// Draw `html` where the only file that can be had is `red.png`, a red square.
+fn with_a_red_file(html: &str) -> Shot {
+    let square = encode(&[255, 0, 0, 255].repeat(400), 20, 20).expect("encodes");
+    screenshot(&page(html), BASE, wide(), &mut |url| {
+        url.ends_with("/red.png").then(|| square.clone())
+    })
+    .expect("draws")
+}
+
+#[test]
+fn a_picture_named_only_by_srcset_or_a_source_or_a_poster_is_drawn() {
+    for named in [
+        "<img srcset='red.png 1x, other.png 2x'>",
+        "<img src='other.png' srcset='red.png 20w, other.png 4000w' sizes='20px'>",
+        "<picture><source type='image/avif' srcset='other.avif'>\
+         <source media='(min-width: 300px)' srcset='red.png'><img src='other.png'></picture>",
+        "<video poster='red.png' style='display:block;width:20px;height:20px'></video>",
+    ] {
+        let s = with_a_red_file(&format!("<body style='margin:0'>{named}"));
+        assert_eq!(at(&s, 10, 10), [255, 0, 0], "{named}");
+    }
+}
+
+#[test]
+fn a_picture_that_cannot_be_had_is_named_by_its_alt_text() {
+    let s = with_a_red_file("<body style='margin:0'><img src='gone.png' alt='Map of the market'>");
+    assert!(columns(&s, |p| p[0] < 100).is_some(), "nothing was written");
+    assert!(s.text[1].contains("Map of the market"), "{:?}", s.text);
+    let drawn = with_a_red_file("<body style='margin:0'><img src='red.png' alt='Map'>");
+    assert!(!drawn.text[1].contains("Map"));
+}

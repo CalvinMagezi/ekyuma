@@ -78,11 +78,15 @@ pub enum Op {
         #[serde(default)]
         url: Option<String>,
     },
-    /// Change the connection the run is tested over: `online`, `3g`, `2g`, `flaky` or `offline`.
+    /// Change the connection the run is tested over: `online`, `3g`, `2g`, `flaky`, `lossy` or
+    /// `offline`.
     /// On a slow one the page's answers arrive on its own clock, so its timeouts can fire first.
     Network {
         network: String,
     },
+    /// What the run has spent: data, requests, cache reuses and the heaviest addresses. What
+    /// broke is `problems`.
+    Usage,
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]
