@@ -69,6 +69,24 @@ or for one step.
 | `{"expect_no_text": "words"}` | |
 | `{"expect_url": "/path"}` | a part of the address |
 | `{"expect_no_problems": true}` | `ignore`: a list of parts of errors or addresses to let pass |
+| `{"expect_accessible": true}` | `ignore`: a list of rule names, or parts of the elements, to let pass |
+
+### Accessibility
+
+`expect_accessible` judges the page as it is at that moment, so put it after a step that waits for the
+page. It looks only at what is in view, and finds:
+
+| Rule | The fault |
+|---|---|
+| `no-name` | a button, link or field with nothing to say what it is |
+| `img-alt` | an image with no `alt` |
+| `not-a-control` | an element with `onclick` that a keyboard cannot reach |
+| `broken-reference` | a label or `aria-labelledby` that names an id the page does not have |
+| `duplicate-id` | two elements with the id a label or aria attribute names |
+| `page-title`, `page-lang` | no title, or no `lang` on `<html>` |
+
+It is a short list of faults that are seldom wrong. It does not judge contrast, focus order or the
+size of targets, and a listener added by a script is not seen.
 
 ### The rest of the file
 
@@ -121,6 +139,13 @@ answer or was refused. It takes `since`, the number an earlier `log` or `problem
 
 Something listed as `unsupported` is a gap in Ekyuma and may not be a fault in your app. Check it in
 another browser.
+
+The op `audit` lists the accessibility faults of the page as it is, the same ones `expect_accessible`
+finds.
+
+```json
+{"id": 8, "op": "audit"}
+```
 
 ## What it cannot tell you
 

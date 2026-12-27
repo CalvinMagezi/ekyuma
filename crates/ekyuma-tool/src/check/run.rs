@@ -351,6 +351,7 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
                 .then_some(())
                 .ok_or_else(|| Missing::from(format!("the address is {}", address(s, false))))
         }),
+        Step::ExpectAccessible { ignore } => accessible(s, ignore),
         Step::ExpectNoProblems { ignore } => {
             // What is ignored goes before the lists are read, which keep only so many of each.
             let ignored = |text: &str| {
@@ -382,6 +383,34 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
             }
         }
     }
+}
+
+/// The most accessibility faults one failure names.
+const MAX_FAULTS: usize = 10;
+
+/// The page as it is now, judged once: put the step after one that waits for the page.
+fn accessible(s: &mut Live, ignore: &[String]) -> Result<(), Missing> {
+    let mut found = s.audit().map_err(|e| Missing::from(e.to_string()))?;
+    found.retain(|f| {
+        !ignore
+            .iter()
+            .any(|i| f.rule == i || f.element.contains(i.as_str()))
+    });
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut closest: Vec<String> = found
+        .iter()
+        .take(MAX_FAULTS)
+        .map(|f| format!("{}: {}: {}", f.rule, f.element, f.why))
+        .collect();
+    if found.len() > closest.len() {
+        closest.push(format!("and {} more", found.len() - closest.len()));
+    }
+    Err(Missing {
+        why: format!("the page has {} accessibility faults", found.len()),
+        closest,
+    })
 }
 
 fn expect(view: &View, target: &super::spec::Target, state: &State) -> Result<(), Missing> {

@@ -177,6 +177,7 @@ pub enum Step {
     ExpectNoText(String),
     ExpectUrl(String),
     ExpectNoProblems { ignore: Vec<String> },
+    ExpectAccessible { ignore: Vec<String> },
 }
 
 impl Step {
@@ -217,6 +218,7 @@ impl Step {
             Step::ExpectNoText(text) => format!("expect the words \"{text}\" to be gone"),
             Step::ExpectUrl(url) => format!("expect the address to have \"{url}\""),
             Step::ExpectNoProblems { .. } => "expect no errors or broken requests".to_owned(),
+            Step::ExpectAccessible { .. } => "expect no accessibility faults".to_owned(),
         }
     }
 }
@@ -241,6 +243,7 @@ struct RawStep {
     expect_no_text: Option<String>,
     expect_url: Option<String>,
     expect_no_problems: Option<bool>,
+    expect_accessible: Option<bool>,
     // What goes with one of the above.
     text: Option<String>,
     login: Option<String>,
@@ -318,7 +321,7 @@ impl Check {
 }
 
 fn step(mut s: RawStep) -> Result<Step, String> {
-    const ONE: &str = "give one of open, click, fill, fill_secret, select, set, press, submit, back, sign_in, network, expect, expect_gone, expect_text, expect_no_text, expect_url or expect_no_problems";
+    const ONE: &str = "give one of open, click, fill, fill_secret, select, set, press, submit, back, sign_in, network, expect, expect_gone, expect_text, expect_no_text, expect_url, expect_no_problems or expect_accessible";
     let mut found = Vec::new();
     let target = |t: Target| t.check().map(|()| t);
     let need = |v: Option<String>, what: &str| v.ok_or_else(|| format!("it needs {what}"));
@@ -391,6 +394,11 @@ fn step(mut s: RawStep) -> Result<Step, String> {
     }
     if s.expect_no_problems.take() == Some(true) {
         found.push(Step::ExpectNoProblems {
+            ignore: s.ignore.take().unwrap_or_default(),
+        });
+    }
+    if s.expect_accessible.take() == Some(true) {
+        found.push(Step::ExpectAccessible {
             ignore: s.ignore.take().unwrap_or_default(),
         });
     }

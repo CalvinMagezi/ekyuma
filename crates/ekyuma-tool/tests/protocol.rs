@@ -400,3 +400,26 @@ fn one_page(body: String) -> String {
     });
     format!("http://127.0.0.1:{port}")
 }
+
+#[test]
+fn the_audit_op_lists_what_cannot_be_made_out() {
+    let base = format!("http://127.0.0.1:{}", ekyuma_fixtures::start());
+    let mut w = Worker::start(&[]);
+    let r = w.call(
+        json!({"id": 1, "op": "init", "policy": {"scope": "listed", "allow_private": [base]}}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let r = w.call(json!({"id": 2, "op": "audit"}));
+    assert_eq!(r["ok"], false, "{r}");
+    let r = w.call(json!({"id": 3, "op": "open", "url": format!("{base}/faulty")}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = w.call(json!({"id": 4, "op": "audit"}));
+    let found = r["result"]["findings"].as_array().unwrap();
+    assert!(
+        found
+            .iter()
+            .any(|f| f["rule"] == "img-alt" && f["element"] == "<img src=\"/logo.png\">"),
+        "{r}"
+    );
+    assert_eq!(r["result"]["left_out"], 0, "{r}");
+}

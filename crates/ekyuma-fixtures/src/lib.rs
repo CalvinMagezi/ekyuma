@@ -173,6 +173,15 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             "",
         ),
         ("POST", "/api/sync") => page("503 Service Unavailable", "busy", ""),
+        // Faults an audit finds, one carrying the account name in an attribute.
+        ("GET", "/faulty") => page(
+            "200 OK",
+            &format!(
+                r#"<title>Faulty</title><h1>Faulty</h1><input name=q class="{USER}">
+            <button id=close></button><img src="/logo.png?sig=abc">"#
+            ),
+            "",
+        ),
         // What trips up a check: a long run of text, a button that is not ready at once, and more
         // errors than a list of them holds.
         ("GET", "/awkward") => page(

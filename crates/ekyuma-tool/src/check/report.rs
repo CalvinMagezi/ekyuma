@@ -109,7 +109,14 @@ impl Report {
         }
         let _ = writeln!(out, "\nWhy: {}", safe(&f.why));
         if !f.closest.is_empty() {
-            let _ = writeln!(out, "Closest on the page: {}", safe(&f.closest.join(", ")));
+            // Names that come near, on one line; faults, which are long, one to a line.
+            if f.closest.iter().any(|c| c.chars().count() > 60) {
+                for c in &f.closest {
+                    let _ = writeln!(out, "  {}", safe(c));
+                }
+            } else {
+                let _ = writeln!(out, "Closest on the page: {}", safe(&f.closest.join(", ")));
+            }
         }
         if !f.url.is_empty() {
             let _ = writeln!(out, "Page: {} \"{}\"", safe(&f.url), safe(&f.title));

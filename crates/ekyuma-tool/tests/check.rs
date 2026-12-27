@@ -260,3 +260,39 @@ fn what_the_file_itself_says_is_shown_as_written_and_cannot_forge_the_report() {
     assert!(!text.contains(ekyuma_fixtures::USER), "{text}");
     assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
 }
+
+#[test]
+fn an_accessibility_step_names_each_fault_and_blanks_what_is_secret() {
+    let base = base();
+    let path = file(
+        "faulty",
+        &json!({ "base": base, "steps": [
+            {"open": "/login"},
+            {"fill_secret": {"role": "textbox", "name": "Email"}, "login": "t", "secret": "user"},
+            {"open": "/faulty"},
+            {"expect_accessible": true, "ignore": ["img-alt"]},
+        ]}),
+    );
+    let login = [
+        ("EKYUMA_LOGIN_T_ORIGINS", base.as_str()),
+        ("EKYUMA_LOGIN_T_USER", ekyuma_fixtures::USER),
+        ("EKYUMA_LOGIN_T_PASS", ekyuma_fixtures::PASSWORD),
+    ];
+    let out = ekyuma(&[path.to_str().unwrap()], &login);
+    let text = said(&out);
+    assert_eq!(out.status.code(), Some(1), "{text}");
+    assert!(text.contains("no-name: <input name=\"q\""), "{text}");
+    assert!(text.contains("no-name: <button id=\"close\">"), "{text}");
+    assert!(!text.contains("img-alt"), "{text}");
+    assert!(!text.contains(ekyuma_fixtures::USER), "{text}");
+
+    let path = file(
+        "faults-let-pass",
+        &json!({ "base": base, "steps": [
+            {"open": "/faulty"},
+            {"expect_accessible": true, "ignore": ["img-alt", "name=\"q\"", "id=\"close\"", "page-lang"]},
+        ]}),
+    );
+    let out = ekyuma(&[path.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}

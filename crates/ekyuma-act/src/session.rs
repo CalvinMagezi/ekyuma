@@ -325,6 +325,26 @@ impl<R: Resolve> Session<R> {
         Ok(ekyuma_snapshot::shown_text(&page.document, styled.as_ref()))
     }
 
+    /// What on the page cannot be made out or reached, see [`ekyuma_snapshot::audit`]. Every
+    /// secret is blanked and each element cut to a readable length.
+    pub fn audit(&mut self) -> Result<Vec<ekyuma_snapshot::Finding>, ActError> {
+        const MAX_ELEMENT: usize = 200;
+        #[cfg(feature = "screenshot")]
+        let styled = self.styled();
+        #[cfg(not(feature = "screenshot"))]
+        let styled = None;
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        let mut found = ekyuma_snapshot::audit(&page.document, styled.as_ref());
+        for f in &mut found {
+            let clean = self.scrub(&f.element);
+            f.element = match clean.char_indices().nth(MAX_ELEMENT) {
+                Some((at, _)) => format!("{}…", &clean[..at]),
+                None => clean,
+            };
+        }
+        Ok(found)
+    }
+
     /// Like [`Session::scrub`], but an account name stays. For comparing a page's words with what
     /// someone expects of them, never for showing: a test account is often called `admin`.
     pub fn scrub_for_matching(&self, text: &str) -> String {

@@ -9,6 +9,9 @@ use serde_json::{Value, json};
 
 use crate::protocol::{Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
 
+/// The most an audit lists.
+pub(crate) const MAX_FINDINGS: usize = 50;
+
 /// What the worker will accept. Anything over a limit is refused, not truncated.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -399,6 +402,18 @@ fn handle(
             result["next"] = json!(events.len());
             ok(id, result)
         }
+        Op::Audit {} => match s.audit() {
+            Ok(found) => {
+                let left_out = found.len().saturating_sub(MAX_FINDINGS);
+                let findings: Vec<Value> = found
+                    .iter()
+                    .take(MAX_FINDINGS)
+                    .map(|f| json!({ "rule": f.rule, "element": f.element, "why": f.why }))
+                    .collect();
+                ok(id, json!({ "findings": findings, "left_out": left_out }))
+            }
+            Err(e) => act_error(id, &e),
+        },
         Op::Init { .. } | Op::Close => unreachable!("handled above"),
     }
 }
