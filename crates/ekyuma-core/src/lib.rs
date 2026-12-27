@@ -111,17 +111,33 @@ pub fn is_unseen(c: char) -> bool {
 /// Page text made safe to put on one line: nothing that ends a line or steers a terminal, and
 /// nothing [unseen](is_unseen).
 pub fn one_line(s: &str) -> String {
-    s.chars()
-        .filter(|c| !is_unseen(*c))
-        .map(|c| {
-            if c.is_control() || c.is_whitespace() {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(c) = rest.chars().next() {
+        if let Some(flag) = FLAGS.iter().find(|flag| rest.starts_with(**flag)) {
+            out.push_str(flag);
+            rest = &rest[flag.len()..];
+            continue;
+        }
+        if !is_unseen(c) {
+            out.push(if c.is_control() || c.is_whitespace() {
                 ' '
             } else {
                 c
-            }
-        })
-        .collect()
+            });
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    out
 }
+
+/// The flags of England, Scotland and Wales are written with tag characters, which are otherwise
+/// unseen. Only these three whole sequences are kept, so that no other words can ride along.
+const FLAGS: [&str; 3] = [
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0073}\u{e0063}\u{e0074}\u{e007f}",
+    "\u{1f3f4}\u{e0067}\u{e0062}\u{e0077}\u{e006c}\u{e0073}\u{e007f}",
+];
 
 /// `s` without whitespace or characters that draw as nothing.
 fn closed_up(s: &str) -> String {
@@ -240,6 +256,8 @@ mod tests {
             "a  b c d [31m"
         );
         assert_eq!(one_line("a\u{e0041}\u{202e}b\u{200b}c"), "abc");
+        let england = "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}";
+        assert_eq!(one_line(england), england);
         assert_eq!(
             one_line("\u{1f468}\u{200d}\u{1f469}"),
             "\u{1f468}\u{200d}\u{1f469}"

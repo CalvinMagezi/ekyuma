@@ -46,3 +46,13 @@ fn words_nobody_can_see_are_not_passed_on() {
     assert!(out.chars().all(|c| c == '\n' || !c.is_control()), "{out:?}");
     assert_eq!(out.lines().count(), 4, "{out}");
 }
+
+#[test]
+fn an_ipv6_address_is_left_as_an_address() {
+    let out = of("<a href='/x?a=[e1-000000]'>go</a>", "http://[::1]:3000/");
+    assert!(out.contains("http://[::1]:3000/ [epoch 1]"), "{out}");
+    assert!(
+        out.contains("-> http://[::1]:3000/x?a=%5Be1-000000%5D ["),
+        "{out}"
+    );
+}

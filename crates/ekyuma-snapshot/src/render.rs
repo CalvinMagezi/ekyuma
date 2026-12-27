@@ -44,9 +44,16 @@ fn q(s: &str) -> String {
 /// An address as one word. Its query is shown decoded, so it can hold anything a page chose,
 /// spaces and what looks like a reference among them.
 fn address(url: &str) -> String {
+    // Brackets are part of an IPv6 host. After the host they could pose as a reference.
+    let host = url.find("://").map_or(0, |at| at + 3);
+    let after = url[host..]
+        .find(['/', '?'])
+        .filter(|_| host > 0)
+        .map_or(host, |at| host + at);
     let mut out = String::with_capacity(url.len());
-    for c in url.chars() {
-        if c.is_control() || c.is_whitespace() || is_unseen(c) || matches!(c, '"' | '[' | ']') {
+    for (at, c) in url.char_indices() {
+        let bracket = matches!(c, '[' | ']') && at >= after;
+        if c.is_control() || c.is_whitespace() || is_unseen(c) || c == '"' || bracket {
             let mut bytes = [0; 4];
             for b in c.encode_utf8(&mut bytes).bytes() {
                 out.push_str(&format!("%{b:02X}"));

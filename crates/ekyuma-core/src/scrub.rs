@@ -1,7 +1,7 @@
 //! Taking secrets out of text and bytes. Every secret of a run is looked for in one pass, so that one
 //! inside another, or two that overlap, leave nothing of either behind.
 
-use crate::Secret;
+use crate::{Secret, one_line};
 use std::borrow::Cow;
 
 /// `data` with every secret replaced by its label, however it is written: as it is, in base64, or
@@ -18,6 +18,8 @@ pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
             let coded = coded.trim_end_matches('=');
             [
                 secret.expose().as_bytes().to_vec(),
+                // As page text is put on a line, before it gets here.
+                one_line(secret.expose()).into_bytes(),
                 coded.as_bytes().to_vec(),
                 coded.replace('+', "-").replace('/', "_").into_bytes(),
                 secret.redacted().into_bytes(),
@@ -58,8 +60,13 @@ pub fn scrub_cut(secrets: &[&Secret], text: &str, end_is_cut: bool) -> String {
     if end_is_cut {
         cuts.push(text.len());
     }
-    // From the back, so that the earlier places stay where they are.
+    // From the back, so that the earlier places stay where they are. A cut inside what was just
+    // replaced is gone with it.
+    let mut kept = out.len();
     for cut in cuts.into_iter().rev() {
+        if cut > kept {
+            continue;
+        }
         let before = &out[..cut];
         let start = secrets
             .iter()
@@ -67,7 +74,7 @@ pub fn scrub_cut(secrets: &[&Secret], text: &str, end_is_cut: bool) -> String {
                 // As it is, and as a snapshot quotes it.
                 let value = secret.expose();
                 let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
-                [value.to_owned(), quoted]
+                [value.to_owned(), quoted, one_line(value)]
                     .into_iter()
                     .filter_map(|spelling| {
                         spelling
@@ -82,6 +89,7 @@ pub fn scrub_cut(secrets: &[&Secret], text: &str, end_is_cut: bool) -> String {
             .max_by_key(|(length, _)| *length);
         if let Some((length, secret)) = start {
             out.replace_range(cut - length..cut, &secret.redacted());
+            kept = cut - length;
         }
     }
     out
@@ -419,6 +427,14 @@ mod tests {
         ] {
             assert_eq!(scrub_cut(&[&s], cut, end), want, "{cut}");
         }
+        // A value with the mark of a cut in it.
+        let odd = Secret::new("o", "abcdefghij\u{2026}klmn");
+        assert_eq!(
+            scrub_cut(&[&odd], "abcdefghij\u{2026}klm\u{2026}", false),
+            "[secret:o]\u{2026}"
+        );
+        let spaced = Secret::new("s", "open\u{a0}sesame");
+        assert_eq!(clean(&[&spaced], "say open sesame"), "say [secret:s]");
     }
 
     #[test]
