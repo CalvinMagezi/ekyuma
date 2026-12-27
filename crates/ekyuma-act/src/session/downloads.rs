@@ -63,6 +63,13 @@ pub struct Downloaded {
     pub altered: bool,
 }
 
+/// Part of the allowance for kept files, as lent to a branch.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DownloadShare {
+    bytes: u64,
+    files: usize,
+}
+
 struct Kept {
     name: String,
     content_type: String,
@@ -92,6 +99,42 @@ impl Downloads {
     /// How many files are kept.
     pub(super) fn count(&self) -> usize {
         self.kept.len()
+    }
+
+    /// What one of `parts` equal parts of the unused allowance comes to.
+    pub(super) fn share(&self, parts: u32) -> DownloadShare {
+        let Some(limits) = self.limits else {
+            return DownloadShare::default();
+        };
+        let parts = parts.max(1);
+        DownloadShare {
+            bytes: limits.max_bytes.saturating_sub(self.bytes) / u64::from(parts),
+            files: limits.max_files.saturating_sub(self.kept.len()) / parts as usize,
+        }
+    }
+
+    /// Take a branch's share out of the allowance, so the run as a whole holds no more.
+    pub(super) fn lend(&mut self, share: DownloadShare) {
+        if let Some(limits) = &mut self.limits {
+            limits.max_bytes = limits.max_bytes.saturating_sub(share.bytes);
+            limits.max_files = limits.max_files.saturating_sub(share.files);
+        }
+    }
+
+    /// A branch ended, and the files it held went with it: its whole share is free again.
+    pub(super) fn take_back(&mut self, share: DownloadShare) {
+        if let Some(limits) = &mut self.limits {
+            limits.max_bytes = limits.max_bytes.saturating_add(share.bytes);
+            limits.max_files = limits.max_files.saturating_add(share.files);
+        }
+    }
+
+    /// In a branch: room for what was copied from the trunk and `share` more.
+    pub(super) fn keep_only(&mut self, share: DownloadShare) {
+        if let Some(limits) = &mut self.limits {
+            limits.max_bytes = self.bytes.saturating_add(share.bytes);
+            limits.max_files = self.kept.len().saturating_add(share.files);
+        }
     }
 }
 
@@ -357,6 +400,24 @@ mod tests {
         ] {
             assert_eq!(disposition_name(header).as_deref(), name, "{header}");
         }
+    }
+
+    #[test]
+    fn branches_share_the_room_for_files() {
+        let mut trunk = Downloads {
+            limits: Some(DownloadLimits::new(Some(900), Some(9))),
+            ..Downloads::default()
+        };
+        let share = trunk.share(3);
+        assert_eq!((share.bytes, share.files), (300, 3));
+        trunk.lend(share);
+        trunk.lend(share);
+        let left = trunk.share(1);
+        assert_eq!((left.bytes, left.files), (300, 3));
+        trunk.take_back(share);
+        trunk.take_back(share);
+        let left = trunk.share(1);
+        assert_eq!((left.bytes, left.files), (900, 9));
     }
 
     #[test]

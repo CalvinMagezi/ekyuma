@@ -82,6 +82,19 @@ fn end_with(parent: u32) {
     });
 }
 
+/// The longest the lane has to answer one request. A `wait` is given its own time on top, and no
+/// host is made to wait past the usual for it.
+fn time_for(max_request: Duration, wait_ms: u64) -> Duration {
+    max_request.max(Duration::from_millis(wait_ms) + WAIT_MARGIN)
+}
+
+/// The longest a lane waits for a branch to answer `line`. Under the lane's own time, so that a
+/// branch which never answers is ended alone and does not cost the lane and every other branch.
+pub(crate) fn time_for_branch(max_request: Duration, line: &[u8]) -> Duration {
+    let time = time_for(max_request, read_request(line).wait_ms);
+    (time * 9 / 10).max(Duration::from_millis(100))
+}
+
 /// What a lane said on stderr as it died.
 #[derive(Debug, Clone, Copy)]
 enum Fault {
@@ -406,10 +419,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             }
             sign_ins += 1;
         }
-        // A `wait` is given its own time, and no host is made to wait past the usual for it.
-        let wait = settings
-            .max_request
-            .max(Duration::from_millis(asked.wait_ms) + WAIT_MARGIN);
+        let wait = time_for(settings.max_request, asked.wait_ms);
         let (code, reason) = match lane.ask(&line, wait, settings.max_resident_mb) {
             Answer::Reply(reply) => {
                 if succeeded(&reply) {
