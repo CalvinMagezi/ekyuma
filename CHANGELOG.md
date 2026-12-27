@@ -4,6 +4,32 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.14
+
+More sites open and react as they do in a browser, long pages are easier to read, and replays cover more.
+
+Security:
+
+- HTML sanitizers such as DOMPurify clean their input, where they returned it unchanged before.
+
+Pages:
+
+- Angular sites open instead of crashing the script engine.
+- GSAP animations, Swiper sliders and code that uses older string functions now run.
+- Clicks, typing and key presses reach a page as a browser's would, and `alert`, `confirm` and `prompt` are reported. `act` takes `accept_dialogs`.
+- Page scripts can upload the files the agent attached, only to the sites listed for each. A script cannot read what is in them.
+
+Agents:
+
+- Tabs, menus, option lists, switches and other controls a page builds itself are offered in a snapshot.
+- A long page can be searched with `find` and read in parts with `from`. Snapshots are shorter per row, and their text has changed shape, so check anything that matches it exactly.
+
+Recording and replay:
+
+- A request that failed is recorded and fails the same way in a replay.
+- WebSockets are recorded and played back. A recording that holds them cannot be played by 0.1.13 or older.
+- A branch that is stuck is given up on in time, and no longer takes the whole lane with it.
+
 ## 0.1.13
 
 More of the web works, pictures look closer to a browser's, poor connections are tested better, and several holes are closed.
