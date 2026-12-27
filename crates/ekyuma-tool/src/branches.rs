@@ -24,8 +24,6 @@ use crate::tape::TapeFile;
 pub(crate) const MAX_OPEN: usize = 8;
 /// Branches made over a whole run. Each starts its CPU limit afresh.
 pub(crate) const MAX_MADE: u32 = 32;
-/// The longest the trunk waits for a branch's reply before it ends the branch.
-const MAX_REPLY_WAIT: Duration = Duration::from_secs(300);
 
 struct Branch {
     child: Child,
@@ -37,10 +35,7 @@ struct Branch {
 
 impl Branch {
     fn new(child: Child, requests: UnixStream, share: Allowance) -> io::Result<Self> {
-        let replies = requests
-            .try_clone()
-            .and_then(|s| s.set_read_timeout(Some(MAX_REPLY_WAIT)).map(|()| s));
-        match replies {
+        match requests.try_clone() {
             Ok(replies) => Ok(Self {
                 child,
                 replies: BufReader::new(replies),
@@ -55,7 +50,8 @@ impl Branch {
         }
     }
 
-    fn ask(&mut self, line: &[u8]) -> io::Result<String> {
+    fn ask(&mut self, line: &[u8], wait: Duration) -> io::Result<String> {
+        self.replies.get_ref().set_read_timeout(Some(wait))?;
         self.requests.write_all(line)?;
         if line.last() != Some(&b'\n') {
             self.requests.write_all(b"\n")?;
@@ -186,13 +182,14 @@ impl Branches {
         Forked::Reply(ok(id, json!({ "branches": names })))
     }
 
-    /// Pass a request line to the branch called `name` and give back its reply. `closing` says the
-    /// request ends the branch, whose unspent allowance then returns to the trunk.
+    /// Pass a request line to the branch called `name` and give back its reply, ending the branch if
+    /// there is none within `wait`. `closing` says the request ends the branch, whose unspent allowance then returns to the trunk.
     pub(crate) fn forward(
         &mut self,
         id: &Value,
         name: &str,
         line: &[u8],
+        wait: Duration,
         closing: bool,
         session: Option<&mut Live>,
     ) -> String {
@@ -200,7 +197,7 @@ impl Branches {
             return err(id, "no_branch", "there is no branch by that name");
         };
         let files = branch.files;
-        match branch.ask(line) {
+        match branch.ask(line, wait) {
             Ok(reply) => {
                 if closing {
                     if let Some(session) = session {

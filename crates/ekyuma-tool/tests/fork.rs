@@ -122,19 +122,18 @@ impl Worker {
             .collect()
     }
 
-    /// The processes that are branches of this worker.
+    /// The processes that are branches of this worker. The worker the host talks to hands the run
+    /// to a lane process of its own, and that is what is copied.
     fn branch_pids(&self) -> Vec<u32> {
-        let id = self.child.id();
+        let [id] = children(self.child.id())[..] else {
+            panic!("the worker does not have one lane");
+        };
         // The engine keeps to one thread, which is also what makes it copyable.
         let threads = std::fs::read_dir(format!("/proc/{id}/task"))
             .unwrap()
             .count();
         assert_eq!(threads, 1, "the worker has more than one thread");
-        std::fs::read_to_string(format!("/proc/{id}/task/{id}/children"))
-            .unwrap_or_default()
-            .split_whitespace()
-            .map(|p| p.parse().unwrap())
-            .collect()
+        children(id)
     }
 }
 
@@ -146,6 +145,15 @@ impl Drop for Worker {
 }
 
 /// Gone, or ended and waiting to be collected.
+/// The processes the main thread of `id` has started.
+fn children(id: u32) -> Vec<u32> {
+    std::fs::read_to_string(format!("/proc/{id}/task/{id}/children"))
+        .unwrap_or_default()
+        .split_whitespace()
+        .map(|p| p.parse().unwrap())
+        .collect()
+}
+
 fn ended(pid: u32) -> bool {
     std::fs::read_to_string(format!("/proc/{pid}/stat"))
         .map_or(true, |s| s.rsplit_once(") ").unwrap().1.starts_with('Z'))

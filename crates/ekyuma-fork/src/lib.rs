@@ -122,12 +122,7 @@ pub fn split() -> Result<Side, SplitError> {
 /// Ask the kernel to kill this process when the one it was copied from ends.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn end_with_the_original() -> bool {
-    use nix::libc;
-    // SAFETY: this option of `prctl` takes a signal number and no pointer, so it reads and writes
-    // no memory of ours.
-    #[allow(unsafe_code)]
-    let done = unsafe { libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) };
-    done == 0
+    rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL)).is_ok()
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]

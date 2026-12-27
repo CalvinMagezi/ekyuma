@@ -6,8 +6,8 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
-# Not the workspace lints: copying a process, and tying the copy's life to the original, need
-# `unsafe`. It is allowed on those two blocks alone, and denied everywhere else in the crate.
+# Not the workspace lints: copying a process needs `unsafe`. It is allowed on that one block alone,
+# and denied everywhere else in the crate.
 [lints.rust]
 unsafe_code = "deny"
 
@@ -16,3 +16,4 @@ all = { level = "deny", priority = -1 }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 nix = { version = "0.31", default-features = false, features = ["process", "signal", "fs"] }
+rustix = { version = "1", default-features = false, features = ["std", "process"] }

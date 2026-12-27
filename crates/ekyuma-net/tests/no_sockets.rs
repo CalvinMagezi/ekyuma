@@ -20,6 +20,8 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/ekyuma-act/tests/common/mod.rs",
     "crates/ekyuma-fixtures/src/lib.rs",
     "crates/ekyuma-tool/tests/protocol.rs",
+    // A local server with pages that end a lane.
+    "crates/ekyuma-tool/tests/lanes.rs",
     "crates/ekyuma-tool/tests/replay.rs",
     // A scripted local app to record a run against.
     "crates/ekyuma-tool/tests/tape.rs",

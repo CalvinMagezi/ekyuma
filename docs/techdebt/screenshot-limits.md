@@ -25,6 +25,9 @@
   it for symbols, Arabic and Hebrew. A page that names another font gets the next one it lists,
   unless it serves the font itself. South and East Asian scripts, Ethiopic and newer emoji draw as
   boxes, from a fixed list of ranges in `prepare.rs`.
+- **Pictures** (`ekyuma-render/src/pictures.rs`). `srcset`, `<picture>` and a video's poster are
+  settled before drawing, reading only width queries. AVIF and ICO cannot be decoded, so they show
+  their `alt` text unless the page offers another type. `image-set()` in a stylesheet draws nothing.
 - **What scripts paint** (`canvas`, sizes read from layout) is not there, and `video`, `iframe` and
   WebGL draw as nothing.
 - **Scroll.** The picture is taken from the top; a page's own scrolled containers are not scrolled.

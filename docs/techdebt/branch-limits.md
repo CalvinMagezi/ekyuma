@@ -20,6 +20,8 @@ side can see what the other does. What is not memory is not copied.
 - **What branches spent, in the trunk's `usage`.** A branch's `usage` counts the run up to the fork and
   its own requests since. The trunk's counts the trunk only, so ask each branch before closing it when
   the data cost of the whole run matters.
+- **Branches, when the trunk's own page ends or holds the lane.** The worker starts a new lane, and
+  every branch goes with the old one. A branch's page that does the same costs that branch only.
 - **The log of a branch that dies.** `close` answers with what the branch did, but a branch that stops
   by a limit or a fault takes its log with it, although what it sent was sent. Read `log` as you go
   where that matters.

@@ -1,6 +1,8 @@
 use crate::branches::{self, Branches, Forked, ToTrunk};
+use crate::supervise::time_for_branch;
 use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
+use std::time::Duration;
 
 use ekyuma_act::{
     ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError,
@@ -20,6 +22,8 @@ pub struct Limits {
     /// The same for the lines before the run is set up: `init` carries the files to upload.
     pub max_init_line: usize,
     pub default_snapshot_chars: usize,
+    /// The longest one request may take. A branch is given a little less.
+    pub max_request: Duration,
 }
 
 impl Default for Limits {
@@ -28,6 +32,7 @@ impl Default for Limits {
             max_line: 1 << 20,
             max_init_line: 16 << 20,
             default_snapshot_chars: 12_000,
+            max_request: Duration::from_secs(50),
         }
     }
 }
@@ -312,7 +317,9 @@ impl Lane {
                     if let Some(name) = elsewhere {
                         let closing = matches!(req.op, Op::Close {});
                         let session = self.session.as_mut();
-                        self.branches.forward(&id, name, &line, closing, session)
+                        let wait = time_for_branch(self.limits.max_request, &line);
+                        self.branches
+                            .forward(&id, name, &line, wait, closing, session)
                     } else if matches!(req.op, Op::Close {}) {
                         // A branch takes its log with it, so its last answer says what it did
                         // and what it did not spend.
