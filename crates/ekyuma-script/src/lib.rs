@@ -304,6 +304,8 @@ pub(crate) struct State {
     pub secret_fields: HashMap<u32, String>,
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
+    /// Answers a slow connection has not delivered yet.
+    pub held: Vec<timing::Held>,
     pub next_fetch: u32,
     pub host_calls: Vec<(u32, PageCall)>,
     pub next_host_call: u32,
@@ -432,8 +434,6 @@ pub struct ScriptRuntime {
     hooks: std::rc::Rc<hooks::RejectionTracker>,
     /// Database tasks run so far, against [`MAX_TASKS`].
     tasks_run: usize,
-    /// Answers a slow connection has not delivered yet.
-    held: Vec<timing::Held>,
 }
 
 fn clip(s: &str) -> String {
@@ -474,6 +474,7 @@ impl ScriptRuntime {
                 secret_fields: HashMap::new(),
                 no_run,
                 pending: Vec::new(),
+                held: Vec::new(),
                 next_fetch: 1,
                 host_calls: Vec::new(),
                 next_host_call: 0,
@@ -516,7 +517,6 @@ impl ScriptRuntime {
             modules,
             hooks,
             tasks_run: 0,
-            held: Vec::new(),
         };
         let setup = rt
             .ctx
@@ -874,14 +874,14 @@ impl ScriptRuntime {
         ) && waited < MAX_MODULE_WAIT_MS
             && let Some(due) = self.next_answer()
         {
-            let step = due.max(1);
+            let step = due.clamp(1, MAX_MODULE_WAIT_MS - waited);
             let report = self.advance(step, net);
             STATE.with(|s| {
                 if let Some(b) = s.borrow_mut().as_mut() {
                     b.report.merge(report);
                 }
             });
-            waited = waited.saturating_add(step);
+            waited += step;
         }
         self.eval("__ek.setScript(-1)");
         match promise.state() {

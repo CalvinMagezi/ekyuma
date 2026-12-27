@@ -355,11 +355,16 @@ impl Worker {
                 if *used >= most_ms || *turns > most_turns {
                     break None;
                 }
-                let step = due.clamp(1, most_ms - *used);
+                // While an answer is on its way a timer that is always due moves in larger steps,
+                // so it does not use up the turns before the answer is here.
+                let least = rt.next_answer().map_or(1, |a| a.min(100));
+                let step = due.max(least).clamp(1, most_ms - *used);
                 *used += step;
                 report.merge(rt.advance(step, net));
             };
-            let took = waited + spent;
+            // Only a worker that waited on the connection makes the page wait: on a good one the
+            // page has its answer at once, as before.
+            let took = if waited > 0 { waited + spent } else { 0 };
             // What it was still waiting for comes in behind its answer, so a worker that answered
             // from its cache after a timeout still keeps the newer copy.
             let mut turns = 0;

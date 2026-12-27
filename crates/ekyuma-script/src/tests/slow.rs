@@ -116,3 +116,33 @@ fn a_connection_that_goes_takes_what_was_on_its_way() {
     assert_eq!(text_of(&rt, "out"), "the run is offline");
     assert!(!rt.timers_pending());
 }
+
+#[test]
+fn a_request_given_up_is_not_waited_for_or_counted() {
+    let (mut rt, mut net, _) = play(
+        "const c = new AbortController(); fetch('/30000', { signal: c.signal }).catch(() => say('gave up'));
+         setTimeout(() => { c.abort(); say('shown'); setTimeout(() => say('gone'), 5000); }, 500);",
+        1_000,
+    );
+    // The toast is still up when the page has settled.
+    assert_eq!(text_of(&rt, "out"), "shown, gave up");
+    let r = rt.advance(60_000, &mut net);
+    assert_eq!(r.messages, 0);
+}
+
+#[test]
+fn a_request_reused_shows_only_the_newest_answer() {
+    for script in [
+        "x.open('GET', '/900'); x.send(); x.open('GET', '/300'); x.send();",
+        "x.open('GET', '/0'); x.send(); x.open('GET', '/300'); x.send();",
+    ] {
+        let (rt, _, r) = play(
+            &format!(
+                "const x = new XMLHttpRequest(); x.onload = () => say(x.responseText);\n{script}"
+            ),
+            2_000,
+        );
+        assert!(r.errors.is_empty(), "{:?}", r.errors);
+        assert_eq!(text_of(&rt, "out"), "/300", "{script}");
+    }
+}

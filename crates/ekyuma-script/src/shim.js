@@ -1293,6 +1293,12 @@ class EventTarget {
     }
   };
   const inflight = new Map();
+  // Stop waiting for a request's answer. Whether there was one still to come.
+  const giveUp = (id) => {
+    if (!inflight.delete(id)) return false;
+    N('abort', id);
+    return true;
+  };
   function sendRequest(method, url, headers, body, mode, credentials, redirect, done) {
     const flat = [];
     for (const [k, v] of headers) flat.push(String(k), String(v));
@@ -1330,14 +1336,14 @@ class EventTarget {
       });
       // A request given up before its answer arrives fails now, and the answer is thrown away.
       if (signal && signal.addEventListener) {
-        over = () => { if (inflight.delete(id)) reject(signal.reason); };
+        over = () => { if (giveUp(id)) reject(signal.reason); };
         signal.addEventListener('abort', over, { once: true });
       }
     } catch (e) { reject(e); }
   });
   g.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
     constructor() { super(); this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = ''; this.responseURL = ''; this.responseType = ''; this.__h = new Headers(); this.__rh = new Headers(); this.upload = new EventTarget(); this.timeout = 0; this.withCredentials = false; }
-    open(method, url, async) { if (async === false) throw new Error('synchronous requests are not supported'); this.__m = String(method).toUpperCase(); this.__u = String(url); this.readyState = 1; this.__ready(); }
+    open(method, url, async) { if (async === false) throw new Error('synchronous requests are not supported'); this.__giveUp(); this.__m = String(method).toUpperCase(); this.__u = String(url); this.readyState = 1; this.__ready(); }
     setRequestHeader(k, v) { this.__h.append(k, v); }
     getResponseHeader(k) { return this.__rh.get(k); }
     getAllResponseHeaders() { let s = ''; this.__rh.forEach((v, k) => { s += k + ': ' + v + '\r\n'; }); return s; }
@@ -1345,6 +1351,7 @@ class EventTarget {
     abort() {
       this.__aborted = true;
       if (this.__giveUp()) this.__over('abort');
+      if (this.readyState === 4) this.readyState = 0;
     }
     // Stop waiting for the answer. Whether there was one still to come.
     __giveUp() {
@@ -1352,13 +1359,14 @@ class EventTarget {
       this.__timer = undefined;
       const id = this.__id;
       this.__id = undefined;
-      return id !== undefined && inflight.delete(id);
+      return id !== undefined && giveUp(id);
     }
     __over(how) { this.readyState = 4; this.status = 0; this.__ready(); this.__fire(how); this.__fire('loadend'); }
     __ready() { const f = this.onreadystatechange; if (typeof f === 'function') { try { f.call(this); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(new Event('readystatechange')); }
     __fire(t) { const f = this['on' + t]; const ev = new Event(t); if (typeof f === 'function') { try { f.call(this, ev); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(ev); }
     send(body) {
       const credentials = this.withCredentials ? 'include' : 'same-origin';
+      this.__giveUp();
       this.__aborted = false;
       this.__id = sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, 'cors', credentials, 'follow', (ok, status, text, finalUrl, hs) => {
         this.__giveUp();
