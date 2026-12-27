@@ -349,3 +349,41 @@ fn an_account_name_in_the_address_can_still_be_expected() {
     let out = ekyuma(&[path.to_str().unwrap()], &login);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
 }
+
+#[test]
+fn a_control_a_person_could_not_use_fails_the_step_unless_the_step_insists() {
+    let page = r#"<!doctype html><title>t</title><h1>Cart</h1>
+        <div style="pointer-events:none"><button onclick="document.title='paid';
+        new Path2D()">Pay</button></div>"#;
+    let port = ekyuma_fixtures::serve_pages(vec![("/".to_owned(), page.to_owned())]);
+    let base = format!("http://127.0.0.1:{port}");
+    let steps = |force: bool| {
+        json!({ "base": base, "timeout_ms": 500, "steps": [
+            {"open": "/"},
+            {"click": {"role": "button", "name": "Pay"}, "force": force},
+            {"expect_no_problems": true},
+        ]})
+    };
+
+    let refused = ekyuma(&[file("blocked", &steps(false)).to_str().unwrap()], &[]);
+    let text = said(&refused);
+    assert_eq!(refused.status.code(), Some(1), "{text}");
+    assert!(text.contains("add \"force\": true to the step"), "{text}");
+
+    // Forced, the click goes through, and the error it sets off says whose limit it may be.
+    let forced = ekyuma(&[file("forced", &steps(true)).to_str().unwrap()], &[]);
+    let text = said(&forced);
+    assert!(text.contains("2. click button \"Pay\"  ok"), "{text}");
+    assert!(
+        text.contains("may be Ekyuma's own limit: the page uses Path2D"),
+        "{text}"
+    );
+
+    let wrong = file(
+        "force-elsewhere",
+        &json!({ "base": base, "steps": [{"open": "/", "force": true}] }),
+    );
+    let out = ekyuma(&[wrong.to_str().unwrap()], &[]);
+    assert_eq!(out.status.code(), Some(2), "{}", said(&out));
+    assert!(said(&out).contains("force does not go with this step"));
+}

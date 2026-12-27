@@ -258,6 +258,7 @@ struct RawStep {
     status: Option<u16>,
     ignore: Option<Vec<String>>,
     timeout_ms: Option<u32>,
+    force: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -269,8 +270,9 @@ pub struct Check {
     pub network: Option<String>,
     pub scripts: bool,
     pub max_requests: Option<u32>,
-    /// Each step and how long it may wait for what it names.
-    pub steps: Vec<(Step, u32)>,
+    /// Each step, how long it may wait for what it names, and whether it acts on a control that
+    /// Ekyuma reads as one a person could not use.
+    pub steps: Vec<(Step, u32, bool)>,
 }
 
 impl Check {
@@ -287,7 +289,21 @@ impl Check {
                 .map_err(|e| e.to_string())
                 .and_then(|mut s| {
                     let wait = s.timeout_ms.take().unwrap_or(timeout).min(MAX_TIMEOUT_MS);
-                    Ok((step(s)?, wait))
+                    let force = s.force.take();
+                    let step = step(s)?;
+                    let acts = matches!(
+                        step,
+                        Step::Click(_)
+                            | Step::Fill(..)
+                            | Step::FillSecret(..)
+                            | Step::Select(..)
+                            | Step::Set(..)
+                            | Step::Press(..)
+                    );
+                    if force.is_some() && !acts {
+                        return Err("force does not go with this step".to_owned());
+                    }
+                    Ok((step, wait, force == Some(true)))
                 })
                 .map_err(|e| format!("step {}: {e}", i + 1))?;
             steps.push(step);
@@ -309,7 +325,7 @@ impl Check {
         let mut names: Vec<&str> = self
             .steps
             .iter()
-            .filter_map(|(s, _)| match s {
+            .filter_map(|(s, _, _)| match s {
                 Step::SignIn(login, _) | Step::FillSecret(_, login, _) => Some(login.as_str()),
                 _ => None,
             })

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use ekyuma_act::{Action, SignInOutcome};
+use ekyuma_act::{ActError, Action, SignInOutcome};
 use ekyuma_core::{Event, Problems};
 use ekyuma_net::{Network, Origin, Policy, Refusal, display_url};
 use url::Url;
@@ -118,8 +118,9 @@ pub fn run(
 
     let mut report = Report::new(&check.name);
     let began = Instant::now();
-    for (i, (step, wait)) in check.steps.iter().enumerate() {
+    for (i, (step, wait, force)) in check.steps.iter().enumerate() {
         let from = s.events().events().len();
+        s.set_force(*force);
         let result = take(&mut s, &base, step, Duration::from_millis(u64::from(*wait)));
         let problems = Problems::read(&s.events().events()[from..]);
         let failed = result.is_err();
@@ -239,7 +240,15 @@ fn until<T>(
 }
 
 fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Missing> {
-    let act = |s: &mut Live, action: Action| s.act(action).map(|_| ()).map_err(|e| refused(s, e));
+    let act = |s: &mut Live, action: Action| {
+        s.act(action).map(|_| ()).map_err(|e| match e {
+            ActError::Blocked(why) => Missing::from(format!(
+                "a person could not use this: {why}. This is Ekyuma's reading of the page; if it \
+                 is wrong, add \"force\": true to the step"
+            )),
+            e => refused(s, e),
+        })
+    };
     let reference = |s: &mut Live, target: &super::spec::Target| {
         until(s, wait, |_, view| {
             let node = view.one(target)?;
