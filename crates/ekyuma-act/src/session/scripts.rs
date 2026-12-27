@@ -787,6 +787,8 @@ impl<R: Resolve> Session<R> {
         // The previous page's runtime goes before a new one starts.
         if let Some(mut old) = self.runtime.take() {
             self.keep_storage(&mut old);
+            drop(old);
+            ekyuma_script::collect_garbage();
         }
         self.sockets.clear(); // and its sockets, which close with it
         if !self.scripts_enabled {
