@@ -125,7 +125,7 @@ impl Connector {
         }
         door.link_mut().begin()?;
         let (control, mut stream) = self.dial(&pinned, Duration::from_millis(left))?;
-        let key = base64(&key_bytes(clock.now_ms()));
+        let key = base64(&key_bytes(clock.page_ms()));
         let target = {
             let u = pinned.url();
             let mut t = u.path().to_owned();
@@ -215,7 +215,7 @@ impl Connector {
             protocol,
             sent_close: false,
             closed: false,
-            mask_state: (clock.now_ms() as u32) ^ 0x9e37_79b9,
+            mask_state: (clock.page_ms() as u32) ^ 0x9e37_79b9,
         })
     }
 }

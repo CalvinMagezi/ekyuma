@@ -17,6 +17,7 @@ mod host;
 mod modules;
 mod net;
 mod timing;
+mod urls;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
@@ -35,6 +36,7 @@ use ekyuma_net::redact_places;
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
+const ELEMENTS: &str = include_str!("elements.js");
 const CLONE: &str = include_str!("clone.js");
 /// Not run with the others: see `clone.js`.
 const IDB: &str = include_str!("idb.js");
@@ -382,7 +384,7 @@ impl State {
         // a text box and a text area the same whatever they hold.
         for (id, value) in &self.values {
             let id = NodeId(*id);
-            if self.doc.tag(id) != Some("select") {
+            if value == UNSET || self.doc.tag(id) != Some("select") {
                 continue;
             }
             for option in self.doc.descendants(id) {
@@ -423,6 +425,9 @@ impl Clock for VirtualClock {
         })
     }
 }
+
+/// What a field's value is after `form.reset()`: nothing written, so the page's own shows.
+pub const UNSET: &str = "\u{0}unset";
 
 /// What fields hold, as scripts and the agent left them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -534,6 +539,7 @@ impl ScriptRuntime {
             .and_then(|()| {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
@@ -576,7 +582,8 @@ impl ScriptRuntime {
         });
     }
 
-    /// Values and checked states as scripts left them, for the session to keep.
+    /// Values and checked states as scripts left them, for the session to keep. A value of
+    /// [`UNSET`] says the field was reset.
     pub fn values(&self) -> FieldState {
         STATE.with(|s| {
             let b = s.borrow();
@@ -1042,6 +1049,11 @@ impl ScriptRuntime {
             session: read("session", MAX_STORE),
             idb: read("idb", MAX_IDB),
         }
+    }
+
+    /// What `Date.now()` answers in the page now.
+    pub fn date_now_ms(&self) -> i64 {
+        VirtualClock.system_time_millis()
     }
 
     pub(crate) fn array(&mut self, items: Vec<JsValue>) -> JsValue {
