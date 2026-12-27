@@ -6,8 +6,10 @@
   the two cannot be linked into one program. Move up when a Boa release allows it.
 - **Fields.** A `placeholder` is drawn by putting it in the field as grey text, and a closed `select`
   by showing only its chosen option, without the arrow. Checkboxes and radios look unlike a browser's.
-- **Fonts.** Only DejaVu Sans, Sans Mono and Serif. A page that names another font gets one of these
-  unless it serves the font itself, and scripts DejaVu lacks (Chinese, emoji) draw as boxes.
+- **Fonts.** Liberation stands in for Arial, Helvetica, Times and Courier, with DejaVu Sans behind
+  it for symbols, Arabic and Hebrew. A page that names another font gets the next one it lists,
+  unless it serves the font itself. South and East Asian scripts, Ethiopic and newer emoji draw as
+  boxes, from a fixed list of ranges in `prepare.rs`.
 - **What scripts paint** (`canvas`, sizes read from layout) is not there, and `video`, `iframe` and
   WebGL draw as nothing.
 - **Scroll.** The picture is taken from the top; a page's own scrolled containers are not scrolled.

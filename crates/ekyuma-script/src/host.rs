@@ -639,6 +639,13 @@ fn dispatch(
             Ok(JsValue::undefined())
         }
         "tick" => Ok(JsValue::undefined()),
+        // The page gave a request up: one not yet sent is not sent, and no answer is waited for.
+        "abort" => {
+            let id = args.get(1).and_then(JsValue::as_number).unwrap_or(-1.0);
+            st.pending.retain(|(at, _)| f64::from(*at) != id);
+            st.held.retain(|h| f64::from(h.id) != id);
+            Ok(JsValue::undefined())
+        }
         "fetch" => {
             let method = text_clone(args, 1);
             if !matches!(method.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE") {

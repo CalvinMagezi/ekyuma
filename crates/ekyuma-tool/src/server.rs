@@ -102,6 +102,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::BadSize => "bad_size".to_owned(),
         ActError::RenderFailed => "render_failed".to_owned(),
         ActError::SecretInAddress => "secret_in_address".to_owned(),
+        ActError::SecretEchoed => "secret_echoed".to_owned(),
         ActError::NotASignIn => "not_a_sign_in".to_owned(),
         ActError::NoForm => "no_form".to_owned(),
         ActError::NoPasswordBox => "no_password_box".to_owned(),

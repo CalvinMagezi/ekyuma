@@ -16,6 +16,7 @@ mod hooks;
 mod host;
 mod modules;
 mod net;
+mod timing;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
@@ -49,6 +50,8 @@ const MAX_DIALOG_TEXT: usize = 16 * 1024;
 const MAX_ERROR_TEXT: usize = 800;
 const MAX_SCRIPTS: usize = 1000;
 const MAX_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+/// The most virtual time a module waits for answers before the page goes on without it.
+const MAX_MODULE_WAIT_MS: u32 = 120_000;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -310,6 +313,8 @@ pub(crate) struct State {
     pub secret_fields: HashMap<u32, String>,
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
+    /// Answers a slow connection has not delivered yet.
+    pub held: Vec<timing::Held>,
     pub next_fetch: u32,
     pub host_calls: Vec<(u32, PageCall)>,
     pub next_host_call: u32,
@@ -488,6 +493,7 @@ impl ScriptRuntime {
                 secret_fields: HashMap::new(),
                 no_run,
                 pending: Vec::new(),
+                held: Vec::new(),
                 next_fetch: 1,
                 host_calls: Vec::new(),
                 next_host_call: 0,
@@ -881,6 +887,22 @@ impl ScriptRuntime {
         self.eval(&format!("__ek.setScript({})", id.0));
         let promise = module.load_link_evaluate(&mut self.ctx);
         self.pump(net);
+        let mut waited = 0;
+        while matches!(
+            promise.state(),
+            boa_engine::builtins::promise::PromiseState::Pending
+        ) && waited < MAX_MODULE_WAIT_MS
+            && let Some(due) = self.next_answer()
+        {
+            let step = due.clamp(1, MAX_MODULE_WAIT_MS - waited);
+            let report = self.advance(step, net);
+            STATE.with(|s| {
+                if let Some(b) = s.borrow_mut().as_mut() {
+                    b.report.merge(report);
+                }
+            });
+            waited += step;
+        }
         self.eval("__ek.setScript(-1)");
         match promise.state() {
             boa_engine::builtins::promise::PromiseState::Rejected(v) => {
@@ -985,9 +1007,18 @@ impl ScriptRuntime {
 
     /// The connection went or came back: `navigator.onLine` changes and the window is told.
     pub fn set_online(&mut self, online: bool, net: &mut dyn Net) -> Report {
+        let lost_some = !online && self.lose_answers();
         self.eval(&format!("__ek.setOnline({online})"));
+        // What was lost fails now, before anything else the page does.
+        let lost = if lost_some {
+            self.advance(0, net)
+        } else {
+            Report::default()
+        };
         self.pump(net);
-        self.take_report()
+        let mut r = self.take_report();
+        r.merge(lost);
+        r
     }
 
     /// The session moved to another entry of this same document: show its address and state, and
@@ -1040,25 +1071,6 @@ impl ScriptRuntime {
         }
     }
 
-    /// Move the virtual clock forward and run the timers that come due.
-    pub fn advance(&mut self, ms: u32, net: &mut dyn Net) -> Report {
-        STATE.with(|s| s.borrow_mut().as_mut().expect("state").now_ms += i64::from(ms));
-        let fired = self
-            .eval(&format!("__ek.advance({ms})"))
-            .and_then(|v| v.as_number())
-            .unwrap_or(0.0);
-        self.pump(net);
-        let mut r = self.take_report();
-        r.timers_fired += fired as usize;
-        r
-    }
-
-    /// How long until the next timer is due, if any is waiting.
-    pub(crate) fn next_due(&mut self) -> Option<u32> {
-        let due = self.eval("__ek.nextDue()").and_then(|v| v.as_number())?;
-        (due >= 0.0).then_some(due as u32)
-    }
-
     pub(crate) fn array(&mut self, items: Vec<JsValue>) -> JsValue {
         boa_engine::object::builtins::JsArray::from_iter(items, &mut self.ctx).into()
     }
@@ -1083,31 +1095,6 @@ impl ScriptRuntime {
                 .filter(|n| (n.0 as usize) < state.doc.len() && state.doc.element(*n).is_some())
                 .collect()
         })
-    }
-
-    /// Whether timers are waiting.
-    pub fn timers_pending(&mut self) -> bool {
-        let timers = self
-            .eval("__ek.pending()")
-            .and_then(|v| v.as_number())
-            .is_some_and(|n| n > 0.0);
-        // Database work left over from a long run is waiting too.
-        timers
-            || (self.tasks_run < MAX_TASKS
-                && STATE.with(|s| s.borrow().as_ref().is_some_and(|b| b.tasks_due)))
-    }
-
-    /// Run timers until none are due within `budget_ms` of virtual time, in steps, so a page that
-    /// settles after a few timeouts is settled when the agent looks.
-    pub fn settle(&mut self, budget_ms: u32, net: &mut dyn Net) -> Report {
-        let mut all = Report::default();
-        let mut spent = 0;
-        while spent < budget_ms && self.timers_pending() {
-            let step = 50.min(budget_ms - spent);
-            all.merge(self.advance(step, net));
-            spent += step;
-        }
-        all
     }
 }
 

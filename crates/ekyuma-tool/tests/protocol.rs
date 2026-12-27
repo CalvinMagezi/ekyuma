@@ -339,15 +339,58 @@ fn a_run_on_a_named_network_says_what_it_used_and_why_it_failed() {
     w.finish();
 }
 
+/// A page's script can nest far past what 8 MB of stack holds. The lane must live through it.
 #[test]
-fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
+fn deeply_nested_script_runs_instead_of_ending_the_lane() {
+    let brackets = 600;
+    let functions = 200;
+    let page = format!(
+        "<p id=a>a</p><p id=b>b</p><script>document.getElementById('a').textContent = String({}41 + 1{});</script><script>{}document.getElementById('b').textContent = 'deep';{}</script>",
+        "(".repeat(brackets),
+        ")".repeat(brackets),
+        "(function(){".repeat(functions),
+        "})()".repeat(functions),
+    );
+    let base = one_page(page);
+    for args in [&[][..], &["--max-memory-mb", "2048"]] {
+        if !args.is_empty() && !cfg!(target_os = "linux") {
+            continue;
+        }
+        let mut w = Worker::start(args);
+        let r = w.call(json!({"id": 0, "op": "init",
+            "policy": {"scope": "listed", "allow_private": [base], "scripts": true}}));
+        assert_eq!(r["ok"], true, "{r}");
+        let r = w.call(json!({"id": 1, "op": "open", "url": base}));
+        assert_eq!(r["ok"], true, "{r}");
+        let snap = w.text("snapshot");
+        assert!(snap.contains("42") && snap.contains("deep"), "{snap}");
+    }
+}
+
+/// A cap too tight for the large stack keeps the small one, and the lane still works as it did.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_tightly_capped_lane_still_runs_scripts() {
+    let base = one_page(
+        "<p id=a>a</p><script>document.getElementById('a').textContent = 'ran';</script>"
+            .to_owned(),
+    );
+    let mut w = Worker::start(&["--max-memory-mb", "192"]);
+    w.call(json!({"id": 0, "op": "init",
+        "policy": {"scope": "listed", "allow_private": [base], "scripts": true}}));
+    let r = w.call(json!({"id": 1, "op": "open", "url": base}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(w.text("snapshot").contains("ran"));
+}
+
+/// Serves `body` to every request.
+fn one_page(body: String) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        let body = "<input type=checkbox aria-label=Agree onclick=\"return confirm('Sure?')\">";
         for mut stream in listener.incoming().flatten() {
-            let mut asked = [0u8; 4096];
-            let _ = stream.read(&mut asked);
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -355,7 +398,14 @@ fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
             );
         }
     });
-    let base = format!("http://127.0.0.1:{port}");
+    format!("http://127.0.0.1:{port}")
+}
+
+#[test]
+fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
+    let base = one_page(
+        "<input type=checkbox aria-label=Agree onclick=\"return confirm('Sure?')\">".to_owned(),
+    );
     let mut w = Worker::start(&[]);
     let started = w.call(json!({"id": 0, "op": "init",
         "policy": {"scope": "listed", "allow_private": [base], "scripts": true}}));

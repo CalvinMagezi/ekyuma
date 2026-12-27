@@ -4,14 +4,17 @@ use encoding_rs::Encoding;
 /// order mark, and otherwise the page is UTF-8. A `<meta charset>` in the page is not read yet
 /// (`docs/techdebt/meta-charset.md`). Bytes that do not fit become U+FFFD, never an error.
 pub fn decode(bytes: &[u8], content_type: Option<&str>) -> String {
-    let from_header = content_type
-        .and_then(charset_param)
-        .and_then(|l| Encoding::for_label(l.as_bytes()));
+    let from_header = content_type.and_then(charset);
     let (enc, body) = match Encoding::for_bom(bytes) {
         Some((enc, len)) => (enc, &bytes[len..]),
         None => (from_header.unwrap_or(encoding_rs::UTF_8), bytes),
     };
     enc.decode_without_bom_handling(body).0.into_owned()
+}
+
+/// The character set a `Content-Type` names, if it is one that is known.
+pub(crate) fn charset(content_type: &str) -> Option<&'static Encoding> {
+    charset_param(content_type).and_then(|label| Encoding::for_label(label.as_bytes()))
 }
 
 fn charset_param(content_type: &str) -> Option<String> {
