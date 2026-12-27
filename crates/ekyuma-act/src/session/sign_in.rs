@@ -160,9 +160,26 @@ fn user_box(doc: &Document, password: Option<NodeId>) -> Option<NodeId> {
         .or_else(|| (near.len() == 1).then(|| near[0]))
 }
 
-/// A box for a one-time code. A box merely called `code` (a coupon) is one only if it takes digits.
+/// A box for a one-time code is asked for.
 fn code_box(doc: &Document) -> bool {
-    shown(doc, "input").into_iter().any(|n| {
+    !code_boxes(doc).is_empty()
+}
+
+fn names_of(doc: &Document, boxes: &[NodeId]) -> Vec<String> {
+    boxes
+        .iter()
+        .map(|&n| {
+            let of = |a| lower(doc, n, a);
+            format!("{} {} {}", of("name"), of("id"), of("autocomplete"))
+        })
+        .collect()
+}
+
+/// The boxes for a one-time code. A box merely called `code` (a coupon) is one only if it takes
+/// digits.
+fn code_boxes(doc: &Document) -> Vec<NodeId> {
+    let mut boxes = shown(doc, "input");
+    boxes.retain(|&n| {
         let named = [lower(doc, n, "name"), lower(doc, n, "id")];
         let numeric = lower(doc, n, "inputmode") == "numeric";
         lower(doc, n, "autocomplete") == "one-time-code"
@@ -172,7 +189,8 @@ fn code_box(doc: &Document) -> bool {
                     || a.contains("verification")
                     || (numeric && a.contains("code"))
             })
-    })
+    });
+    boxes
 }
 
 fn robot_check(doc: &Document) -> bool {
@@ -313,14 +331,14 @@ impl<R: Resolve> Session<R> {
 
     /// Let a page with scripts run on until `done` or nothing more can happen.
     fn wait_until(&mut self, done: impl Fn(&Document) -> bool) -> Result<bool, ActError> {
-        let started = self.clock.now_ms();
+        let started = self.clock.page_ms();
         for _ in 0..MAX_LOOKS {
             if done(self.document()?) {
                 return Ok(true);
             }
             let step = self.wait(STEP_MS)?;
             let quiet = !step.changed && step.waited_ms < 50;
-            if quiet || self.clock.now_ms().saturating_sub(started) > FORM_WAIT_MS {
+            if quiet || self.clock.page_ms().saturating_sub(started) > FORM_WAIT_MS {
                 break;
             }
         }
@@ -521,31 +539,44 @@ impl<R: Resolve> Session<R> {
         // Typing can redraw the box.
         let password = self.password_box()?.unwrap_or(password);
         let epoch = self.epoch;
+        let coded = names_of(self.document()?, &code_boxes(self.document()?));
         self.send(password)?;
-        self.answer(password, epoch, mark)
+        self.answer(password, epoch, &coded, mark)
     }
 
-    /// `password` is the box that was filled, on the document numbered `epoch`. `mark` is how many
-    /// requests had carried a password before this attempt.
+    /// `password` is the box that was filled, on the document numbered `epoch`, and `coded` the
+    /// names of the code boxes shown beside it. `mark` is how many requests had carried a password before this
+    /// attempt.
     fn answer(
         &mut self,
         password: NodeId,
         epoch: u32,
+        coded: &[String],
         mark: usize,
     ) -> Result<SignInOutcome, ActError> {
-        let sent = self.clock.now_ms();
+        let sent = self.clock.page_ms();
         let mut looks = 0;
         loop {
             let doc = self.document()?;
-            if code_box(doc) {
+            // The box that was filled still asks, whatever its `type` says now.
+            let asks = !passwords(doc).is_empty()
+                || (self.epoch == epoch && shown(doc, "input").contains(&password));
+            // A code box that stood beside the password box says nothing until the password box
+            // has gone. A new one says at once that a code is wanted.
+            let code = code_boxes(doc);
+            let new = if coded.is_empty() {
+                !code.is_empty()
+            } else {
+                // By what they are called: a page that redraws its form has new boxes, not
+                // another code box.
+                self.epoch == epoch && names_of(doc, &code).iter().any(|n| !coded.contains(n))
+            };
+            if new || (!asks && !code.is_empty()) {
                 return Ok(SignInOutcome::NeedsCode);
             }
             if robot_check(doc) {
                 return Ok(SignInOutcome::RobotCheck);
             }
-            // The box that was filled still asks, whatever its `type` says now.
-            let asks = !passwords(doc).is_empty()
-                || (self.epoch == epoch && shown(doc, "input").contains(&password));
             // Only a new document's status speaks of the login: the old one's is the form's.
             let page_status = match &self.page {
                 Some(p) if self.epoch != epoch => p.status,
@@ -561,7 +592,7 @@ impl<R: Resolve> Session<R> {
             let step = self.wait(STEP_MS)?;
             looks += 1;
             let quiet = !step.changed && step.waited_ms < 50;
-            let late = self.clock.now_ms().saturating_sub(sent) > SETTLED_MS || looks >= MAX_LOOKS;
+            let late = self.clock.page_ms().saturating_sub(sent) > SETTLED_MS || looks >= MAX_LOOKS;
             if quiet || late {
                 let doc = self.document()?;
                 let asks = !passwords(doc).is_empty()

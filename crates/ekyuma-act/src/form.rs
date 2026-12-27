@@ -149,6 +149,8 @@ pub(crate) fn collect(
                     .filter(|o| doc.tag(*o) == Some("option"))
                     .collect();
                 let chosen = match typed.get(&c) {
+                    // A script that picked nothing (`selectedIndex = -1`) sends nothing.
+                    Some(Value::Text(v)) if v == "\u{0}none" => Vec::new(),
                     Some(Value::Text(v)) => vec![v.clone()],
                     _ => {
                         let marked: Vec<NodeId> = options
