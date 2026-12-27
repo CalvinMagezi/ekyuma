@@ -162,9 +162,9 @@ mod tests {
 
     #[test]
     fn places_in_a_stack_lose_what_an_address_can_hide() {
-        let token = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6";
+        let part = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"; // gitleaks:allow (made up)
         let stack = format!(
-            "at f (http://example.test/reset/{token}:1:9) / at g (http://example.test/cb(1).js?code=QQ#t=FF#inline-module-3:12:35)"
+            "at f (http://example.test/reset/{part}:1:9) / at g (http://example.test/cb(1).js?code=QQ#t=FF#inline-module-3:12:35)"
         );
         assert_eq!(
             redact_places(&stack),
