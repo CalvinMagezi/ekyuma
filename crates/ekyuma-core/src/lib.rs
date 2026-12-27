@@ -11,7 +11,9 @@
 use serde::{Serialize, Serializer};
 use std::fmt;
 
+mod problems;
 mod scrub;
+pub use problems::{Broken, Problems, Said};
 pub use scrub::{scrub_all, scrub_cut};
 
 /// A labelled secret. The value is reachable only through [`Secret::expose`], whose name makes
@@ -171,6 +173,12 @@ pub enum Event {
     Refused {
         url: String,
         code: String,
+    },
+    /// A request got no answer: nothing listened, the connection broke, or the reply was not HTTP.
+    Failed {
+        method: String,
+        url: String,
+        reason: String,
     },
     Action {
         verb: String,

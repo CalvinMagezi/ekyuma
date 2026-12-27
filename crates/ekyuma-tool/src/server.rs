@@ -3,7 +3,7 @@ use std::io::{BufRead, Write};
 
 use ekyuma_act::{ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session};
 use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
-use ekyuma_core::Secret;
+use ekyuma_core::{Problems, Secret};
 use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
 
@@ -375,6 +375,13 @@ fn handle(
                 .map(|v| scrubbed(s, v))
                 .collect();
             ok(id, json!({ "events": list, "next": events.len() }))
+        }
+        Op::Problems { since } => {
+            let events = s.events().events();
+            let found = Problems::read(&events[since.min(events.len())..]);
+            let mut result = scrubbed(s, serde_json::to_value(found).unwrap_or(Value::Null));
+            result["next"] = json!(events.len());
+            ok(id, result)
         }
         Op::Init { .. } | Op::Close => unreachable!("handled above"),
     }

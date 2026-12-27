@@ -481,3 +481,192 @@ fn fields_and_boxless_elements_measure_as_in_a_browser() {
     assert!(!of("c").shown && of("in").shown);
     assert_eq!(of("b").rect[2..], [100.0, 40.0]);
 }
+
+/// The picture's width in which ink of a colour was found: its first and last column.
+fn columns(s: &Shot, is: impl Fn(&[u8]) -> bool) -> Option<(u32, u32)> {
+    let pixels = pixels(s);
+    let width = s.width as usize;
+    let found: Vec<usize> = pixels
+        .chunks_exact(4)
+        .enumerate()
+        .filter(|(_, p)| is(p))
+        .map(|(i, _)| i % width)
+        .collect();
+    Some((*found.iter().min()? as u32, *found.iter().max()? as u32))
+}
+
+fn wide() -> Options {
+    Options {
+        width: 400,
+        height: 100,
+        full_page: false,
+    }
+}
+
+fn red(p: &[u8]) -> bool {
+    p[0] > 180 && p[1] < 100 && p[2] < 100
+}
+
+#[test]
+fn an_inline_element_keeps_its_space_to_the_sides() {
+    let s = shot(
+        "<body style='margin:0'><a style='margin-left:100px;padding:0 20px;background:#f00'>\
+         go</a>",
+        wide(),
+    );
+    let (first, last) = columns(&s, red).expect("a red label");
+    assert_eq!(first, 100);
+    assert!(last >= 150, "{last}");
+}
+
+#[test]
+fn text_filled_with_a_gradient_is_not_lost() {
+    let s = shot(
+        "<h1>One <span style='background:linear-gradient(#f00,#f00);-webkit-background-clip:text;\
+         background-clip:text;color:transparent'>two</span></h1>",
+        wide(),
+    );
+    assert!(columns(&s, red).is_some());
+}
+
+#[test]
+fn clamped_text_stops_after_its_lines() {
+    let words = "word ".repeat(60);
+    let s = shot(
+        &format!(
+            "<style>body{{margin:0;font:16px/20px sans-serif}}div{{width:120px;overflow:hidden;\
+             display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}}</style>\
+             <div>{words}</div><p style='margin:0;width:50px;height:10px;background:#f00'></p>"
+        ),
+        wide(),
+    );
+    // The block after the text starts under its second line.
+    assert_eq!(at(&s, 10, 39), [255, 255, 255]);
+    assert_eq!(at(&s, 10, 45), [255, 0, 0]);
+}
+
+#[test]
+fn a_control_the_page_draws_itself_gets_no_tick_of_ours() {
+    let styled = "<body style='margin:0'><input type=checkbox checked \
+                  style='appearance:none;margin:0;width:40px;height:40px;background:#f00'>";
+    let s = shot(styled, wide());
+    for (x, y) in [(5, 5), (20, 20), (30, 12)] {
+        assert_eq!(at(&s, x, y), [255, 0, 0]);
+    }
+    let ours = shot(
+        "<body style='margin:0'><input type=checkbox checked style='margin:0;width:40px;height:40px'>",
+        wide(),
+    );
+    assert!(columns(&ours, |p| p[2] > 200 && p[0] < 60).is_some());
+}
+
+#[test]
+fn a_parent_is_styled_by_what_it_holds() {
+    let s = shot(
+        "<style>body{margin:0}div{height:50px}div:has(.on){background:#f00}</style>\
+         <div><i class=on></i></div>",
+        small(),
+    );
+    assert_eq!(at(&s, 100, 25), [255, 0, 0]);
+}
+
+fn blue(p: &[u8]) -> bool {
+    p[2] > 180 && p[0] < 100 && p[1] < 180
+}
+
+#[test]
+fn an_icon_from_a_sprite_elsewhere_on_the_page_is_drawn() {
+    for href in ["href", "xlink:href"] {
+        let s = shot(
+            &format!(
+                "<body style='margin:0'><svg style='display:none'><symbol id='box' \
+                 viewBox='0 0 10 10'><rect width='10' height='10' fill='#f00'/></symbol></svg>\
+                 <svg width='40' height='40' style='display:block'><use {href}='#box'/></svg>"
+            ),
+            small(),
+        );
+        assert_eq!(at(&s, 20, 20), [255, 0, 0], "{href}");
+    }
+}
+
+#[test]
+fn symbols_that_name_each_other_do_not_grow_the_page_without_end() {
+    let s = shot(
+        "<svg style='display:none'><symbol id='a'><use href='#b'/></symbol>\
+         <symbol id='b'><use href='#a'/><use href='#a'/></symbol></svg><svg><use href='#a'/></svg>",
+        small(),
+    );
+    assert_eq!(s.width, 200);
+}
+
+#[test]
+fn progress_and_range_are_filled_as_far_as_their_value() {
+    for field in [
+        "<progress value='0.5'>half</progress>",
+        "<input type='range' value='50'>",
+    ] {
+        let s = shot(&format!("<body style='margin:0'>{field}"), wide());
+        let (first, last) = columns(&s, blue).expect("a filled part");
+        let filled = last - first;
+        assert!((55..=85).contains(&filled), "{field}: {first}..{last}");
+    }
+}
+
+#[test]
+fn a_text_field_is_as_wide_as_a_browser_makes_it_unless_the_page_says() {
+    let width = |html: &str| {
+        let s = shot(
+            &format!(
+                "<style>body{{margin:0}}input{{background:#f00;border:0;padding:0}}</style>{html}"
+            ),
+            wide(),
+        );
+        let (first, last) = columns(&s, red).expect("a red field");
+        last + 1 - first
+    };
+    assert_eq!(width("<input>"), 177);
+    assert_eq!(width("<input style='width:50px'>"), 50);
+    assert_eq!(
+        width("<div style='display:flex;flex-direction:column;width:300px'><input></div>"),
+        300
+    );
+}
+
+#[test]
+fn a_colour_field_shows_its_colour() {
+    let s = shot(
+        "<body style='margin:0'><input type='color' value='#ff0000'>",
+        wide(),
+    );
+    let (first, last) = columns(&s, red).expect("a swatch");
+    assert!(last - first >= 30, "{first}..{last}");
+}
+
+#[test]
+fn a_select_has_one_arrow_and_none_where_the_page_draws_its_own() {
+    let dark = |style: &str| {
+        let s = shot(
+            &format!(
+                "<body style='margin:0'><select style='width:100px;height:30px;border:0;{style}'>\
+                 <option></option></select>"
+            ),
+            wide(),
+        );
+        columns(&s, |p| p[0] < 100)
+    };
+    let (first, _) = dark("").expect("an arrow");
+    assert!(first >= 80, "{first}");
+    assert_eq!(dark("appearance:none"), None);
+}
+
+#[test]
+fn a_blurred_shape_fades_out_rather_than_showing_its_edge() {
+    let s = shot(
+        "<body style='margin:0'><div style='width:100px;height:100px;border-radius:50px;\
+         background-color:#f00;filter:blur(40px)'></div>",
+        small(),
+    );
+    let [_, green, _] = at(&s, 8, 50);
+    assert!(green > 200, "the edge is still hard: {green}");
+    assert!(at(&s, 50, 50)[1] < 60);
+}

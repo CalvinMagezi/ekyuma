@@ -36,7 +36,7 @@ pub enum Method {
 }
 
 impl Method {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
             Method::Post => "POST",
@@ -160,6 +160,27 @@ pub enum FetchError {
     BadRequest(&'static str),
     /// The connection the run is tested over never took the request to the server.
     Link(LinkDown),
+}
+
+impl FetchError {
+    /// Why a request that was let through got no answer, for the log. `None` for one that was
+    /// refused or held back, which the log records as that.
+    pub fn unanswered(&self, steps: &[Step]) -> Option<String> {
+        let moved = steps.iter().any(|s| (300..400).contains(&s.status));
+        matches!(
+            self,
+            FetchError::Connect(_)
+                | FetchError::Tls(_)
+                | FetchError::Io(_)
+                | FetchError::Protocol(_)
+                | FetchError::BadRequest(_)
+        )
+        .then(|| match moved {
+            // The address that failed is not the one asked for, which did answer.
+            true => format!("after a redirect: {self}"),
+            false => self.to_string(),
+        })
+    }
 }
 
 impl fmt::Display for FetchError {

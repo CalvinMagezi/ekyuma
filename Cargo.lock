@@ -902,6 +902,7 @@ dependencies = [
  "pdf-substitute-fonts",
  "png",
  "stylo",
+ "stylo_static_prefs",
  "stylo_traits",
  "url",
 ]
@@ -912,6 +913,7 @@ version = "0.1.12"
 dependencies = [
  "boa_engine",
  "ekyuma-dom",
+ "ekyuma-net",
  "url",
 ]
 
