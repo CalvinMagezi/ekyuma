@@ -33,7 +33,7 @@ fn a_page_hears_the_server_and_its_own_messages_are_echoed() {
     let (mut s, port) = live_session();
     s.open(&format!("http://127.0.0.1:{port}/live")).unwrap();
     let snap = s.snapshot(10_000).unwrap();
-    assert!(snap.contains("text \"open\""), "{snap}");
+    assert!(snap.contains("listitem \"open\""), "{snap}");
     assert!(snap.contains("got hello"), "{snap}");
     send(&mut s, "ping");
     let snap = s.snapshot(10_000).unwrap();

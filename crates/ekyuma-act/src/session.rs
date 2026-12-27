@@ -9,7 +9,7 @@ use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{
-    Diff, Overrides, RefError, Snapshot, Value, diff, is_disabled, render, snapshot,
+    Diff, Overrides, RefError, Snapshot, Value, View, diff, full, is_disabled, snapshot, view,
 };
 use url::Url;
 
@@ -216,6 +216,37 @@ mod account;
 mod branch;
 pub use branch::Allowance;
 mod downloads;
+/// A list of changes cut at a line within the budget. What changed in place comes first then,
+/// since a fresh look would not say that it had changed.
+fn cut(text: &str, max_chars: usize) -> String {
+    if text.len() <= max_chars {
+        return text.to_owned();
+    }
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_by_key(|l| match l.as_bytes().first() {
+        Some(b'~') => 0,
+        Some(b'-') => 1,
+        _ => 2,
+    });
+    let mut out = String::new();
+    let mut shown = 0;
+    for l in &lines {
+        if out.len() + l.len() + 1 > max_chars && shown > 0 {
+            break;
+        }
+        out.push_str(l);
+        out.push('\n');
+        shown += 1;
+    }
+    if shown < lines.len() {
+        out.push_str(&format!(
+            "… {} more changes not shown; take a snapshot, with find=text for one thing\n",
+            lines.len() - shown
+        ));
+    }
+    out
+}
+
 mod history;
 mod keys;
 mod picture;
@@ -388,11 +419,29 @@ impl<R: Resolve> Session<R> {
 
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
+        self.snapshot_part(max_chars, 0, None)
+    }
+
+    /// Part of that page: the lines from `from` on, or only those holding `find`.
+    pub fn snapshot_part(
+        &mut self,
+        max_chars: usize,
+        from: usize,
+        find: Option<&str>,
+    ) -> Result<String, ActError> {
         self.drain_sockets()?;
         let snap = self.build()?;
-        let text = self.scrub(&render(&snap, max_chars));
+        // Scrubbed whole and then searched, so that a search finds nothing a reader could not see.
+        let whole = self.scrub(&full(&snap));
         self.previous = Some(snap);
-        Ok(text)
+        Ok(view(
+            &whole,
+            &View {
+                max_chars,
+                from,
+                find,
+            },
+        ))
     }
 
     /// What changed since the last snapshot of this page, or the full snapshot after a navigation.
@@ -402,9 +451,16 @@ impl<R: Resolve> Session<R> {
         let out = match &self.previous {
             Some(prev) if prev.epoch == snap.epoch => {
                 let d: Diff = diff(prev, &snap);
-                self.scrub(&d.render())
+                cut(&self.scrub(&d.render()), max_chars)
             }
-            _ => self.scrub(&render(&snap, max_chars)),
+            _ => view(
+                &self.scrub(&full(&snap)),
+                &View {
+                    max_chars,
+                    from: 0,
+                    find: None,
+                },
+            ),
         };
         self.previous = Some(snap);
         Ok(out)

@@ -550,8 +550,13 @@ fn handle(
             }
             Err(e) => act_error(id, &e),
         },
-        Op::Snapshot { max_chars } => {
-            match s.snapshot(max_chars.unwrap_or(limits.default_snapshot_chars)) {
+        Op::Snapshot {
+            max_chars,
+            from,
+            find,
+        } => {
+            let max_chars = max_chars.unwrap_or(limits.default_snapshot_chars);
+            match s.snapshot_part(max_chars, from, find.as_deref()) {
                 Ok(text) => ok(id, json!({ "text": text })),
                 Err(e) => act_error(id, &e),
             }

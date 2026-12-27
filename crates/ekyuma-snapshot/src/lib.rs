@@ -14,7 +14,7 @@ mod widgets;
 
 pub use build::{Overrides, Styled, Value, is_placed, is_shown, snapshot};
 pub use diff::{Diff, diff};
-pub use render::render;
+pub use render::{View, full, render, view};
 pub use widgets::is_disabled;
 
 use std::collections::HashMap;
