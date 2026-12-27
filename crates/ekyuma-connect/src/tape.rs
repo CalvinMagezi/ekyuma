@@ -2,13 +2,15 @@
 //! network. This is the one place a run's HTTP answers come from outside, so it is where they are
 //! kept and where they are served from.
 //!
-//! A recording holds page content and whatever tokens a server put in it, so it is as private as
-//! the account it was made with. What is left out: request headers and bodies (so no login is in
-//! it) and the values of cookies. The caller's own secrets are taken out by the function it gives
-//! [`Tape::set_scrub`].
+//! A recording holds page content, so it is as private as the account it was made with. What is
+//! left out: request headers and bodies (so no login is in it), the values of cookies, and the
+//! tokens a server names (see `tokens.rs`). The caller's own secrets are taken out by the function
+//! it gives [`Tape::set_scrub`].
 
 use crate::echo;
 use std::collections::VecDeque;
+
+use crate::tokens::{self, PLACEHOLDER, Tokens};
 
 /// One request and what came back.
 #[derive(Clone, PartialEq, Eq)]
@@ -34,9 +36,6 @@ impl std::fmt::Debug for Exchange {
     }
 }
 
-/// The value a cookie has in a recording.
-const COOKIE_VALUE: &str = "recorded";
-
 type Scrub = Box<dyn Fn(&[u8]) -> Vec<u8> + Send>;
 
 #[derive(Default)]
@@ -46,6 +45,8 @@ pub struct Tape {
     exchanges: VecDeque<Exchange>,
     used: Vec<bool>,
     scrub: Option<Scrub>,
+    /// What the answers so far have called tokens.
+    tokens: Tokens,
 }
 
 impl std::fmt::Debug for Tape {
@@ -70,6 +71,7 @@ impl Tape {
             used: vec![false; exchanges.len()],
             exchanges: exchanges.into(),
             scrub: None,
+            tokens: Tokens::default(),
         }
     }
 
@@ -93,7 +95,22 @@ impl Tape {
         String::from_utf8_lossy(&self.clean(text.as_bytes())).into_owned()
     }
 
+    /// An address as a recording writes it.
+    fn clean_address(&self, url: &str) -> String {
+        let url = self.clean_text(url);
+        String::from_utf8_lossy(&self.tokens.clean(tokens::clean_url(&url).as_bytes())).into_owned()
+    }
+
     pub(crate) fn keep(&mut self, mut exchange: Exchange) {
+        // A token written in another character set is learned from what the text reads as.
+        let content_type = exchange
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.clone());
+        let read = echo::read_as_text(&exchange.body, content_type.as_deref());
+        let body = read.as_deref().map_or(&exchange.body[..], str::as_bytes);
+        self.tokens.note(&exchange.url, &mut exchange.headers, body);
         for (name, value) in &mut exchange.headers {
             if name.eq_ignore_ascii_case("set-cookie") {
                 *value = without_value(value);
@@ -105,19 +122,26 @@ impl Tape {
     /// The answer to this request: the first one for it not yet given, and after the last of
     /// them, that one again, as a page asked twice would be answered twice.
     pub(crate) fn answer(&mut self, method: &str, url: &str) -> Option<Exchange> {
-        let url = self.clean_text(url);
+        let url = self.clean_address(url);
+        let at = self
+            .find(method, |recorded| recorded == url)
+            .or_else(|| self.find(method, |recorded| tokens::same_address(recorded, &url)))?;
+        self.used[at] = true;
+        Some(self.exchanges[at].clone())
+    }
+
+    /// The first answer not yet given among those `wanted`, or the last of them.
+    fn find(&self, method: &str, wanted: impl Fn(&str) -> bool) -> Option<usize> {
         let mut last = None;
         for (at, e) in self.exchanges.iter().enumerate() {
-            if e.method == method && e.url == url {
+            if e.method == method && wanted(&e.url) {
                 last = Some(at);
                 if !self.used[at] {
                     break;
                 }
             }
         }
-        let at = last?;
-        self.used[at] = true;
-        Some(self.exchanges[at].clone())
+        last
     }
 
     /// Take what has been recorded since the last time, with the secrets out of it.
@@ -129,9 +153,17 @@ impl Tape {
         taken
             .into_iter()
             .map(|mut e| {
-                e.url = self.clean_text(&e.url);
-                for (_, value) in &mut e.headers {
-                    *value = self.clean_text(value);
+                e.url = self.clean_address(&e.url);
+                for (name, value) in &mut e.headers {
+                    *value = if name.eq_ignore_ascii_case("location") {
+                        self.clean_address(value)
+                    } else if name.eq_ignore_ascii_case("set-cookie") {
+                        // Its value is already replaced.
+                        self.clean_text(value)
+                    } else {
+                        let value = self.clean_text(value);
+                        String::from_utf8_lossy(&self.tokens.clean(value.as_bytes())).into_owned()
+                    };
                 }
                 let content_type = e
                     .headers
@@ -139,7 +171,7 @@ impl Tape {
                     .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
                     .map(|(_, v)| v.clone());
                 let rewritten = echo::body(&mut e.body, content_type.as_deref(), |b| {
-                    let cleaned = self.clean(b);
+                    let cleaned = self.tokens.clean(&self.clean(b));
                     (cleaned != b).then_some(cleaned)
                 });
                 if let (true, Some(was)) = (rewritten, &content_type) {
@@ -164,10 +196,10 @@ fn without_value(cookie: &str) -> String {
     };
     match pair.split_once('=') {
         Some((_, value)) if value.trim().is_empty() => cookie.to_owned(),
-        Some((name, _)) => format!("{name}={COOKIE_VALUE}{rest}"),
+        Some((name, _)) => format!("{name}={PLACEHOLDER}{rest}"),
         // A cookie with no name is all value.
         None if pair.trim().is_empty() => cookie.to_owned(),
-        None => format!("{COOKIE_VALUE}{rest}"),
+        None => format!("{PLACEHOLDER}{rest}"),
     }
 }
 
@@ -253,5 +285,23 @@ mod tests {
         assert!(found("https://a.example.com/?p=CANARY"));
         // Only the secret stands for its label, not any text.
         assert!(!found("https://a.example.com/?p=other"));
+    }
+
+    #[test]
+    fn a_token_in_another_character_set_is_not_written_down() {
+        let mut tape = Tape::record();
+        let token = "canary7f3a9c2b4d6e8f10a1b2"; // gitleaks:allow
+        let body = format!(r#"{{"access_token":"{token}"}}"#);
+        let mut e = got("https://a.example.com/", "");
+        e.headers = vec![(
+            "Content-Type".to_owned(),
+            "application/json; charset=utf-16le".to_owned(),
+        )];
+        e.body = body.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        tape.keep(e);
+        let written = tape.drain().remove(0);
+        let text = String::from_utf8_lossy(&written.body);
+        assert!(!text.contains("canary"), "{text}");
+        assert!(text.contains("access_token"), "{text}");
     }
 }

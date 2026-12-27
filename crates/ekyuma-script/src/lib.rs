@@ -22,7 +22,7 @@ mod urls;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
-pub use net::{FetchRequest, FetchResponse, Net, WsEvent};
+pub use net::{FetchRequest, FetchResponse, FormPart, HeldFile, Net, WsEvent};
 pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, WorkerRequest};
 
 use std::cell::RefCell;
@@ -41,6 +41,7 @@ const ACT: &str = include_str!("act.js");
 const ELEMENTS: &str = include_str!("elements.js");
 const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
+const CUSTOM: &str = include_str!("custom.js");
 const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
 /// Not run with the others: see `clone.js`.
@@ -271,7 +272,7 @@ pub struct Report {
     /// What the page did to its history, in order.
     pub history: Vec<HistoryOp>,
     /// Clicks the page made with `element.click()` that no listener cancelled.
-    pub clicks: Vec<NodeId>,
+    pub clicks: Vec<(NodeId, Option<NodeId>)>,
     /// Forms the page submitted with `form.submit()`.
     pub submits: Vec<NodeId>,
     /// Timers that fired.
@@ -345,6 +346,8 @@ pub(crate) struct State {
     pub values: HashMap<u32, String>,
     pub checked: HashMap<u32, bool>,
     pub secret_fields: HashMap<u32, String>,
+    /// What is in each file box.
+    pub files: HashMap<u32, Vec<HeldFile>>,
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
     /// Answers a slow connection has not delivered yet.
@@ -529,6 +532,7 @@ impl ScriptRuntime {
                 checked: HashMap::new(),
                 accept_dialogs: false,
                 secret_fields: HashMap::new(),
+                files: HashMap::new(),
                 no_run,
                 pending: Vec::new(),
                 held: Vec::new(),
@@ -589,6 +593,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CUSTOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
@@ -629,6 +634,15 @@ impl ScriptRuntime {
                     st.checked = checked;
                     st.fields += 1;
                 }
+            }
+        });
+    }
+
+    /// What the agent put in the file boxes, so a script reading `input.files` sees it.
+    pub fn set_files(&mut self, files: impl IntoIterator<Item = (NodeId, Vec<HeldFile>)>) {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.files = files.into_iter().map(|(n, f)| (n.0, f)).collect();
             }
         });
     }
@@ -815,6 +829,7 @@ impl ScriptRuntime {
                     url: u.to_string(),
                     headers: Vec::new(),
                     body: None,
+                    form: None,
                 }) {
                     Ok(r) if !(200..300).contains(&r.status) => {
                         self.note_error(&format!(
@@ -911,6 +926,7 @@ impl ScriptRuntime {
                 url: u.to_string(),
                 headers: Vec::new(),
                 body: None,
+                form: None,
             }) {
                 Ok(r)
                     if (200..300).contains(&r.status)

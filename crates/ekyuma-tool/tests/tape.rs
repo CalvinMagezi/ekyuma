@@ -320,3 +320,83 @@ fn a_lost_answer_is_recorded_and_costs_the_same_played_again() {
         .abs_diff(again["network_ms"].as_u64().unwrap());
     assert!(apart <= 10, "{live} {again}");
 }
+
+/// What the server below hands out: none of it may be in a recording.
+const ISSUED: [&str; 3] = [
+    "access-9f8e7d6c5b4a",
+    "c2lnbmF0dXJlLWJ5dGVz",
+    "sess-1a2b3c4d5e6f",
+];
+const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJzYW0ifQ.c2lnbmF0dXJlLWJ5dGVz";
+
+/// A page that gets tokens from its server and sends them back in addresses, as apps do.
+const TOKENED: &str = r#"<p id="out">waiting</p><script>
+(async () => {
+  const t = await (await fetch('/token')).json();
+  const sub = JSON.parse(atob(t.id_token.split('.')[1])).sub;
+  const a = await (await fetch('/me?access_token=' + t.access_token)).text();
+  const b = await (await fetch('/session/' + t.access_token + '/name')).text();
+  document.getElementById('out').textContent = [sub, a, b].join(' ');
+})();
+</script>"#;
+
+fn token_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let (kind, body) = if head.starts_with(b"GET /token") {
+                let body = format!(r#"{{"access_token":"{}","id_token":"{JWT}"}}"#, ISSUED[0]);
+                ("application/json", body)
+            } else if head.starts_with(b"GET /me") {
+                ("text/plain", "first".to_owned())
+            } else if head.starts_with(b"GET /session") {
+                ("text/plain", "second".to_owned())
+            } else {
+                ("text/html", TOKENED.to_owned())
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nSet-Cookie: sid={}\r\n\
+                 X-CSRF-Token: {}\r\nContent-Length: {}\r\n\r\n{body}",
+                ISSUED[2],
+                ISSUED[2],
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn a_recording_keeps_no_token_the_server_gave_and_still_replays() {
+    let port = token_app();
+    let origin = format!("http://127.0.0.1:{port}");
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-tokens-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    for args in [["--record", file], ["--replay", file]] {
+        let mut w = Worker::start(&args);
+        let init = w.ask(json!({"id":1,"op":"init",
+            "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
+        assert!(init.get("error").is_none(), "{init}");
+        let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+        assert!(open.get("error").is_none(), "{open}");
+        let seen = w.snapshot();
+        assert!(seen.contains("sam first second"), "{args:?}: {seen}");
+    }
+    let kept = std::fs::read_to_string(file).unwrap();
+    for token in ISSUED {
+        assert!(!kept.contains(token), "{token} is in the recording: {kept}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

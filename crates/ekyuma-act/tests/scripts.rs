@@ -578,3 +578,32 @@ fn problems_name_the_error_the_bad_answer_and_the_request_nothing_answered() {
     assert_eq!(answered, [(Some(500), false), (None, true)], "{found:?}");
     assert!(!found.requests[0].url.contains("abc"), "{found:?}");
 }
+
+#[test]
+fn a_button_a_library_puts_in_clicks_and_takes_out_still_sends_the_form_and_says_which_it_was() {
+    let (port, log) = app(|_: &Req| {
+        page(
+            "<form method=post action=/save><input name=x value=1><button id=no form=nowhere hidden></button></form>\
+             <button id=b>Delete</button><button id=e>Elsewhere</button>\
+             <script>\
+             const make = () => { const s = document.createElement('button'); s.type = 'submit';\
+               s.name = 'action'; s.value = 'delete'; document.forms[0].append(s); s.click(); s.remove(); };\
+             document.getElementById('b').onclick = make;\
+             document.getElementById('e').onclick = () => document.getElementById('no').click();\
+             </script>",
+        )
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    click(&mut s, "Elsewhere");
+    assert!(!log.lock().unwrap().iter().any(|r| r.method == "POST"));
+    click(&mut s, "Delete");
+    let posted: Vec<String> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.method == "POST")
+        .map(|r| r.body.clone())
+        .collect();
+    assert_eq!(posted, ["x=1&action=delete"]);
+}
