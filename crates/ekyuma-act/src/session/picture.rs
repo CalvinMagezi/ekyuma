@@ -160,11 +160,12 @@ impl<R: Resolve> Session<R> {
             self.connector.set_site(&super::origin_string(&origin));
         }
         // Decided at every hop, so a redirect elsewhere takes no cookie along.
+        let mut held = self.jar.borrow_mut();
         let mut jar = self
             .page
             .as_ref()
             .and_then(|p| Origin::of(&p.url).ok())
-            .map(|origin| OwnCookies::new(&mut self.jar, origin));
+            .map(|origin| OwnCookies::new(&mut held, origin));
         fetch_bytes(
             &self.connector,
             &mut self.door,

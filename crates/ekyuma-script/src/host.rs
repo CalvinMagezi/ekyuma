@@ -3,7 +3,7 @@
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Source};
-use ekyuma_dom::{EditError, Namespace, NodeId, NodeKind};
+use ekyuma_dom::{EditError, FieldState, Namespace, NodeId, NodeKind, Selector};
 
 use url::Url;
 
@@ -47,6 +47,24 @@ fn node(args: &[JsValue], i: usize, st: &State) -> JsResult<NodeId> {
 
 fn opt(n: Option<NodeId>) -> JsValue {
     JsValue::from(n.map_or(-1.0, |n| f64::from(n.0)))
+}
+
+fn selector(text: &str) -> JsResult<Selector> {
+    Selector::parse(text).map_err(|e| throw(format!("SyntaxError: {e}")))
+}
+
+impl FieldState for State {
+    fn checked(&self, id: NodeId) -> Option<bool> {
+        self.checked.get(&id.0).copied()
+    }
+
+    fn value(&self, id: NodeId) -> Option<&str> {
+        // All a selector can learn of a secret field is that something is in it.
+        if self.secret_fields.contains_key(&id.0) {
+            return Some("*");
+        }
+        self.values.get(&id.0).map(String::as_str)
+    }
 }
 
 fn edit_err(e: EditError) -> JsError {
@@ -218,6 +236,27 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
             });
         }
         "sw" => return Some(crate::worker::op(args, ctx)),
+        "cookieget" => with(&|st| {
+            let now = st.cfg.epoch_ms + st.now_ms;
+            st.cfg
+                .cookies
+                .as_ref()
+                .map_or_else(|| string(""), |c| string(&(c.read)(&st.url, now)))
+        }),
+        "cookies" => with(&|st| JsValue::from(st.cfg.cookies.is_some())),
+        "cookieset" => {
+            let line = text_clone(args, 1);
+            with(&|st| {
+                let now = st.cfg.epoch_ms + st.now_ms;
+                if let Some(c) = &st.cfg.cookies {
+                    (c.write)(&st.url, &line, now);
+                }
+                JsValue::undefined()
+            })
+        }
+        "sheetset" | "sheetinsert" | "sheetdelete" | "adopted" => {
+            return Some(crate::cssom::op(op, args, ctx));
+        }
         "secure" => with(&|st| JsValue::from(st.cfg.service.caches.is_some())),
         "controller" => with(&|st| {
             st.cfg
@@ -435,6 +474,11 @@ fn dispatch(
         "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),
         "fragment" => Ok(opt(Some(st.doc.create_fragment().map_err(edit_err)?))),
         "content" => Ok(opt(st.doc.template_contents(node(args, 1, st)?))),
+        "shadow" => Ok(opt(Some(
+            st.doc
+                .attach_shadow(node(args, 1, st)?)
+                .map_err(|_| throw("NotSupportedError: a shadow root cannot be attached here"))?,
+        ))),
         "append" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
             st.doc.append_child(p, c).map_err(edit_err)?;
@@ -509,32 +553,30 @@ fn dispatch(
         "qs" => {
             let n = node(args, 1, st)?;
             let first = args.get(3).is_some_and(JsValue::to_boolean);
-            let sel = sel.unwrap_or_default();
+            let sel = selector(&sel.unwrap_or_default())?;
+            let mut found = st
+                .doc
+                .descendants(n)
+                .into_iter()
+                .filter(|m| sel.matches_in(&st.doc, *m, Some(n), st));
             let list = if first {
-                st.doc
-                    .query_selector(n, &sel)
-                    .map_err(|e| throw(e.to_string()))?
-                    .into_iter()
-                    .collect()
+                found.next().into_iter().collect()
             } else {
-                st.doc
-                    .query_selector_all(n, &sel)
-                    .map_err(|e| throw(e.to_string()))?
+                found.collect()
             };
-            ids(list, ctx)
+            Ok(ids(list, ctx)?)
         }
         "matches" => {
             let n = node(args, 1, st)?;
-            let sel = ekyuma_dom::Selector::parse(&sel.unwrap_or_default())
-                .map_err(|e| throw(e.to_string()))?;
-            Ok(JsValue::from(sel.matches(&st.doc, n)))
+            let sel = selector(&sel.unwrap_or_default())?;
+            Ok(JsValue::from(sel.matches_in(&st.doc, n, Some(n), st)))
         }
         "closest" => {
             let n = node(args, 1, st)?;
-            Ok(opt(st
-                .doc
-                .closest(n, &sel.unwrap_or_default())
-                .map_err(|e| throw(e.to_string()))?))
+            let sel = selector(&sel.unwrap_or_default())?;
+            let near = std::iter::successors(Some(n), |m| st.doc.parent(*m))
+                .find(|m| sel.matches_in(&st.doc, *m, Some(n), st));
+            Ok(opt(near))
         }
         "clone" => {
             let n = node(args, 1, st)?;
