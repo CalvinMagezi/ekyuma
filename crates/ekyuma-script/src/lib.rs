@@ -22,7 +22,7 @@ mod urls;
 mod worker;
 
 pub use cache::{CacheHandle, CacheStore};
-pub use net::{FetchRequest, FetchResponse, Net, WsEvent};
+pub use net::{FetchRequest, FetchResponse, FormPart, HeldFile, Net, WsEvent};
 pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, WorkerRequest};
 
 use std::cell::RefCell;
@@ -337,6 +337,8 @@ pub(crate) struct State {
     pub values: HashMap<u32, String>,
     pub checked: HashMap<u32, bool>,
     pub secret_fields: HashMap<u32, String>,
+    /// What is in each file box.
+    pub files: HashMap<u32, Vec<HeldFile>>,
     pub no_run: HashSet<u32>,
     pub pending: Vec<(u32, FetchRequest)>,
     /// Answers a slow connection has not delivered yet.
@@ -511,6 +513,7 @@ impl ScriptRuntime {
                 values: HashMap::new(),
                 checked: HashMap::new(),
                 secret_fields: HashMap::new(),
+                files: HashMap::new(),
                 no_run,
                 pending: Vec::new(),
                 held: Vec::new(),
@@ -611,6 +614,15 @@ impl ScriptRuntime {
                     st.checked = checked;
                     st.fields += 1;
                 }
+            }
+        });
+    }
+
+    /// What the agent put in the file boxes, so a script reading `input.files` sees it.
+    pub fn set_files(&mut self, files: impl IntoIterator<Item = (NodeId, Vec<HeldFile>)>) {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.files = files.into_iter().map(|(n, f)| (n.0, f)).collect();
             }
         });
     }
@@ -797,6 +809,7 @@ impl ScriptRuntime {
                     url: u.to_string(),
                     headers: Vec::new(),
                     body: None,
+                    form: None,
                 }) {
                     Ok(r) if !(200..300).contains(&r.status) => {
                         self.note_error(&format!(
@@ -893,6 +906,7 @@ impl ScriptRuntime {
                 url: u.to_string(),
                 headers: Vec::new(),
                 body: None,
+                form: None,
             }) {
                 Ok(r)
                     if (200..300).contains(&r.status)
