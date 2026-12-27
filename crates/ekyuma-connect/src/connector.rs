@@ -9,10 +9,12 @@ use rustls::pki_types::{CertificateDer, ServerName};
 use rustls::{ClientConfig, ClientConnection, StreamOwned};
 use url::Url;
 
+use crate::cache::{Cache, Found, Key};
 use crate::clock::Clock;
 use crate::cors::{Asker, Blocked};
 use crate::echo;
 use crate::http::{self, HttpError};
+use crate::ledger::{Ledger, Spent};
 use crate::tape::{Exchange, Tape};
 use crate::tls;
 use crate::unpack::unpack;
@@ -59,6 +61,22 @@ pub struct Request {
     /// redirect elsewhere loses the headers, and is refused if it would take the body along.
     /// Empty for a request that carries none.
     pub only_to: Vec<Origin>,
+    /// What the run's HTTP cache may do for it.
+    pub cache: CacheUse,
+}
+
+/// What the HTTP cache may do for a request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CacheUse {
+    /// Use a fresh copy, or ask whether an old one still holds.
+    #[default]
+    Default,
+    /// Ask the server even when the copy is fresh, as `no-cache` and `reload` do.
+    Revalidate,
+    /// A page load: ask the server, and keep the answer for that page's own site.
+    Document,
+    /// Neither read nor keep.
+    Skip,
 }
 
 /// Header values (cookies, tokens) and the body (form fields, which may hold a secret) are never
@@ -87,6 +105,7 @@ impl Request {
             headers: Vec::new(),
             body: Vec::new(),
             only_to: Vec::new(),
+            cache: CacheUse::Default,
         }
     }
 }
@@ -142,6 +161,8 @@ pub struct Step {
     pub method: &'static str,
     pub url: String,
     pub status: u16,
+    /// The run's cache answered: no server was asked.
+    pub cached: bool,
 }
 
 /// Why a fetch failed. Text never carries the URL, a header value or any of the body.
@@ -195,6 +216,9 @@ impl fmt::Display for FetchError {
             FetchError::BadRequest(m) => write!(f, "bad request: {m}"),
             FetchError::Link(LinkDown::Offline) => f.write_str("the run is offline"),
             FetchError::Link(LinkDown::Dropped) => f.write_str("the connection dropped"),
+            FetchError::Link(LinkDown::Lost) => {
+                f.write_str("the connection dropped after the request was sent")
+            }
         }
     }
 }
@@ -238,6 +262,10 @@ impl<R: Resolve> Read for Metered<'_, R> {
 pub struct Connector {
     tls: Arc<ClientConfig>,
     tape: Option<Arc<Mutex<Tape>>>,
+    cache: Mutex<Cache>,
+    ledger: Mutex<Ledger>,
+    /// The origin of the page that is asking, which its cached copies are kept for.
+    site: Mutex<String>,
 }
 
 impl Connector {
@@ -251,6 +279,9 @@ impl Connector {
         Ok(Self {
             tls: tls::config(extra).map_err(FetchError::Tls)?,
             tape: None,
+            cache: Mutex::default(),
+            ledger: Mutex::default(),
+            site: Mutex::default(),
         })
     }
 
@@ -264,6 +295,58 @@ impl Connector {
     fn tape(&self) -> Option<MutexGuard<'_, Tape>> {
         let tape = self.tape.as_ref()?;
         Some(tape.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    /// Say whose page the next requests are for: one site's cached copies are not another's.
+    pub fn set_site(&self, site: &str) {
+        let mut held = self.site.lock().unwrap_or_else(PoisonError::into_inner);
+        if *held != site {
+            site.clone_into(&mut held);
+        }
+    }
+
+    /// Every request that left the machine so far, and what it cost.
+    pub fn spent(&self) -> Vec<Spent> {
+        self.ledger().entries()
+    }
+
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn cache(&self) -> MutexGuard<'_, Cache> {
+        self.cache.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One hop: from the run's cache when its copy is fresh, and otherwise from the server. The
+    /// flag says nobody was asked.
+    fn exchange<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        pinned: &Pinned,
+        req: &Request,
+        clock: &dyn Clock,
+    ) -> Result<(Response, bool), FetchError> {
+        let site = if req.cache == CacheUse::Document {
+            pinned.url().origin().ascii_serialization()
+        } else {
+            self.site
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        };
+        let key = Key::new(&site, pinned.url().as_str(), req);
+        let found = self.cache().look(&key, req);
+        let response = match found {
+            Found::Fresh(response) => return Ok((response, true)),
+            Found::Stale(validators) => {
+                let mut asking = req.clone();
+                asking.headers.extend(validators);
+                self.send(door, pinned, &asking, clock)?
+            }
+            Found::Nothing => self.send(door, pinned, req, clock)?,
+        };
+        Ok((self.cache().answered(key, req, response), false))
     }
 
     /// Fetch a URL, following redirects one hop at a time, each hop checked by the door again.
@@ -380,6 +463,7 @@ impl Connector {
                     door.count_request(clock.now_ms())?;
                     let answer = self.send(door, &pinned, &ask, clock)?;
                     steps.push(Step {
+                        cached: false,
                         method: ask.method.as_str(),
                         url: redact_url(pinned.url()),
                         status: answer.status,
@@ -398,7 +482,7 @@ impl Connector {
             {
                 hop.headers.push(("Cookie".into(), h));
             }
-            let resp = self.send(door, &pinned, &hop, clock)?;
+            let (resp, cached) = self.exchange(door, &pinned, &hop, clock)?;
             if cookies && let Some(j) = jar.as_deref_mut() {
                 let set: Vec<&str> = resp.header_all("set-cookie").collect();
                 if !set.is_empty() {
@@ -406,6 +490,7 @@ impl Connector {
                 }
             }
             steps.push(Step {
+                cached,
                 method: req.method.as_str(),
                 url: redact_url(pinned.url()),
                 status: resp.status,
@@ -483,7 +568,27 @@ impl Connector {
         Ok((control, stream))
     }
 
+    /// Send one request, and note what it cost if anything left, however it ends.
     fn send<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        pinned: &Pinned,
+        req: &Request,
+        clock: &dyn Clock,
+    ) -> Result<Response, FetchError> {
+        let before = door.link().bytes();
+        let sent_before = door.link().sent_bytes();
+        let result = self.wire(door, pinned, req, clock);
+        if door.link().sent_bytes() > sent_before {
+            self.ledger().note(Spent {
+                url: redact_url(pinned.url()),
+                bytes: door.link().bytes().saturating_sub(before),
+            });
+        }
+        result
+    }
+
+    fn wire<R: Resolve>(
         &self,
         door: &mut Door<R>,
         pinned: &Pinned,
@@ -497,6 +602,8 @@ impl Connector {
         }
         let timeout = Duration::from_millis(left);
         door.link_mut().begin()?;
+        // A preflight's answer is not lost: the request it asks leave for would not be sent at all.
+        let lose = req.method != Method::Options && door.link_mut().loses_answer();
         let url = pinned.url();
         if let Some(mut tape) = self.tape().filter(|t| t.playing()) {
             // Counted as sent and received, so budgets and a login's tries go as they did.
@@ -507,6 +614,10 @@ impl Connector {
                 .ok_or(FetchError::Protocol("the recording has no answer to this"))?;
             door.add_bytes(e.wire, clock.now_ms())?;
             door.add_unpacked(e.unpacked)?;
+            // Paid for and recorded as it was, then kept from the page.
+            if lose {
+                return Err(FetchError::Link(LinkDown::Lost));
+            }
             return Ok(Response {
                 status: e.status,
                 headers: e.headers,
@@ -548,6 +659,11 @@ impl Connector {
                         wire,
                         unpacked,
                     });
+                }
+                // The server answered, so it has the request. Nothing of the answer gets through,
+                // but it is counted and recorded, so that a replay spends the same.
+                if lose {
+                    return Err(FetchError::Link(LinkDown::Lost));
                 }
                 Ok(resp)
             }

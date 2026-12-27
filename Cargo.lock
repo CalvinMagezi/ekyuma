@@ -921,6 +921,7 @@ dependencies = [
 name = "ekyuma-snapshot"
 version = "0.1.12"
 dependencies = [
+ "ekyuma-core",
  "ekyuma-dom",
  "ekyuma-net",
  "url",

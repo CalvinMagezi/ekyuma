@@ -286,3 +286,37 @@ fn a_replay_tells_the_page_the_times_the_recording_did() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_lost_answer_is_recorded_and_costs_the_same_played_again() {
+    let (port, asked) = app();
+    let origin = format!("http://127.0.0.1:{port}");
+    let file = std::env::temp_dir().join(format!("ekyuma-lossy-{}.tape", std::process::id()));
+    let path = file.to_str().unwrap();
+    let run = |args: &[&str]| {
+        let mut w = Worker::start(args);
+        w.ask(json!({"id":1,"op":"init",
+            "policy":{"scope":"listed","allow_private":[origin],"network":"lossy"}}));
+        for _ in 0..5 {
+            w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+        }
+        let mut used = w.ask(json!({"id":3,"op":"usage"}))["result"].clone();
+        used["broke"] = w.ask(json!({"id":4,"op":"problems"}))["result"]["requests"].clone();
+        used
+    };
+    let live = run(&["--record", path]);
+    assert_eq!(asked.load(Ordering::SeqCst), 5);
+    assert_eq!(live["broke"][0]["error"], "refused: answer_lost", "{live}");
+    let again = run(&["--replay", path]);
+    assert_eq!(asked.load(Ordering::SeqCst), 5, "a replay asks nothing");
+    let _ = std::fs::remove_file(&file);
+    // The time is added up as the bytes arrive, so it can round a millisecond apart.
+    let mut same = again.clone();
+    same["network_ms"] = live["network_ms"].clone();
+    assert_eq!(live, same);
+    let apart = live["network_ms"]
+        .as_u64()
+        .unwrap()
+        .abs_diff(again["network_ms"].as_u64().unwrap());
+    assert!(apart <= 10, "{live} {again}");
+}

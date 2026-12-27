@@ -7,6 +7,7 @@
 
 mod adjust;
 mod fonts;
+mod pictures;
 mod prefs;
 mod prepare;
 mod stand_ins;
@@ -134,7 +135,7 @@ pub fn screenshot(
     if !(MIN_SIDE..=MAX_WIDTH).contains(&width) || !(MIN_SIDE..=MAX_HEIGHT).contains(&height) {
         return Err(RenderError::Size);
     }
-    let html = prepare::html(document);
+    let html = prepare::html(document, width);
     on_big_stack(fetch, move |fetch| draw(&html, base_url, options, fetch))
 }
 
