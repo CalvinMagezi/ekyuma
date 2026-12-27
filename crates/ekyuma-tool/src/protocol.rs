@@ -70,6 +70,12 @@ pub enum Op {
         #[serde(default)]
         full_page: bool,
     },
+    /// The whole page as a PDF of A4 sheets, in base64: a picture of it, with no text to select.
+    /// Width is the window's (default 1280).
+    Pdf {
+        #[serde(default)]
+        width: Option<u32>,
+    },
     /// A file the run kept, in base64. `file` is its number from a `downloads` list in a reply.
     Download {
         file: usize,
