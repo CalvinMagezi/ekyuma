@@ -436,14 +436,14 @@
   }
   for (const type of ['success', 'error', 'complete', 'abort', 'upgradeneeded', 'blocked', 'versionchange', 'close']) IDBTarget.handler(type);
   function emit(target, ev, above_) {
-    ev.target = target;
+    ev.__target = target;
     let threw = false;
     for (const node of [target, ...(above_ || [])]) {
-      ev.currentTarget = node;
+      ev.__current = node;
       threw = node.__run(ev) || threw;
       if (ev.__stop) break;
     }
-    ev.currentTarget = null;
+    ev.__current = null;
     return threw;
   }
   class IDBVersionChangeEvent extends Event {

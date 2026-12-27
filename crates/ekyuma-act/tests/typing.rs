@@ -55,7 +55,7 @@ fn a_box_is_ticked_before_the_page_hears_of_it() {
   const a = document.getElementById('a');
   a.addEventListener('click', () => { out.textContent = 'plain ' + a.checked; });
   const b = document.getElementById('b');
-  const native = Object.getOwnPropertyDescriptor(Element.prototype, 'checked');
+  const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked');
   let last = false;
   Object.defineProperty(b, 'checked', { get() { return native.get.call(this); }, set(v) { last = v; native.set.call(this, v); } });
   b.addEventListener('click', () => { if (b.checked !== last) { last = b.checked; out.textContent = 'tracked ' + last; } });

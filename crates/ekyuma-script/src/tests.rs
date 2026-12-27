@@ -189,6 +189,15 @@ fn a_failing_script_is_reported_and_the_next_one_runs() {
 }
 
 #[test]
+fn temporal_is_left_out() {
+    // It and its time zone data cost a megabyte of program. A page that wants it brings its own.
+    let (rt, _) = run(
+        "<p id=o></p><script>document.getElementById('o').textContent = typeof Temporal + ' ' + typeof Date.prototype.toTemporalInstant + ' ' + typeof Math.sumPrecise;</script>",
+    );
+    assert_eq!(text_of(&rt, "o"), "undefined undefined function");
+}
+
+#[test]
 fn an_endless_loop_is_stopped() {
     let (_rt, r) = run("<body><script>while (true) {}</script></body>");
     assert_eq!(r.errors.len(), 1, "{:?}", r.errors);
@@ -1276,6 +1285,7 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
+mod elements;
 
 #[test]
 fn a_second_failure_like_the_first_is_still_told() {
