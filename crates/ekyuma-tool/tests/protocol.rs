@@ -221,14 +221,17 @@ fn fifty_lanes_fit_in_two_gigabytes() {
     }
     let mut total_kb = 0u64;
     for w in &workers {
-        let status = std::fs::read_to_string(format!("/proc/{}/status", w.child.id())).unwrap();
-        let rss = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
-        total_kb += rss
-            .split_whitespace()
-            .nth(1)
-            .unwrap()
-            .parse::<u64>()
-            .unwrap();
+        for pid in [w.child.id(), lane_of(&w.child)] {
+            // The two share the program's own pages, which a plain resident size counts twice.
+            let status = std::fs::read_to_string(format!("/proc/{pid}/smaps_rollup")).unwrap();
+            let pss = status.lines().find(|l| l.starts_with("Pss:")).unwrap();
+            total_kb += pss
+                .split_whitespace()
+                .nth(1)
+                .unwrap()
+                .parse::<u64>()
+                .unwrap();
+        }
     }
     eprintln!(
         "50 lanes: {} MB resident in total, {} MB each",
@@ -242,7 +245,7 @@ fn fifty_lanes_fit_in_two_gigabytes() {
 #[cfg(target_os = "linux")]
 fn the_process_caps_are_really_set() {
     let w = Worker::start(&["--max-memory-mb", "4096", "--max-cpu-secs", "7"]);
-    let limits = std::fs::read_to_string(format!("/proc/{}/limits", w.child.id())).unwrap();
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", lane_of(&w.child))).unwrap();
     let line = |name: &str| {
         limits
             .lines()
@@ -381,6 +384,24 @@ fn a_tightly_capped_lane_still_runs_scripts() {
     let r = w.call(json!({"id": 1, "op": "open", "url": base}));
     assert_eq!(r["ok"], true, "{r}");
     assert!(w.text("snapshot").contains("ran"));
+}
+
+/// The process that reads the pages, which the one the host started has started.
+#[cfg(target_os = "linux")]
+fn lane_of(worker: &Child) -> u32 {
+    let parent = worker.id().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+        .find(|pid| {
+            // "pid (name) state ppid ..."
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                s.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.split(' ').nth(1) == Some(parent.as_str()))
+            })
+        })
+        .expect("a lane process")
 }
 
 /// Serves `body` to every request.
