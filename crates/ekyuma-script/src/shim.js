@@ -25,6 +25,18 @@
     return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); } };
   };
   const listeners = byTarget();
+  // An error nothing caught, told as a browser's console tells it: its kind and where it was thrown.
+  const say = (x) => {
+    let told = 'an error that could not be read';
+    try {
+      if (x instanceof Error) {
+        // The frames of this file say nothing about the page, so they are left out.
+        const where = String(x.stack).split('\n').map((l) => l.trim()).filter((l) => l && !l.includes('(unknown at') && !l.includes('(native)'));
+        told = where.length ? String(x) + ' | ' + where.slice(0, 5).join(' / ') : String(x);
+      } else told = String(x && x.message || x);
+    } catch (_e) { /* the page's own error object would not say */ }
+    ek('error', told);
+  };
   let now = 0;
   let nextTimer = 1;
   const timers = [];
@@ -39,7 +51,7 @@
     g.setTimeout(() => {
       const e = new Event('load');
       const f = c.onload;
-      if (typeof f === 'function') { try { f.call(c, e); } catch (x) { N('error', String(x && x.message || x)); } }
+      if (typeof f === 'function') { try { f.call(c, e); } catch (x) { say(x); } }
       c.dispatchEvent(e);
     }, 0);
   }
@@ -115,7 +127,7 @@ class EventTarget {
           if (typeof l.fn === 'function') l.fn.call(node, ev);
           else l.fn.handleEvent(ev);
         } catch (e) {
-          N('error', String(e && e.message || e));
+          say(e);
         }
         if (ev.__stopNow) { ev.__stop = true; return; }
       }
@@ -124,7 +136,7 @@ class EventTarget {
       const hm = handlers.get(key);
       const hf = hm && hm[ev.type];
       if (typeof hf === 'function') {
-        try { if (hf.call(node, ev) === false) ev.preventDefault(); } catch (e) { N('error', String(e && e.message || e)); }
+        try { if (hf.call(node, ev) === false) ev.preventDefault(); } catch (e) { say(e); }
       }
     }
     if (capturePhase !== true && node !== g && node.nodeType === 1) {
@@ -134,7 +146,7 @@ class EventTarget {
           const f = new Function('event', code);
           if (f.call(node, ev) === false) ev.preventDefault();
         } catch (e) {
-          N('error', String(e && e.message || e));
+          say(e);
         }
       }
     }
@@ -519,7 +531,7 @@ class EventTarget {
     for (const mo of observers.slice()) {
       const records = mo.__records.splice(0);
       if (!records.length) continue;
-      try { mo.__callback.call(mo, records, mo); } catch (e) { ek('error', String(e && e.message || e)); }
+      try { mo.__callback.call(mo, records, mo); } catch (e) { say(e); }
     }
     // Nothing the watchers did is waiting to be told, so they are not feeding themselves.
     if (!delivering) rounds = 0;
@@ -1045,7 +1057,7 @@ class EventTarget {
     if (!D.getSelection) D.getSelection = () => g.getSelection();
   }
   g.getSelection = () => ({ rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0, toString: () => '', removeAllRanges() {}, addRange() {}, removeRange() {}, collapse() {}, getRangeAt() { throw new Error('IndexSizeError'); } });
-  g.reportError = (e) => { N('error', String(e && e.message || e)); };
+  g.reportError = (e) => { say(e); };
   g.print = () => {};
   g.open = () => null;
   g.close = () => {};
@@ -1311,8 +1323,8 @@ class EventTarget {
     getAllResponseHeaders() { let s = ''; this.__rh.forEach((v, k) => { s += k + ': ' + v + '\r\n'; }); return s; }
     overrideMimeType() {}
     abort() { this.__aborted = true; }
-    __ready() { const f = this.onreadystatechange; if (typeof f === 'function') { try { f.call(this); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(new Event('readystatechange')); }
-    __fire(t) { const f = this['on' + t]; const ev = new Event(t); if (typeof f === 'function') { try { f.call(this, ev); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(ev); }
+    __ready() { const f = this.onreadystatechange; if (typeof f === 'function') { try { f.call(this); } catch (e) { say(e); } } this.dispatchEvent(new Event('readystatechange')); }
+    __fire(t) { const f = this['on' + t]; const ev = new Event(t); if (typeof f === 'function') { try { f.call(this, ev); } catch (e) { say(e); } } this.dispatchEvent(ev); }
     send(body) {
       const credentials = this.withCredentials ? 'include' : 'same-origin';
       sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, 'cors', credentials, 'follow', (ok, status, text, finalUrl, hs) => {
@@ -1356,7 +1368,7 @@ class EventTarget {
       N('wsclose', this.__id, code === undefined ? 1005 : code, reason === undefined ? '' : String(reason));
       if (was === 0) g.setTimeout(() => this.__finish(1006, '', false), 0);
     }
-    __fire(e) { const f = this['on' + e.type]; if (typeof f === 'function') { try { f.call(this, e); } catch (x) { N('error', String(x && x.message || x)); } } this.dispatchEvent(e); }
+    __fire(e) { const f = this['on' + e.type]; if (typeof f === 'function') { try { f.call(this, e); } catch (x) { say(x); } } this.dispatchEvent(e); }
     __finish(code, reason, clean) {
       if (this.readyState === 3) return;
       this.readyState = 3;
@@ -1563,7 +1575,7 @@ class EventTarget {
           const t = timers[best];
           now = Math.max(now, t.at);
           if (t.every >= 0) t.at = now + t.every; else timers.splice(best, 1);
-          try { t.fn(...t.a); } catch (e) { N('error', String(e && e.message || e)); }
+          try { t.fn(...t.a); } catch (e) { say(e); }
           N('tick');
         }
         now = target;

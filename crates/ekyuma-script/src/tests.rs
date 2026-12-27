@@ -542,16 +542,34 @@ fn query_selector_works_and_bad_selectors_throw() {
 
 #[test]
 fn console_is_counted_and_clipped() {
-    let long = "x".repeat(500);
+    let long = "x".repeat(1000);
     let (_rt, r) = run(&format!(
-        "<body><script>console.log('hello', {{a: 1}}); console.error('{long}'); for (let i = 0; i < 400; i++) console.warn(i);</script></body>"
+        "<body><script>console.log('hello', {{a: 1}}); console.error('{long}'); console.log('{long}'); for (let i = 0; i < 400; i++) console.warn(i); console.error('late');</script></body>"
     ));
-    assert_eq!(r.console.len(), 200);
+    // Errors are still heard once the rest has filled the report.
+    assert_eq!(r.console.len(), 201);
+    assert_eq!(r.console[200], ("error".to_owned(), "late".to_owned()));
     assert_eq!(
         r.console[0],
         ("log".to_owned(), "hello {\"a\":1}".to_owned())
     );
-    assert_eq!(r.console[1].1.len(), 200);
+    assert_eq!(r.console[1].1.len(), 800);
+    assert_eq!(r.console[2].1.len(), 200);
+}
+
+#[test]
+fn an_error_nothing_caught_says_its_kind_and_where() {
+    let (_rt, r) = run("<body><button id=b></button><script>
+         function load() { null.x }
+         document.getElementById('b').addEventListener('click', load);
+         setTimeout(function later() { load() }, 0);
+         document.getElementById('b').click();
+         </script></body>");
+    assert!(!r.errors.is_empty());
+    for e in &r.errors {
+        assert!(e.starts_with("TypeError: "), "{e}");
+        assert!(e.contains("at load ("), "{e}");
+    }
 }
 
 #[test]

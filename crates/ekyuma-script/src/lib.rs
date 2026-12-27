@@ -25,9 +25,10 @@ pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
 
 use boa_engine::context::time::{Clock, JsInstant};
-use boa_engine::{Context, JsValue, NativeFunction, Source, js_string};
+use boa_engine::{Context, JsResult, JsValue, NativeFunction, Source, js_string};
 use ekyuma_dom::{Document, ElementBox, NodeId};
 use url::Url;
 
@@ -612,7 +613,22 @@ impl ScriptRuntime {
     }
 
     fn eval(&mut self, code: &str) -> Option<JsValue> {
-        let out = match self.ctx.eval(Source::from_bytes(code)) {
+        let out = self.ctx.eval(Source::from_bytes(code));
+        self.evaluated(out)
+    }
+
+    /// One of the page's own scripts, known by its address so that a stack says which file threw.
+    /// The address is cut before its query, which can carry a token.
+    fn eval_page_script(&mut self, code: &str, mut address: Url) {
+        address.set_query(None);
+        address.set_fragment(None);
+        let source = Source::from_bytes(code).with_path(Path::new(address.as_str()));
+        let out = self.ctx.eval(source);
+        self.evaluated(out);
+    }
+
+    fn evaluated(&mut self, result: JsResult<JsValue>) -> Option<JsValue> {
+        let out = match result {
             Ok(v) => Some(v),
             Err(e) => {
                 self.note_error(&clip_error(&e.to_string()));
@@ -716,6 +732,10 @@ impl ScriptRuntime {
                     named => ("cors", cors_credentials(named)),
                 }
             });
+            let address = match &src {
+                Some(Ok(u)) => u.clone(),
+                _ => self.url(),
+            };
             let code = match src {
                 Some(Ok(u)) => match net.fetch(FetchRequest {
                     destination: "script",
@@ -751,7 +771,7 @@ impl ScriptRuntime {
                 None => inline,
             };
             self.eval(&format!("__ek.setScript({})", id.0));
-            self.eval(&code);
+            self.eval_page_script(&code, address);
             self.pump(net);
             self.eval("__ek.setScript(-1)");
             STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);

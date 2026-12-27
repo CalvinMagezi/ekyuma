@@ -559,10 +559,19 @@ fn dispatch(
             Ok(JsValue::undefined())
         }
         "log" => {
-            if st.report.console.len() < MAX_CONSOLE {
-                st.report
-                    .console
-                    .push((one(), clip(&log_text.unwrap_or_default())));
+            let level = one();
+            let text = log_text.unwrap_or_default();
+            // A chatty page cannot push its errors out of the report, and an error keeps the
+            // lines that say where it was.
+            let loud = level == "error" || level == "warn";
+            let room = if level == "error" {
+                MAX_CONSOLE + MAX_ERRORS
+            } else {
+                MAX_CONSOLE
+            };
+            if st.report.console.len() < room {
+                let text = if loud { clip_error(&text) } else { clip(&text) };
+                st.report.console.push((level, text));
             }
             Ok(JsValue::undefined())
         }

@@ -80,6 +80,12 @@ pub enum Op {
         #[serde(default)]
         since: usize,
     },
+    /// What went wrong since log entry `since` (default 0): console errors and warnings, broken
+    /// requests, and what the engine could not do for the page.
+    Problems {
+        #[serde(default)]
+        since: usize,
+    },
     Close,
 }
 
