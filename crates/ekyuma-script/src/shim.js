@@ -1937,11 +1937,6 @@ class EventTarget {
     }
     return out.join('');
   };
-  g.crypto = {
-    getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256 ** (a.BYTES_PER_ELEMENT || 1)); return a; },
-    randomUUID() { const h = () => Math.floor(Math.random() * 65536).toString(16).padStart(4, '0'); return h() + h() + '-' + h() + '-4' + h().slice(1) + '-a' + h().slice(1) + '-' + h() + h() + h(); },
-  };
-  g.BroadcastChannel = class BroadcastChannel { constructor(n) { this.name = n; } postMessage() {} close() {} addEventListener() {} removeEventListener() {} };
   g.Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
   g.CSS = { supports: () => false, escape: (s) => String(s) };
   g.postMessage = function (data) { g.setTimeout(() => { const ev = new Event('message'); ev.data = data; ev.origin = g.location.origin; g.dispatchEvent(ev); }, 0); };
@@ -2208,6 +2203,7 @@ class EventTarget {
       accepts: () => ek('accepts'),
     },
   });
+  Object.defineProperty(g, '__cryptoBridge', { configurable: true, value: (...a) => ek('webcrypto', ...a) });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,
     value: {

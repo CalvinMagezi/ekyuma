@@ -916,6 +916,7 @@ dependencies = [
  "boa_engine",
  "ekyuma-dom",
  "ekyuma-net",
+ "ring",
  "url",
 ]
 

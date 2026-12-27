@@ -12,6 +12,7 @@
 //! runtime per thread; a second one is refused.
 
 mod cache;
+mod crypto;
 mod cssom;
 mod hooks;
 mod host;
@@ -41,6 +42,7 @@ const ACT: &str = include_str!("act.js");
 const ELEMENTS: &str = include_str!("elements.js");
 const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
+const PLATFORM: &str = include_str!("platform.js");
 const CUSTOM: &str = include_str!("custom.js");
 const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
@@ -623,6 +625,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(PLATFORM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CUSTOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
