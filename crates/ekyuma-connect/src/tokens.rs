@@ -407,7 +407,7 @@ mod tests {
     #[test]
     fn a_token_is_found_by_its_name_and_replaced_everywhere() {
         for body in [
-            r#"{"access_token":"tok-9f8e7d6c5b4a","again":"tok-9f8e7d6c5b4a"}"#,
+            r#"{"access_token":"tok-9f8e7d6c5b4a","again":"tok-9f8e7d6c5b4a"}"#, // gitleaks:allow
             r#"{"data":"{\"refreshToken\":\"tok-9f8e7d6c5b4a\"}"}"#,
             r#"<meta name="csrf-token" content="tok-9f8e7d6c5b4a">"#,
             r#"<input type=hidden name="authenticity_token" value="tok-9f8e7d6c5b4a">"#,
@@ -424,10 +424,10 @@ mod tests {
     fn words_and_short_values_are_left() {
         for body in [
             r#"{"password":"Choose a password","token":"next","secret":"false"}"#,
-            r#"{"name":"tok-9f8e7d6c5b4a","tokens":"tok-9f8e7d6c5b4a"}"#,
+            r#"{"name":"tok-9f8e7d6c5b4a","tokens":"tok-9f8e7d6c5b4a"}"#, // gitleaks:allow
             "var token=getTokenFromStorage2();",
             r#"<input name="password" placeholder="Password">"#,
-            r#"{"id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJzYW0ifQ."}"#,
+            r#"{"id_token":"eyJhbGciOiJub25lIn0.eyJzdWIiOiJzYW0ifQ."}"#, // gitleaks:allow
         ] {
             assert_eq!(cleaned(body), body);
         }
@@ -460,11 +460,11 @@ mod tests {
                 "9f8e7d6c",
             ),
             (
-                r#"{"token":"eyJpdiI6IjEyMyIsIm1hYyI6ImFiYyJ9"}"#,
+                r#"{"token":"eyJpdiI6IjEyMyIsIm1hYyI6ImFiYyJ9"}"#, // gitleaks:allow
                 "IjEyMyIs",
             ),
             (
-                r#"{"access_token":"eyJhbGciOiJkaXIifQ..aXY0.Y2lwaGVy.dGFn9"}"#,
+                r#"{"access_token":"eyJhbGciOiJkaXIifQ..aXY0.Y2lwaGVy.dGFn9"}"#, // gitleaks:allow
                 "Y2lwaGVy",
             ),
             (
@@ -484,7 +484,7 @@ mod tests {
             .collect();
         page.push_str(&"?sig=a1".repeat(100_000));
         page.push_str(&"name=\"sig\" ".repeat(100_000));
-        page.push_str(r#"{"access_token":"zzz-9f8e7d6c5b4a"}"#);
+        page.push_str(r#"{"access_token":"zzz-9f8e7d6c5b4a"}"#); // gitleaks:allow
         let started = std::time::Instant::now();
         let out = cleaned(&page);
         assert!(!out.contains("9f8e7d6c"));
@@ -524,7 +524,7 @@ mod tests {
     #[test]
     fn addresses_compare_with_the_token_left_out() {
         let url =
-            "https://a.example.com/cb?state=1&access_token=tok-9f8e7d6c5b4a#id_token=abc123def456";
+            "https://a.example.com/cb?state=1&access_token=tok-9f8e7d6c5b4a#id_token=abc123def456"; // gitleaks:allow
         let clean = "https://a.example.com/cb?state=1&access_token=recorded#id_token=recorded";
         assert_eq!(clean_url(url), clean);
         assert_eq!(clean_url(clean), clean);

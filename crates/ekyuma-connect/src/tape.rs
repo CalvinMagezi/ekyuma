@@ -290,7 +290,7 @@ mod tests {
     #[test]
     fn a_token_in_another_character_set_is_not_written_down() {
         let mut tape = Tape::record();
-        let token = "canary7f3a9c2b4d6e8f10a1b2";
+        let token = "canary7f3a9c2b4d6e8f10a1b2"; // gitleaks:allow
         let body = format!(r#"{{"access_token":"{token}"}}"#);
         let mut e = got("https://a.example.com/", "");
         e.headers = vec![(
