@@ -63,6 +63,8 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     pub(super) page_url: Url,
     sockets: &'a mut HashMap<u32, WebSocket>,
     pub(super) workers: &'a mut Workers,
+    /// How long the connection would have taken over the last request.
+    took_ms: u32,
 }
 
 /// A placeholder a page copied into its own text is shown as `[secret]`, not as private-use characters.
@@ -330,14 +332,35 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             return Err("a secret cannot be put in an address".to_owned());
         }
         // Before any secret is put in: a worker sees only what the page's scripts saw.
-        match self.intercept(&req) {
+        // A worker answers when it answers, from its cache at once or from the server in time.
+        let mut took = 0;
+        let answer = match self.intercept(&req, &mut took) {
             Some(answer) => answer,
-            None => self.network_fetch(req),
-        }
+            None => self.timed_fetch(req, &mut took),
+        };
+        self.took_ms = took;
+        answer
+    }
+
+    fn took_ms(&mut self) -> u32 {
+        self.took_ms
     }
 }
 
 impl<R: Resolve> SessionNet<'_, R> {
+    /// [`SessionNet::network_fetch`], adding to `took` what the connection would have taken.
+    pub(super) fn timed_fetch(
+        &mut self,
+        req: FetchRequest,
+        took: &mut u32,
+    ) -> Result<FetchResponse, String> {
+        let before = self.door.link().waited_ms();
+        let answer = self.network_fetch(req);
+        let waited = self.door.link().waited_ms().saturating_sub(before);
+        *took = took.saturating_add(u32::try_from(waited).unwrap_or(u32::MAX));
+        answer
+    }
+
     /// The request as the server gets it.
     pub(super) fn network_fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String> {
         let url = Url::parse(&req.url).map_err(|_| "a bad address".to_owned())?;
@@ -648,6 +671,7 @@ impl<R: Resolve> Session<R> {
                 .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address")),
             sockets: &mut self.sockets,
             workers: &mut self.workers,
+            took_ms: 0,
         }
     }
 
