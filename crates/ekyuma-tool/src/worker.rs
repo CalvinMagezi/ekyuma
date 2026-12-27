@@ -10,12 +10,16 @@ use std::time::Duration;
 /// A host that gives a request 60 seconds still hears why this one failed.
 const MAX_REQUEST_SECS: u64 = 50;
 
+/// What a lane may hold on macOS, which enforces no cap of its own, when the host names none.
+const MAC_RESIDENT_MB: u64 = 2048;
+
 enum Parsed {
     Run {
         cpu: Option<u64>,
         mem: Option<u64>,
         tape: Option<(bool, String)>,
         request: u64,
+        resident: Option<u64>,
     },
     Version,
 }
@@ -23,6 +27,7 @@ enum Parsed {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let (mut cpu, mut mem, mut tape) = (None, None, None);
     let mut request = MAX_REQUEST_SECS;
+    let mut resident = cfg!(target_os = "macos").then_some(MAC_RESIDENT_MB);
     while let Some(a) = args.next() {
         if a == "--record" || a == "--replay" {
             let path = args.next().ok_or_else(|| format!("{a} needs a file"))?;
@@ -40,6 +45,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
             "--max-cpu-secs" => cpu = Some(number()?),
             "--max-memory-mb" => mem = Some(number()?),
             "--max-request-secs" => request = number()?,
+            "--max-resident-mb" => resident = Some(number()?),
             "--version" => return Ok(Parsed::Version),
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -49,6 +55,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
         mem,
         tape,
         request,
+        resident,
     })
 }
 
@@ -119,18 +126,19 @@ fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8 + Sync) -> u8 {
 }
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
-/// `[--max-cpu-secs N] [--max-memory-mb N] [--max-request-secs N] [--record FILE | --replay FILE]`,
-/// `--version`, or `check [options] FILE...` to run check files (see `docs/TESTING_A_WEB_APP.md`).
-/// The worker's pages are read in a second process of this program, started with the same arguments,
-/// so a host must call this whenever the program is started that way. Exit code 2 means bad
-/// arguments or a limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly.
-/// It returns the code instead of exiting, so a host decides how to leave its own process.
+/// `[--max-cpu-secs N] [--max-memory-mb N] [--max-request-secs N] [--max-resident-mb N] [--record FILE | --replay FILE]`
+/// or `--version`. The pages are read in a second process of this program, started with the same
+/// arguments, so a host must call this whenever the program is started that way. Exit code 2 means bad arguments or a
+/// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
+/// code instead of exiting, so a host decides how to leave its own process.
 pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
+    // `check [options] FILE...` runs check files instead: see `docs/TESTING_A_WEB_APP.md`.
     let mut args = args.peekable();
     if args.next_if(|a| a == "check").is_some() {
         return crate::check::run(args);
     }
-    let (cpu, mem, tape, request) = match parse_args(args) {
+
+    let (cpu, mem, tape, request, resident) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
             return 0;
@@ -140,7 +148,8 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
             mem,
             tape,
             request,
-        }) => (cpu, mem, tape, request),
+            resident,
+        }) => (cpu, mem, tape, request, resident),
         Err(m) => {
             eprintln!("ekyuma: {m}");
             return 2;
@@ -156,6 +165,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
             restart: tape.is_none(),
             max_line: Limits::default().max_line,
             max_init_line: Limits::default().max_init_line,
+            max_resident_mb: resident,
         };
         if let Some(code) = supervise(settings) {
             return code;
