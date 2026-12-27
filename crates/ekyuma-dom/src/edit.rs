@@ -112,6 +112,13 @@ const RAW_TEXT: &[&str] = &[
     "noscript",
 ];
 
+/// Whether the text in `tag` is written as it is. A `noscript` holds text only where scripts run,
+/// which is in the page: anywhere else, such as a document a sanitizer reads into, what it holds is
+/// written escaped, so that reading it again makes no new element.
+fn holds_raw_text(tag: &str, in_page: bool) -> bool {
+    RAW_TEXT.contains(&tag) && (in_page || tag != "noscript")
+}
+
 fn escape(s: &str, attr: bool, out: &mut String) {
     for c in s.chars() {
         match c {
@@ -206,6 +213,28 @@ impl Document {
         }
         self.revision += 1;
         Ok(document)
+    }
+
+    /// Whether any document has been made beside the page's own.
+    pub fn has_beside(&self) -> bool {
+        !self.scripted.documents.is_empty()
+    }
+
+    /// Whether `id` is in a document beside the page's own.
+    pub fn is_beside(&self, id: NodeId) -> bool {
+        self.has_beside() && self.scripted.documents.contains(&self.top_of(id))
+    }
+
+    /// The top of the tree `id` is in, counting out through any templates.
+    fn top_of(&self, id: NodeId) -> NodeId {
+        let mut at = id;
+        while let Some(up) = self.nodes[at.0 as usize]
+            .parent
+            .or(self.nodes[at.0 as usize].host)
+        {
+            at = up;
+        }
+        at
     }
 
     pub fn create_text(&mut self, text: &str) -> Result<NodeId, EditError> {
@@ -461,8 +490,10 @@ impl Document {
             Some(_) => id,
             None => el.template_contents.unwrap_or(id),
         };
-        let parsed =
-            parse_fragment(new_sink(), Default::default(), context, Vec::new(), false).one(html);
+        // A document beside the page runs no script, so `noscript` holds elements there.
+        let mut opts = html5ever::ParseOpts::default();
+        opts.tree_builder.scripting_enabled = !self.is_beside(id);
+        let parsed = parse_fragment(new_sink(), opts, context, Vec::new(), false).one(html);
         // The fragment parser puts everything under one `html` element child of the document.
         let Some(root) = parsed
             .children(parsed.root())
@@ -536,11 +567,12 @@ impl Document {
     /// The HTML of the children of `id`, as `innerHTML` returns it.
     pub fn inner_html(&self, id: NodeId) -> String {
         let mut out = String::new();
+        let in_page = self.top_of(id) == self.root();
         let raw = self
             .element(id)
-            .is_some_and(|e| RAW_TEXT.contains(&e.tag()));
+            .is_some_and(|e| holds_raw_text(e.tag(), in_page));
         for c in self.children(self.template_contents(id).unwrap_or(id)) {
-            self.serialize(c, raw, &mut out);
+            self.serialize(c, raw, in_page, &mut out);
         }
         out
     }
@@ -548,11 +580,11 @@ impl Document {
     /// The HTML of `id` itself and its subtree, as `outerHTML` returns it.
     pub fn outer_html(&self, id: NodeId) -> String {
         let mut out = String::new();
-        self.serialize(id, false, &mut out);
+        self.serialize(id, false, self.top_of(id) == self.root(), &mut out);
         out
     }
 
-    fn serialize(&self, root: NodeId, raw_parent: bool, out: &mut String) {
+    fn serialize(&self, root: NodeId, raw_parent: bool, in_page: bool, out: &mut String) {
         enum Step {
             Open(NodeId, bool),
             Close(NodeId),
@@ -606,7 +638,7 @@ impl Document {
                         if !void {
                             stack.push(Step::Close(n));
                             let raw_kids = e.namespace() == crate::dom::Namespace::Html
-                                && RAW_TEXT.contains(&e.tag());
+                                && holds_raw_text(e.tag(), in_page);
                             let inside = e.template_contents.unwrap_or(n);
                             let kids: Vec<_> = self.children(inside).collect();
                             stack.extend(kids.into_iter().rev().map(|k| Step::Open(k, raw_kids)));

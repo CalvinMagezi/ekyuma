@@ -336,6 +336,25 @@ impl Report {
 }
 
 impl State {
+    /// `node` and every node under it, when a move of it may have to be noted: a script.
+    pub(crate) fn moved(&self, node: NodeId) -> Vec<NodeId> {
+        if !self.doc.has_beside() {
+            return Vec::new();
+        }
+        let mut all = vec![node];
+        all.extend(self.doc.descendants_and_templates(node));
+        all.retain(|n| self.doc.tag(*n) == Some("script"));
+        all
+    }
+
+    /// As in a browser, a script put into a document beside the page is used up there: it does not
+    /// run either when it is moved into the page.
+    pub(crate) fn started(&mut self, parent: NodeId, scripts: &[NodeId]) {
+        if !scripts.is_empty() && self.doc.is_beside(parent) {
+            self.no_run.extend(scripts.iter().map(|n| n.0));
+        }
+    }
+
     /// What relative addresses resolve against.
     pub(crate) fn base(&self) -> Url {
         self.doc.base_url(&self.url)

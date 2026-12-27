@@ -21,7 +21,10 @@
   let leaving = null;
   const REMOVES = { __proto__: null, append: 1, insert: 1, detach: 1, settext: 1, setinner: 1 };
   const N = (op, ...a) => {
-    if (leaving && REMOVES[op]) leaving(op, a);
+    if (REMOVES[op]) {
+      if (others) keepOwner(op, a);
+      if (leaving) leaving(op, a);
+    }
     return watching && CHANGES[op] ? mutate(op, a) : ek(op, ...a);
   };
   // The documents made beside the page's own, and which of them made a node that is in none.
@@ -31,8 +34,18 @@
   const beside = (d) => others && d !== document && documents.has(d);
   const owned = (d, node) => { if (beside(d)) madeBy.set(node, d); return node; };
   const foreign = (node) => others && beside(node.ownerDocument || node);
-  // Each node's `childNodes` and `attributes` are the same object every time, as in a browser:
-  // a sanitizer tells a form that hides its own members by exactly that.
+  // A node that leaves a tree stays in that tree's document, so which one is noted as it goes.
+  const keepOwner = (op, a) => {
+    const going = op === 'detach' ? [a[0]] : op === 'settext' || op === 'setinner' ? kidsOf(a[0]) : ek('type', a[1]) === 11 ? kidsOf(a[1]) : [a[1]];
+    for (const id of going) {
+      if (ek('parent', id) < 0) continue;
+      const node = wrap(id);
+      const d = node.ownerDocument;
+      if (beside(d)) madeBy.set(node, d); else madeBy.delete(node);
+    }
+  };
+  // A form's `childNodes`, and every element's `attributes`, are the same object every time, as in
+  // a browser: a sanitizer tells a form that hides its own members by exactly that.
   const childLists = new WeakMap();
   const attributeMaps = new WeakMap();
   const cache = new Map();
@@ -202,7 +215,8 @@ class EventTarget {
         try { if (hf.call(node, ev) === false) ev.preventDefault(); } catch (e) { say(e); }
       }
     }
-    if (capturePhase !== true && node !== g && node.nodeType === 1) {
+    // Markup read into a document beside the page runs nothing, its `on…` attributes included.
+    if (capturePhase !== true && node !== g && node.nodeType === 1 && !foreign(node)) {
       const code = N('attr', node.__id, 'on' + ev.type);
       if (code !== null) {
         try {
@@ -269,8 +283,7 @@ class EventTarget {
     get nextSibling() { return wrap(N('next', this.__id)); }
     get previousSibling() { return wrap(N('prev', this.__id)); }
     get childNodes() {
-      let list = childLists.get(this);
-      if (!list) childLists.set(this, (list = []));
+      const list = childLists.get(this) || [];
       let i = 0;
       for (let c = this.firstChild; c; c = c.nextSibling) list[i++] = c;
       list.length = i;
@@ -287,18 +300,27 @@ class EventTarget {
       if (!others) return document;
       let top = wrap(N('top', this.__id));
       while (top.__host) top = wrap(N('top', top.__host.__id));
-      return documents.has(top) ? top : madeBy.get(top) || madeBy.get(this) || document;
+      return documents.has(top) ? top : madeBy.get(top) || document;
     }
     get isConnected() { for (let n = this; n; n = n.parentNode || n.__host) if (n === document) return true; return false; }
     get textContent() { return this.nodeType === 3 || this.nodeType === 8 ? N('data', this.__id) : N('text', this.__id); }
     set textContent(v) { N('settext', this.__id, v == null ? '' : String(v)); }
     get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? N('data', this.__id) : null; }
     set nodeValue(v) { if (this.nodeType === 3 || this.nodeType === 8) N('setdata', this.__id, String(v)); }
-    get nodeName() { return this.nodeType === 1 ? this.tagName : this.nodeType === 3 ? '#text' : this.nodeType === 8 ? '#comment' : this.nodeType === 11 ? '#document-fragment' : '#document'; }
+    get nodeName() { return this.nodeType === 1 ? this.tagName : this.nodeType === 3 ? '#text' : this.nodeType === 8 ? '#comment' : this.nodeType === 11 ? '#document-fragment' : this.nodeType === 10 ? N('tag', this.__id) : '#document'; }
     appendChild(c) { N('append', this.__id, c.__id); linkInserted(this, c); return c; }
     insertBefore(c, ref) { N('insert', this.__id, c.__id, ref ? ref.__id : -1); linkInserted(this, c); return c; }
     removeChild(c) { if (c.parentNode !== this) throw new Error('NotFoundError: not a child'); N('detach', c.__id); return c; }
-    replaceChild(n, old) { this.insertBefore(n, old); this.removeChild(old); return old; }
+    // The old node goes before the new one comes, so that an iterator on it then meets the new.
+    replaceChild(n, old) {
+      if (!old || old.parentNode !== this) throw new Error('NotFoundError: not a child');
+      if (n === old) return old;
+      if (documents.has(n) || n.contains(this)) throw new Error('HierarchyRequestError: it cannot go there');
+      const next = old.nextSibling === n ? n.nextSibling : old.nextSibling;
+      this.removeChild(old);
+      this.insertBefore(n, next);
+      return old;
+    }
     remove() { N('detach', this.__id); }
     contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }
     hasChildNodes() { return this.firstChild !== null; }
@@ -313,7 +335,16 @@ class EventTarget {
     prepend(...xs) { const f = this.firstChild; for (const x of xs) this.insertBefore(typeof x === 'object' ? x : document.createTextNode(String(x)), f); }
     before(...xs) { const p = this.parentNode; if (p) for (const x of xs) p.insertBefore(typeof x === 'object' ? x : document.createTextNode(String(x)), this); }
     after(...xs) { const p = this.parentNode; const n = this.nextSibling; if (p) for (const x of xs) p.insertBefore(typeof x === 'object' ? x : document.createTextNode(String(x)), n); }
-    replaceWith(...xs) { this.before(...xs); this.remove(); }
+    replaceWith(...xs) {
+      const p = this.parentNode;
+      if (!p) return;
+      const nodes = xs.map((x) => (typeof x === 'object' ? x : document.createTextNode(String(x))));
+      if (nodes.some((n) => documents.has(n) || n.contains(p))) throw new Error('HierarchyRequestError: it cannot go there');
+      let next = this.nextSibling;
+      while (next && nodes.includes(next)) next = next.nextSibling;
+      p.removeChild(this);
+      for (const n of nodes) p.insertBefore(n, next);
+    }
     replaceChildren(...xs) { this.textContent = ''; this.append(...xs); }
     querySelector(s) { return wrap(N('qs', this.__id, String(s), true)[0] ?? -1); }
     querySelectorAll(s) { return N('qs', this.__id, String(s), false).map(wrap); }
@@ -429,7 +460,10 @@ class EventTarget {
       const id = this.__id;
       const fresh = () => { const a = N('attrs', id); const out = []; for (let i = 0; i < a.length; i += 2) out.push({ name: a[i], value: a[i + 1] }); return out; };
       map = new Proxy([], {
+        // A sanitizer asks whether it is a `NamedNodeMap`.
+        getPrototypeOf: () => g.NamedNodeMap.prototype,
         get(_, k) {
+          if (k === Symbol.toStringTag) return 'NamedNodeMap';
           const a = fresh();
           if (k === 'item') return (i) => a[i] || null;
           if (k === 'getNamedItem') return (n) => a.find((x) => x.name === String(n).toLowerCase()) || null;
@@ -467,6 +501,15 @@ class EventTarget {
     get innerHTML() { return N('inner', this.__id); }
     set innerHTML(v) { N('setinner', this.__id, String(v)); }
     get outerHTML() { return N('outer', this.__id); }
+    set outerHTML(v) {
+      const p = this.parentNode;
+      if (!p) return;
+      if (documents.has(p)) throw new Error('NoModificationAllowedError: a document holds one element');
+      // The markup is read as the parent would read it.
+      const holder = this.ownerDocument.createElement(p.nodeType === 1 && !p.localName.includes('-') ? p.localName : 'body');
+      holder.innerHTML = String(v);
+      this.replaceWith(...holder.childNodes);
+    }
     get innerText() { return this.textContent; }
     set innerText(v) { this.textContent = v; }
     matches(s) { return N('matches', this.__id, String(s)); }
@@ -612,6 +655,7 @@ class EventTarget {
       Object.defineProperty(w, '__id', { value: id });
       // Only HTML elements fold the case of names.
       if (ns !== 1) Object.defineProperty(w, '__ns', { value: ns });
+      else if (t === 1 && N('tag', id) === 'form') childLists.set(w, []);
       cache.set(id, w);
     }
     return w;
@@ -1392,7 +1436,8 @@ class EventTarget {
     g[name] = C;
   }
   // Names a page tests with instanceof or reads constants from; none of these can be built by a page.
-  for (const n of ['NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'CSSStyleDeclaration', 'Attr', 'DOMStringMap', 'ShadowRoot', 'HTMLDialogElement']) if (!g[n]) g[n] = class { constructor() { throw new TypeError('Illegal constructor'); } };
+  for (const n of ['NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'DOMImplementation', 'CSSStyleDeclaration', 'Attr', 'DOMStringMap', 'ShadowRoot', 'HTMLDialogElement']) if (!g[n]) g[n] = class { constructor() { throw new TypeError('Illegal constructor'); } };
+  Object.setPrototypeOf(implementation, g.DOMImplementation.prototype);
   g.navigator.hardwareConcurrency = 1;
   g.navigator.maxTouchPoints = 0;
   g.navigator.vendor = '';

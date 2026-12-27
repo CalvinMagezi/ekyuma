@@ -146,22 +146,37 @@
       return null;
     }
   }
-  // The iterators that are moved off a node before it leaves, so that they keep their place. Only
-  // the newest are kept, since a page cannot say when it has finished with one.
-  const KEPT = 64;
-  const iterators = [];
+  // The iterators on each root, which are moved off a node before it leaves, so that they keep
+  // their place. Held weakly: one the page has let go of need not be moved, and none is dropped
+  // while it can still be used, since an iterator that loses its place ends a sanitizer early.
+  const byRoot = new WeakMap();
+  const Weak = WeakRef;
+  const deref = Function.prototype.call.bind(WeakRef.prototype.deref);
   const { wrap, onLeaving } = g.__domBridge;
   const lastIn = (node) => { let at = node; while (at.lastChild) at = at.lastChild; return at; };
+  const off = (it, gone) => {
+    if (!gone.contains(it.referenceNode)) return;
+    if (it.pointerBeforeReferenceNode) {
+      let next = null;
+      for (let at = gone; at && at !== it.root && !next; at = at.parentNode) next = at.nextSibling;
+      if (next) { it.referenceNode = next; return; }
+      it.pointerBeforeReferenceNode = false;
+    }
+    it.referenceNode = gone.previousSibling ? lastIn(gone.previousSibling) : gone.parentNode;
+  };
+  // Only iterators rooted above `gone` can be on it.
   const goes = (gone) => {
-    for (const it of iterators) {
-      if (gone === it.root || !it.root.contains(gone) || !gone.contains(it.referenceNode)) continue;
-      if (it.pointerBeforeReferenceNode) {
-        let next = null;
-        for (let at = gone; at && at !== it.root && !next; at = at.parentNode) next = at.nextSibling;
-        if (next) { it.referenceNode = next; continue; }
-        it.pointerBeforeReferenceNode = false;
+    for (let root = gone.parentNode; root; root = root.parentNode) {
+      const held = byRoot.get(root);
+      if (!held) continue;
+      let kept = 0;
+      for (let i = 0; i < held.length; i++) {
+        const it = deref(held[i]);
+        if (!it) continue;
+        held[kept++] = held[i];
+        off(it, gone);
       }
-      it.referenceNode = gone.previousSibling ? lastIn(gone.previousSibling) : gone.parentNode;
+      held.length = kept;
     }
   };
   const leaving = (op, a) => {
@@ -180,8 +195,9 @@
       set(this, root, whatToShow, filter);
       this.referenceNode = root;
       this.pointerBeforeReferenceNode = true;
-      iterators.push(this);
-      if (iterators.length > KEPT) iterators.shift();
+      let held = byRoot.get(root);
+      if (!held) byRoot.set(root, (held = []));
+      held.push(new Weak(this));
       onLeaving(leaving);
     }
     __after(node) {

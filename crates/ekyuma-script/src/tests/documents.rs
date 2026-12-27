@@ -93,3 +93,83 @@ fn a_sanitizer_can_read_an_svg_as_a_document() {
     );
     assert_eq!(said, "svg http://www.w3.org/2000/svg viewBox;TypeError;");
 }
+
+#[test]
+fn an_iterator_is_never_dropped_while_others_are_made() {
+    let said = says(
+        "",
+        "const d = document.createElement('div'); d.innerHTML = '<a></a><b></b><c></c>';\
+         const walk = document.createNodeIterator(d, NodeFilter.SHOW_ELEMENT); walk.nextNode(); walk.nextNode();\
+         for (let i = 0; i < 300; i++) document.createNodeIterator(document.createElement('p'));\
+         for (let i = 0; i < 300; i++) document.createNodeIterator(d);\
+         d.firstChild.remove(); say(walk.nextNode().localName, walk.nextNode().localName);",
+    );
+    assert_eq!(said, "b c;");
+}
+
+#[test]
+fn an_iterator_meets_what_replaces_its_node() {
+    let said = says(
+        "",
+        "for (const how of ['replaceWith', 'replaceChild', 'outerHTML']) {\
+           const d = document.createElement('div'); d.innerHTML = '<p></p><font><img></font>';\
+           const walk = document.createNodeIterator(d, NodeFilter.SHOW_ELEMENT); let n; const seen = [];\
+           while ((n = walk.nextNode())) { seen.push(n.localName);\
+             if (n.localName !== 'font') continue;\
+             if (how === 'replaceWith') n.replaceWith(...n.childNodes);\
+             else if (how === 'replaceChild') d.replaceChild(n.firstChild, n);\
+             else n.outerHTML = n.innerHTML; }\
+           say(seen.join(), d.innerHTML); }",
+    );
+    assert_eq!(
+        said,
+        "div,p,font,img <p></p><img>;div,p,font,img <p></p><img>;div,p,font,img <p></p><img>;"
+    );
+}
+
+#[test]
+fn noscript_read_beside_the_page_cannot_turn_into_markup() {
+    let said = says(
+        "",
+        "const d = read('<body><noscript>&lt;/noscript&gt;&lt;img&gt;</noscript>');\
+         say(d.body.innerHTML); d.body.innerHTML = '<noscript><b>x</b></noscript>';\
+         say(d.querySelectorAll('b').length);",
+    );
+    assert_eq!(said, "<noscript>&lt;/noscript&gt;&lt;img&gt;</noscript>;1;");
+}
+
+#[test]
+fn a_script_or_handler_in_a_beside_document_stays_dead() {
+    let said = says(
+        "",
+        "const h = document.implementation.createHTMLDocument(''); const s = h.createElement('script');\
+         s.textContent = 'say(\"ran\")'; h.body.appendChild(s); document.body.appendChild(s);\
+         read('<b onclick=\"say(1)\">x</b>').querySelector('b').click();\
+         h.body.innerHTML = '<b onclick=\"say(2)\">x</b>'; const b = h.body.firstChild; b.click(); b.remove(); b.click();\
+         say('quiet');",
+    );
+    assert_eq!(said, "quiet;");
+}
+
+#[test]
+fn a_node_taken_out_keeps_its_document_and_one_moved_takes_the_new() {
+    let said = says(
+        "",
+        "customElements.define('x-a', class extends HTMLElement { constructor() { super(); say('made'); } });\
+         const d = read('<div></div>'); const inner = d.querySelector('div'); inner.remove();\
+         say(inner.ownerDocument === d); inner.innerHTML = '<x-a></x-a>'; say('quiet');\
+         const made = d.createElement('p'); document.body.appendChild(made); made.remove();\
+         say(made.ownerDocument === document);",
+    );
+    assert_eq!(said, "true;quiet;true;");
+}
+
+#[test]
+fn what_a_sanitizer_asks_of_a_list_is_as_in_a_browser() {
+    let said = says(
+        "<div id=d></div>",
+        "say($('d').attributes instanceof NamedNodeMap, $('d').childNodes === $('d').childNodes,\
+             document.implementation instanceof DOMImplementation);",
+    );
+    assert_eq!(said, "true false true;");
+}

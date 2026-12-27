@@ -554,14 +554,18 @@ fn dispatch(
         ))),
         "append" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
+            let moved = st.moved(c);
             st.doc.append_child(p, c).map_err(edit_err)?;
+            st.started(p, &moved);
             Ok(JsValue::undefined())
         }
         "insert" => {
             let (p, c) = (node(args, 1, st)?, node(args, 2, st)?);
             let r = num(args, 3)?;
             let reference = (r >= 0.0).then(|| node(args, 3, st)).transpose()?;
+            let moved = st.moved(c);
             st.doc.insert_before(p, c, reference).map_err(edit_err)?;
+            st.started(p, &moved);
             Ok(JsValue::undefined())
         }
         "detach" => {
