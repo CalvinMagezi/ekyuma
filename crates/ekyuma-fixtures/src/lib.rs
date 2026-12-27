@@ -37,6 +37,13 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             "<title>Fixtures</title><h1>Fixtures</h1><a href=/login>Sign in</a> <a href=/form>Form</a> <a href=/two>Two</a>",
             "",
         ),
+        ("GET", "/report.csv") => {
+            let body = "item,total\nfeed,40\n";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/csv; charset=utf-8\r\nContent-Disposition: attachment; filename=\"report.csv\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        }
         ("GET", "/two") => page(
             "200 OK",
             "<title>Two</title><h1>Two</h1><a href=/>Home</a>",

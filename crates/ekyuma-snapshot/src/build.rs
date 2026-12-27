@@ -44,6 +44,12 @@ struct Ctx<'a> {
     epoch: u32,
     overrides: &'a Overrides,
     refs: HashMap<String, NodeId>,
+    /// How many references each hash has been given. A table of like rows gives every "Buy" button
+    /// the same hash, and trying the suffixes one by one would cost the square of their number.
+    same_hash: HashMap<u64, u32>,
+    /// Built on the first use: looking either up by walking the page costs the square of its size.
+    labels: Option<HashMap<&'a str, Vec<NodeId>>>,
+    ids: Option<HashMap<&'a str, NodeId>>,
 }
 
 pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) -> Snapshot {
@@ -54,6 +60,9 @@ pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) ->
         epoch,
         overrides,
         refs: HashMap::new(),
+        same_hash: HashMap::new(),
+        labels: None,
+        ids: None,
     };
     let body = doc
         .elements_by_tag("body")
@@ -247,50 +256,72 @@ fn make_ref(
     let n = seen.entry(key.clone()).or_insert(0);
     let here = format!("{path}/{key}#{n}");
     *n += 1;
-    let mut reference = format!("e{}-{:06x}", cx.epoch, fnv(&here) & 0xff_ffff);
-    let mut bump = 1;
-    while cx.refs.contains_key(&reference) {
-        reference = format!("e{}-{:06x}x{bump}", cx.epoch, fnv(&here) & 0xff_ffff);
-        bump += 1;
-    }
+    let hash = fnv(&here) & 0xff_ffff;
+    let taken = cx.same_hash.entry(hash).or_insert(0);
+    let reference = match *taken {
+        0 => format!("e{}-{hash:06x}", cx.epoch),
+        n => format!("e{}-{hash:06x}x{n}", cx.epoch),
+    };
+    *taken += 1;
     cx.refs.insert(reference.clone(), id);
     (reference, here)
 }
 
-fn labelled_by(cx: &Ctx, e: &Element) -> Option<String> {
-    let ids = e.attr("aria-labelledby")?;
-    let text: Vec<String> = ids
+fn labelled_by(cx: &mut Ctx, e: &Element) -> Option<String> {
+    let wanted = e.attr("aria-labelledby")?;
+    let doc = cx.doc;
+    let by_id = cx.ids.get_or_insert_with(|| {
+        let mut by_id = HashMap::new();
+        for n in doc.descendants(doc.root()) {
+            if let Some(i) = doc.attr(n, "id") {
+                by_id.entry(i).or_insert(n);
+            }
+        }
+        by_id
+    });
+    let text: Vec<String> = wanted
         .split_whitespace()
-        .filter_map(|i| cx.doc.element_by_id(i))
-        .map(|n| collapse(&cx.doc.text_content(n)))
+        .filter_map(|i| by_id.get(i))
+        .map(|n| collapse(&doc.text_content(*n)))
         .filter(|t| !t.is_empty())
         .collect();
     (!text.is_empty()).then(|| text.join(" "))
 }
 
-fn label_for(cx: &Ctx, id: NodeId, e: &Element) -> Option<String> {
+fn label_for(cx: &mut Ctx, id: NodeId, e: &Element) -> Option<String> {
+    let doc = cx.doc;
     if let Some(i) = e.attr("id") {
-        for l in cx.doc.elements_by_tag("label") {
-            if cx.doc.attr(l, "for") == Some(i) {
-                let t = collapse(&cx.doc.text_content(l));
-                if !t.is_empty() {
-                    return Some(t);
+        // The labels are indexed, not their words: labels nest, and the words of every one of
+        // them at once would be the page's text over and over.
+        let labels = cx.labels.get_or_insert_with(|| {
+            let mut labels: HashMap<_, Vec<_>> = HashMap::new();
+            for l in doc.elements_by_tag("label") {
+                if let Some(target) = doc.attr(l, "for") {
+                    labels.entry(target).or_default().push(l);
                 }
             }
+            labels
+        });
+        let named = labels.get(i).into_iter().flatten();
+        if let Some(t) = named
+            .map(|l| collapse(&doc.text_content(*l)))
+            .find(|t| !t.is_empty())
+        {
+            return Some(t);
         }
     }
-    let mut p = cx.doc.parent(id);
+    let mut p = doc.parent(id);
     while let Some(n) = p {
-        if cx.doc.element(n).is_some_and(|x| x.is_html("label")) {
-            let t = collapse(&cx.doc.text_content(n));
+        if doc.element(n).is_some_and(|x| x.is_html("label")) {
+            let t = collapse(&doc.text_content(n));
             return (!t.is_empty()).then_some(t);
         }
-        p = cx.doc.parent(n);
+        p = doc.parent(n);
     }
     None
 }
 
-fn name_of(cx: &Ctx, id: NodeId, e: &Element) -> String {
+fn name_of(cx: &mut Ctx, id: NodeId, e: &Element) -> String {
     if let Some(a) = e.attr("aria-label").map(collapse).filter(|s| !s.is_empty()) {
         return a;
     }

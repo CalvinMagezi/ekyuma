@@ -16,6 +16,7 @@ use url::Url;
 
 use crate::clock::Clock;
 use crate::connector::{Conn, Connector, FetchError, USER_AGENT, map_io};
+use crate::echo;
 use crate::http::{self, HttpError};
 
 /// Largest message (after fragments are joined) and largest single frame accepted.
@@ -267,6 +268,19 @@ impl WebSocket {
     /// Messages that have arrived, waiting up to `wait` for the first byte if none is buffered.
     /// Bytes count against the door's budget; running out closes the socket and says why.
     pub fn poll<R: Resolve>(
+        &mut self,
+        door: &mut Door<R>,
+        clock: &dyn Clock,
+        wait: Duration,
+    ) -> Result<Vec<Message>, FetchError> {
+        let messages = self.receive(door, clock, wait)?;
+        Ok(messages
+            .into_iter()
+            .map(|m| echo::message(door, m))
+            .collect())
+    }
+
+    fn receive<R: Resolve>(
         &mut self,
         door: &mut Door<R>,
         clock: &dyn Clock,

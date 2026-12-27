@@ -37,7 +37,8 @@ const STACK_BYTES: usize = 64 << 20;
 /// `prepare` makes sure one is marked.
 const UA_EXTRA: &str = "select { display: inline-block; min-height: 1.2em; } \
      select option, select optgroup { display: none; } select option[selected] { display: block; } \
-     button, select, input[type=button], input[type=submit], input[type=reset] { box-sizing: border-box; }";
+     button, select, input[type=button], input[type=submit], input[type=reset] { box-sizing: border-box; } \
+     button, input, select { font: 13.3333px Arial, sans-serif; } textarea { font: 13.3333px monospace; }";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Options {

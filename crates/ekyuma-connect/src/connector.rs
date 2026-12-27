@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::clock::Clock;
 use crate::cors::{Asker, Blocked};
+use crate::echo;
 use crate::http::{self, HttpError};
 use crate::tape::{Exchange, Tape};
 use crate::tls;
@@ -289,7 +290,7 @@ impl Connector {
         steps: &mut Vec<Step>,
         jar: Option<&mut dyn CookieStore>,
     ) -> Result<(Response, Pinned), FetchError> {
-        self.follow(door, url, req, clock, steps, jar, None)
+        self.answered(door, url, req, clock, steps, jar, None)
     }
 
     /// A request a page's script made: held to `asker`'s origin rules at every hop, and answered
@@ -306,9 +307,26 @@ impl Connector {
         steps: &mut Vec<Step>,
         jar: Option<&mut dyn CookieStore>,
     ) -> Result<(Response, Pinned), FetchError> {
-        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, Some(asker))?;
+        let (mut resp, pinned) = self.answered(door, url, req, clock, steps, jar, Some(asker))?;
         asker.expose(&mut resp);
         Ok((resp, pinned))
+    }
+
+    /// The one way an answer leaves the connector: with no secret that was sent in it.
+    #[allow(clippy::too_many_arguments)]
+    fn answered<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
+        req: Request,
+        clock: &dyn Clock,
+        steps: &mut Vec<Step>,
+        jar: Option<&mut dyn CookieStore>,
+        asker: Option<&mut Asker>,
+    ) -> Result<(Response, Pinned), FetchError> {
+        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, asker)?;
+        echo::response(door, &mut resp);
+        Ok((resp, door.clean_address(pinned)))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -380,6 +398,13 @@ impl Connector {
             let Some(location) = redirect_target(&resp) else {
                 return Ok((resp, pinned));
             };
+            // An address turns backslashes into slashes, and then the value in it matches
+            // nothing: it would be shown and written down as it is.
+            if location.contains('\\') && door.clean(location.as_bytes()).is_some() {
+                return Err(FetchError::Protocol(
+                    "a redirect wrote a password into its address",
+                ));
+            }
             pinned = door.redirect(&pinned, &location, clock.now_ms())?;
             // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
             let turns_to_get = match resp.status {
@@ -490,12 +515,15 @@ impl Connector {
                 let wire = door.link().bytes().saturating_sub(before);
                 let unpacked = unpack(door, &mut resp)?;
                 if let Some(mut tape) = self.tape() {
+                    // What is written down is what the run was told: cleaned, names and all.
+                    let mut told = resp.clone();
+                    echo::response(door, &mut told);
                     tape.keep(Exchange {
                         method: req.method.as_str().to_owned(),
                         url: url.to_string(),
                         status: resp.status,
-                        headers: resp.headers.clone(),
-                        body: resp.body.clone(),
+                        headers: told.headers,
+                        body: told.body,
                         wire,
                         unpacked,
                     });

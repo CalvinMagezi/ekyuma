@@ -21,6 +21,12 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   limit (256), which stop `while (true) {}` and runaway recursion. Nested loops can still burn CPU for
   a long time inside those limits; the worker's `RLIMIT_CPU` is the backstop. A cooperative deadline
   needs a hook Boa does not give us yet. Close this when Boa has one, or when a real page needs it.
+- **Nesting has a ceiling.** Boa reads, compiles and walks code by recursion, so the worker serves a
+  lane on a large stack (256 MB, or an eighth of `--max-memory-mb`; the pages of it that are not used
+  cost nothing). On x86-64 that holds about 4,600 functions inside one another or 9,700 brackets.
+  A cap under 512 MB cannot spare it, and keeps the 8 MB stack a process starts with.
+  Past it the process still ends with a stack overflow, and so does a script that builds data some
+  hundred thousand levels deep and walks it. Close this when Boa bounds its own recursion.
 - **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (works through the policy door, see `websocket-limits.md`; a host without sockets sees one that fails to open, with `error` then `close`), `EventSource`, workers and service
   workers do not.** Requests go through the policy door with the lane's cookie jar, text bodies only
   (1 MB each way), methods GET, POST, PUT, PATCH, DELETE. CORS is enforced as in a browser, preflights included, with these differences: a preflight is
