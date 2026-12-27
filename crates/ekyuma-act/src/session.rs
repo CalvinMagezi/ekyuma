@@ -95,6 +95,13 @@ pub enum ActError {
     /// The page's service worker failed the navigation. What it said is page text, so it is in
     /// the log's console lines and not here.
     Worker,
+    /// A file would take the run past the bytes it may hold.
+    DownloadTooLarge,
+    /// The run already holds as many files as it may.
+    TooManyDownloads,
+    /// A link saved to a file was answered with an error.
+    DownloadFailed(u16),
+    NoDownload,
 }
 
 impl fmt::Display for ActError {
@@ -138,12 +145,21 @@ impl fmt::Display for ActError {
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
+            ActError::DownloadTooLarge => {
+                f.write_str("the file is larger than what this run may still keep")
+            }
+            ActError::TooManyDownloads => {
+                f.write_str("this run already holds as many files as it may")
+            }
+            ActError::DownloadFailed(s) => write!(f, "the file was not sent: status {s}"),
+            ActError::NoDownload => f.write_str("there is no kept file with that number"),
         }
     }
 }
 
 impl std::error::Error for ActError {}
 
+mod downloads;
 mod history;
 mod picture;
 mod scripts;
@@ -151,6 +167,10 @@ mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod workers;
+use downloads::Downloads;
+pub use downloads::{
+    DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,
+};
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
@@ -197,6 +217,7 @@ pub struct Session<R: Resolve> {
     /// The last request the connection lost, until a sign-in asks.
     lost: Option<LinkDown>,
     workers: workers::Workers,
+    downloads: Downloads,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
     /// The stylesheets of the open page.
@@ -242,6 +263,7 @@ impl<R: Resolve> Session<R> {
             storage: Vec::new(),
             lost: None,
             workers: workers::Workers::default(),
+            downloads: Downloads::default(),
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
@@ -376,7 +398,7 @@ impl<R: Resolve> Session<R> {
         self.initiator = None;
         let page = match served {
             workers::Served::Page(page) => page?,
-            workers::Served::Network(url) => load_request(
+            workers::Served::Network(url) => match load_request(
                 &self.connector,
                 &mut self.door,
                 &url,
@@ -384,8 +406,15 @@ impl<R: Resolve> Session<R> {
                 &*self.clock,
                 &mut self.log,
                 Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
-            )
-            .map_err(ActError::Load)?,
+            ) {
+                Ok(page) => page,
+                // A file does not replace the page: the one that was open stays.
+                Err(LoadError::NotHtml { status, reply, .. }) if self.downloads.takes(status) => {
+                    self.keep_download(*reply, None)?;
+                    return Ok(self.outcome(false));
+                }
+                Err(e) => return Err(ActError::Load(e)),
+            },
         };
         // Only now is the page replaced: a load that failed left the old one and its worker.
         self.workers.control(&page.url);
@@ -660,8 +689,17 @@ impl<R: Resolve> Session<R> {
                     }
                     return Ok(self.outcome(false));
                 }
-                let req = self.with_referer(Request::get(), &target);
                 let from = self.page_origin();
+                // As in a browser, `download` is honoured only for a file of the same origin.
+                if let Some(name) = e.attr("download")
+                    && self.downloads.on()
+                    && from.is_some()
+                    && Origin::of(&target).ok() == from
+                {
+                    let name = name.to_owned();
+                    return self.save_link(target, &name);
+                }
+                let req = self.with_referer(Request::get(), &target);
                 self.navigate(target.as_str(), req, Arrival::New, from)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {

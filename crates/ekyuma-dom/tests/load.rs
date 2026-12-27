@@ -115,7 +115,7 @@ fn a_reply_that_is_not_a_page_says_so() {
     )
     .unwrap_err();
     assert!(
-        matches!(e, LoadError::NotHtml { status: 200, ref content_type } if content_type == "application/json")
+        matches!(e, LoadError::NotHtml { status: 200, ref content_type, .. } if content_type == "application/json")
     );
 }
 

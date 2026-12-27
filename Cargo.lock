@@ -830,6 +830,7 @@ dependencies = [
  "ekyuma-render",
  "ekyuma-script",
  "ekyuma-snapshot",
+ "percent-encoding",
  "psl",
  "url",
 ]

@@ -27,6 +27,7 @@ pub enum LoadError {
     NotHtml {
         status: u16,
         content_type: String,
+        reply: Box<Reply>,
     },
     /// The page nests absurdly deep, and is refused rather than parsed.
     Parse(ParseError),
@@ -39,6 +40,7 @@ impl fmt::Display for LoadError {
             LoadError::NotHtml {
                 status,
                 content_type,
+                ..
             } => {
                 write!(f, "not html: status {status}, {content_type}")
             }
@@ -48,6 +50,43 @@ impl fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
+
+/// An answer as it arrived, after redirects and unpacking.
+#[derive(Clone)]
+pub struct Reply {
+    pub url: Url,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+/// A body can hold personal data, so only its size is printed.
+impl fmt::Debug for Reply {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reply")
+            .field("status", &self.status)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Whether the server asks for this to be saved as a file instead of shown.
+    pub fn is_attachment(&self) -> bool {
+        self.header("content-disposition").is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+        })
+    }
+}
 
 impl From<FetchError> for LoadError {
     fn from(e: FetchError) -> Self {
@@ -94,6 +133,35 @@ pub fn load_request<R: Resolve>(
     log: &mut EventLog,
     jar: Option<&mut dyn CookieStore>,
 ) -> Result<Page, LoadError> {
+    let reply = load_reply(connector, door, url, request, clock, log, jar)?;
+    let content_type = reply.header("content-type").map(str::to_owned);
+    if !is_html(content_type.as_deref()) || reply.is_attachment() {
+        return Err(LoadError::NotHtml {
+            status: reply.status,
+            content_type: content_type.unwrap_or_default(),
+            reply: Box::new(reply),
+        });
+    }
+    let text = decode(&reply.body, content_type.as_deref());
+    Ok(Page {
+        url: reply.url,
+        status: reply.status,
+        content_type,
+        headers: reply.headers,
+        document: parse_html(&text).map_err(LoadError::Parse)?,
+    })
+}
+
+/// [`load_request`] before the answer is read as a page: what a link saved to a file gets.
+pub fn load_reply<R: Resolve>(
+    connector: &Connector,
+    door: &mut Door<R>,
+    url: &str,
+    request: Request,
+    clock: &dyn Clock,
+    log: &mut EventLog,
+    jar: Option<&mut dyn CookieStore>,
+) -> Result<Reply, LoadError> {
     let shown = Url::parse(url)
         .map(|u| redact_url(&u))
         .unwrap_or_else(|_| "[invalid url]".to_owned());
@@ -129,20 +197,11 @@ pub fn load_request<R: Resolve>(
         }
     };
 
-    let content_type = resp.header("content-type").map(str::to_owned);
-    if !is_html(content_type.as_deref()) {
-        return Err(LoadError::NotHtml {
-            status: resp.status,
-            content_type: content_type.unwrap_or_default(),
-        });
-    }
-    let text = decode(&resp.body, content_type.as_deref());
-    Ok(Page {
+    Ok(Reply {
         url: pinned.url().clone(),
         status: resp.status,
-        content_type,
         headers: resp.headers,
-        document: parse_html(&text).map_err(LoadError::Parse)?,
+        body: resp.body,
     })
 }
 
@@ -158,9 +217,16 @@ pub fn page_from(
         .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
         .map(|(_, v)| v.clone());
     if !is_html(content_type.as_deref()) {
+        let reply = Reply {
+            url,
+            status,
+            headers,
+            body: body.as_bytes().to_vec(),
+        };
         return Err(LoadError::NotHtml {
             status,
             content_type: content_type.unwrap_or_default(),
+            reply: Box::new(reply),
         });
     }
     Ok(Page {

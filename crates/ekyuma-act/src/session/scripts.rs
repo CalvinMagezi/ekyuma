@@ -879,12 +879,15 @@ impl<R: Resolve> Session<R> {
                 Arrival::New
             };
             let from = self.page_origin();
+            // Not always a new page: the answer may be a file that was kept.
+            let before = self.epoch;
             self.navigate(url.as_str(), req, arrival, from)?;
-            return Ok(true);
+            return Ok(self.epoch != before);
         }
         if let Some(form) = report.submits.into_iter().next() {
+            let before = self.epoch;
             self.submit(form, None)?;
-            return Ok(true);
+            return Ok(self.epoch != before);
         }
         for id in report.clicks {
             if self.clicks_left == 0 {

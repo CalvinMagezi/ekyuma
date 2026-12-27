@@ -16,7 +16,8 @@ pub use dom::{Document, Element, Namespace, NodeId, NodeKind};
 pub use edit::{EditError, MAX_NODES};
 pub use geometry::ElementBox;
 pub use page::{
-    LoadError, Page, TextError, fetch_bytes, fetch_text, is_html, load, load_request, page_from,
+    LoadError, Page, Reply, TextError, fetch_bytes, fetch_text, is_html, load, load_reply,
+    load_request, page_from,
 };
 pub use parse::{MAX_DEPTH, ParseError, parse_html};
 pub use select::{Selector, SelectorError};
