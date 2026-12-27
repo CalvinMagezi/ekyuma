@@ -181,6 +181,17 @@ pub(crate) fn collect(
             _ => {}
         }
     }
+    // A library sends a form with a button it puts in, clicks and takes out again. The button is
+    // gone from the form by now, and which one was pressed still has to be said.
+    if let Some(s) = submitter.filter(|s| owner(doc, *s).is_none() && is_submit_control(doc, *s))
+        && let Some(name) = doc.attr(s, "name").filter(|n| !n.is_empty())
+        && !is_disabled(doc, s)
+    {
+        out.push(Field {
+            name: name.to_owned(),
+            value: FieldValue::Text(doc.attr(s, "value").unwrap_or("").to_owned()),
+        });
+    }
     out
 }
 

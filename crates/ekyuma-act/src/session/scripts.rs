@@ -1059,13 +1059,20 @@ impl<R: Resolve> Session<R> {
             self.submit(form, None)?;
             return Ok(self.epoch != before);
         }
-        for id in report.clicks {
+        for (id, was_in) in report.clicks {
             if self.clicks_left == 0 {
                 break;
             }
             self.clicks_left -= 1;
             let before = self.epoch;
-            self.activate(id)?;
+            let left = self.page.as_ref().is_some_and(|p| {
+                form::is_submit_control(&p.document, id) && form::owner(&p.document, id).is_none()
+            });
+            match was_in {
+                // Taken out of its form since it was clicked: the form is still sent.
+                Some(form) if left => self.request_submit(form, Some(id))?,
+                _ => self.activate(id)?,
+            };
             if self.epoch != before {
                 return Ok(true);
             }

@@ -695,7 +695,9 @@ fn dispatch(
         "histfrom" => Ok(string(&st.cfg.history_from)),
         "defaultclick" => {
             let n = node(args, 1, st)?;
-            st.report.clicks.push(n);
+            let form = args.get(2).and_then(JsValue::as_number);
+            let form = form.is_some_and(|f| f >= 0.0).then(|| node(args, 2, st));
+            st.report.clicks.push((n, form.transpose()?));
             Ok(JsValue::undefined())
         }
         "submit" => {

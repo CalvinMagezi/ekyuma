@@ -1286,6 +1286,7 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
 mod cssom;
+mod custom;
 mod elements;
 mod shadow;
 mod streams;
