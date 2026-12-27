@@ -81,7 +81,7 @@ fn site() -> String {
             let body = match request.split(' ').nth(1) {
                 Some("/hang") => "<script>/(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
                 // Takes memory and keeps it, long enough to be looked at.
-                Some("/hoard") => "<script>var a = []; for (var i = 0; i < 30; i++) a.push(new Uint8Array(1e7).fill(1)); /(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
+                Some("/hoard") => "<script>var s = 'x'; for (var i = 0; i < 28; i++) s += s; s.charCodeAt(0); /(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
                 Some("/memory") => "<script>'x'.repeat(2 ** 31)</script>".to_owned(),
                 Some("/deep") => format!(
                     "<script>var x = {}1{};</script>",
