@@ -690,6 +690,10 @@ impl Connector {
                 key: address_key(get, pinned.url().as_str()),
                 get,
                 status: answer.status,
+                leads_to: result.as_ref().ok().and_then(|r| {
+                    let to = pinned.url().join(&redirect_target(r)?).ok()?;
+                    Some(address_key(true, to.as_str()))
+                }),
                 content_type: answer.content_type,
                 unpacked: answer.unpacked,
                 compressed: answer.compressed,

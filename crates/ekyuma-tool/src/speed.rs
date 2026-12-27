@@ -35,6 +35,9 @@ pub(crate) struct Baseline {
     page: String,
     window_width: u32,
     bytes: u64,
+    /// How many files there were, of which `files` keeps the biggest.
+    #[serde(default)]
+    count: usize,
     /// Name, bytes, and 1 when it blocked the first paint.
     files: Vec<(String, u64, u8)>,
     /// Seconds to first content and to everything, on 3g.
@@ -45,7 +48,10 @@ impl Baseline {
     /// The `baseline` of an earlier answer, given alone or with the answer around it.
     pub(crate) fn read(given: &Value) -> Option<Self> {
         let inner = given.get("baseline").unwrap_or(given);
-        serde_json::from_value(inner.clone()).ok()
+        let mut read: Self = serde_json::from_value(inner.clone()).ok()?;
+        read.count = read.count.max(read.files.len());
+        read.files.truncate(BASELINE_FILES);
+        Some(read)
     }
 }
 
@@ -352,25 +358,54 @@ fn findings(visit: &Visit) -> Vec<Finding> {
 
 /// A file name with the parts a build changes each time, content hashes, replaced by `*`.
 fn loose(name: &str) -> String {
-    let hash = |part: &str| {
-        let digit = part.bytes().any(|b| b.is_ascii_digit());
-        let letter = part.bytes().any(|b| b.is_ascii_alphabetic());
-        let mixed = part.bytes().skip(1).any(|b| b.is_ascii_uppercase())
-            && part.bytes().any(|b| b.is_ascii_lowercase());
-        (part.len() >= 6 && digit && letter) || (part.len() == 8 && mixed)
-    };
     let (path, file) = name.rsplit_once('/').unwrap_or(("", name));
+    let (mut stem, end) = file
+        .rsplit_once('.')
+        .map_or((file, String::new()), |(s, e)| (s, format!(".{e}")));
+    // `name-DqXyZkLm`: eight characters after a dash, which a name in camel case never follows
+    // with a digit or two capitals apart.
+    let mut tail = "";
+    let dash = stem.len().checked_sub(9);
+    if let Some(at) = dash.filter(|at| *at > 0 && stem.as_bytes()[*at] == b'-') {
+        let hash = &stem.as_bytes()[at + 1..];
+        let digit = hash.iter().any(u8::is_ascii_digit);
+        let capitals = hash
+            .iter()
+            .skip(1)
+            .filter(|b| b.is_ascii_uppercase())
+            .count();
+        if digit || (capitals >= 2 && hash.iter().any(u8::is_ascii_lowercase)) {
+            stem = &stem[..at];
+            tail = "-*";
+        }
+    }
     let mut out = format!("{path}/");
-    for piece in file.split_inclusive(['.', '-', '_']) {
+    for piece in stem.split_inclusive(['.', '-', '_']) {
         let part = piece.trim_end_matches(['.', '-', '_']);
-        if hash(part) {
+        let digit = part.bytes().any(|b| b.is_ascii_digit());
+        let hex = part.len() >= 6 && part.bytes().all(|b| b.is_ascii_hexdigit());
+        let long = part.len() >= 16 && part.bytes().all(|b| b.is_ascii_alphanumeric());
+        if digit && (hex || long) {
             out.push('*');
             out.push_str(&piece[part.len()..]);
         } else {
             out.push_str(piece);
         }
     }
-    out
+    out + tail + &end
+}
+
+/// Take the one of `among` closest in size to `bytes`, so that files that share a name keep
+/// their places.
+fn closest<'a>(
+    among: &mut Vec<usize>,
+    old: &mut [Option<&'a (String, u64, u8)>],
+    bytes: u64,
+) -> Option<&'a (String, u64, u8)> {
+    let size = |i: usize| old.get(i).copied().flatten().map_or(u64::MAX, |f| f.1);
+    let at = (0..among.len()).min_by_key(|at| size(among[*at]).abs_diff(bytes))?;
+    let index = among.swap_remove(at);
+    old.get_mut(index)?.take()
 }
 
 /// What is different from `before`, file by file.
@@ -384,8 +419,9 @@ fn changes(before: &Baseline, now: &Baseline) -> Value {
         at.entry(name).or_default().push(i);
     }
     for file in &now.files {
-        match at.get_mut(file.0.as_str()).and_then(Vec::pop) {
-            Some(i) => pairs.extend(old[i].take().map(|was| (was, file))),
+        let among = at.get_mut(file.0.as_str());
+        match among.and_then(|a| closest(a, &mut old, file.1)) {
+            Some(was) => pairs.push((was, file)),
             None => unmatched.push(file),
         }
     }
@@ -397,8 +433,9 @@ fn changes(before: &Baseline, now: &Baseline) -> Value {
     }
     let mut added = Vec::new();
     for file in unmatched {
-        match left.get_mut(&loose(&file.0)).and_then(Vec::pop) {
-            Some(i) => pairs.extend(old[i].take().map(|was| (was, file))),
+        let among = left.get_mut(&loose(&file.0));
+        match among.and_then(|a| closest(a, &mut old, file.1)) {
+            Some(was) => pairs.push((was, file)),
             None => added.push(file),
         }
     }
@@ -406,7 +443,7 @@ fn changes(before: &Baseline, now: &Baseline) -> Value {
     let (mut grown, mut shrunk, mut blocks) = (Vec::new(), Vec::new(), Vec::new());
     for (was, is) in pairs {
         // Headers move by a few bytes from one answer to the next.
-        if was.1.abs_diff(is.1) > 512 && was.1.abs_diff(is.1) * 20 > was.1 {
+        if was.1.abs_diff(is.1) > 512 && was.1.abs_diff(is.1) > was.1 / 20 {
             let change = json!({ "file": is.0, "from_kb": kb(was.1), "to_kb": kb(is.1) });
             if is.1 > was.1 {
                 &mut grown
@@ -422,7 +459,7 @@ fn changes(before: &Baseline, now: &Baseline) -> Value {
     blocks.extend(added.iter().filter(|f| f.2 == 1).map(|f| f.0.clone()));
     let mut result = json!({
         "kb": { "before": kb(before.bytes), "now": kb(now.bytes) },
-        "files": { "before": before.files.len(), "now": now.files.len() },
+        "files": { "before": before.count, "now": now.count },
         "first_content_s_3g": { "before": before.seconds.0, "now": now.seconds.0 },
         "everything_s_3g": { "before": before.seconds.1, "now": now.seconds.1 },
         "added": added.into_iter().map(one).collect::<Vec<_>>(),
@@ -433,6 +470,10 @@ fn changes(before: &Baseline, now: &Baseline) -> Value {
     });
     if before.page != now.page || before.window_width != now.window_width {
         result["warning"] = json!("the baseline is of another page or window width");
+    } else if before.count > before.files.len() || now.count > now.files.len() {
+        result["warning"] = json!(format!(
+            "only the {BASELINE_FILES} biggest files are compared"
+        ));
     }
     result
 }
@@ -602,6 +643,7 @@ pub(crate) fn report(visit: &Visit, before: Option<&Baseline>) -> Value {
         page: visit.url.clone(),
         window_width: visit.width,
         bytes,
+        count: visit.items.len(),
         files: by_bytes(visit)
             .into_iter()
             .take(BASELINE_FILES)
@@ -655,6 +697,7 @@ pub(crate) fn report(visit: &Visit, before: Option<&Baseline>) -> Value {
         "page": now.page,
         "window_width": now.window_width,
         "bytes": now.bytes,
+        "count": now.count,
         "files": now.files,
         "seconds": now.seconds,
     });
@@ -675,6 +718,7 @@ mod tests {
                 bytes,
                 key: bytes,
                 status: 200,
+                leads_to: None,
                 get: true,
                 content_type: String::new(),
                 unpacked: bytes * 3,
@@ -736,6 +780,11 @@ mod tests {
             "/static/main.*.chunk.js"
         );
         assert_eq!(loose("/css/settings-page.css"), "/css/settings-page.css");
+        // Names are not hashes, however they are written.
+        assert_eq!(loose("/a/UserList-a1b2c3d4.js"), "/a/UserList-*.js");
+        assert_eq!(loose("/a/DataGrid-e5f6a7b8.js"), "/a/DataGrid-*.js");
+        assert_eq!(loose("/a/user-profiles.js"), "/a/user-profiles.js");
+        assert_eq!(loose("/a/oauth2.js"), "/a/oauth2.js");
     }
 
     #[test]
@@ -782,5 +831,32 @@ mod tests {
             json!(["/assets/app-9f8e7d6c.js"])
         );
         assert!(changes.get("warning").is_none());
+    }
+
+    #[test]
+    fn files_of_one_loose_name_keep_their_places_and_a_hostile_baseline_is_borne() {
+        let chunk = |hash: &str, bytes| item(FileKind::Script, &format!("/chunk-{hash}.js"), bytes);
+        let first = report(
+            &visit(
+                vec![chunk("1a2b3c4d", 300_000), chunk("2b3c4d5e", 11_000)],
+                false,
+            ),
+            None,
+        );
+        let second = report(
+            &visit(
+                vec![chunk("9f8e7d6c", 300_000), chunk("8e7d6c5b", 11_000)],
+                false,
+            ),
+            Baseline::read(&first).as_ref(),
+        );
+        assert_eq!(second["changes"]["grown"], json!([]));
+        assert_eq!(second["changes"]["shrunk"], json!([]));
+        let hostile = json!({ "page": "", "window_width": 390, "bytes": u64::MAX,
+            "files": [["/chunk-1a2b3c4d.js", u64::MAX, 0]], "seconds": [0.0, 0.0] });
+        report(
+            &visit(vec![chunk("9f8e7d6c", 1)], false),
+            Baseline::read(&hostile).as_ref(),
+        );
     }
 }

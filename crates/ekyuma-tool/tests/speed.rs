@@ -150,6 +150,63 @@ fn a_page_is_weighed_judged_and_compared_with_the_last_look() {
 }
 
 #[test]
+fn a_script_the_engine_cannot_read_is_still_weighed_and_a_preload_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8_lossy(&head).into_owned();
+            let pad = "x".repeat(50_000);
+            let (status, kind, body) = match head.split(' ').nth(1).unwrap_or_default() {
+                "/index.js" => (
+                    "200 OK",
+                    "text/javascript",
+                    format!("import './vendor.js'; this is not a script //{pad}"),
+                ),
+                "/moved.js" => ("302 Found\r\nLocation: /vendor.js", "text/plain", String::new()),
+                "/vendor.js" => ("200 OK", "text/javascript", format!("export default 1; //{pad}")),
+                "/api.json" => ("200 OK", "application/json", "{}".to_owned()),
+                _ => (
+                    "200 OK",
+                    "text/html",
+                    "<link rel=preload as=fetch href=/api.json><head><script src=/moved.js defer></script>\
+                     </head><script>fetch('/api.json')</script><script type=module src=/index.js></script>"
+                        .to_owned(),
+                ),
+            };
+            let reply = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = c.write_all(reply.as_bytes());
+        }
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let replies = run(&[
+        init(&base),
+        json!({"id": 1, "op": "speed", "url": format!("{base}/")}),
+    ]);
+    let browser = &replies[1]["result"]["any_browser"];
+    assert_eq!(browser["by_kind"]["data"]["files"], 1, "{}", replies[1]);
+    assert!(
+        browser["by_kind"]["script"]["kb"].as_u64().unwrap() > 90,
+        "{}",
+        replies[1]
+    );
+    assert!(
+        !replies[1]["result"]["notes"]
+            .to_string()
+            .contains("lazy script")
+    );
+}
+
+#[test]
 fn a_speed_look_needs_a_page_or_an_address() {
     let replies = run(&[
         init("http://127.0.0.1:9"),

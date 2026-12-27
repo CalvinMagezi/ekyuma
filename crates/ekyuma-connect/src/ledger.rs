@@ -27,6 +27,8 @@ pub struct Spent {
     pub key: u64,
     /// 0 when no answer came.
     pub status: u16,
+    /// The key of the address a redirect led to.
+    pub leads_to: Option<u64>,
     pub get: bool,
     /// The answer's type, without its parameters, in small letters.
     pub content_type: String,
@@ -73,7 +75,18 @@ pub(crate) fn asset_name(url: &Url) -> String {
     let built = [".js", ".mjs", ".css", ".woff", ".woff2"]
         .iter()
         .any(|end| file.to_ascii_lowercase().ends_with(end));
-    let plain = file.len() <= 80
+    // A build writes a word, then its hash. A secret with a suffix put on it has no word, and
+    // stays hidden.
+    let stem = file.rsplit_once('.').map_or("", |(stem, _)| stem);
+    let named = stem.split_once('.').is_some_and(|(word, rest)| {
+        (1..=30).contains(&word.len())
+            && word
+                .bytes()
+                .all(|b| b.is_ascii_alphabetic() || b == b'_' || b == b'~')
+            && rest.split('.').all(|part| part.len() <= 24)
+    });
+    let plain = named
+        && file.len() <= 80
         && file
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b'~'));
@@ -202,6 +215,11 @@ mod tests {
         assert_eq!(
             name("https://example.com/reset/a8f3k2m9x7q1w5e8r2t6y0u3"),
             "https://example.com/reset/:token"
+        );
+        // A secret with a suffix put on it has no word before it.
+        assert_eq!(
+            name("https://example.com/embed/a8f3k2m9x7q1w5e8r2t6y0u3.js"),
+            "https://example.com/embed/:token"
         );
         // A token higher up the path stays hidden.
         assert_eq!(

@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use ekyuma_connect::{Spent, address_key};
 use ekyuma_core::Event;
-use ekyuma_dom::{Document, NodeId, Page};
+use ekyuma_dom::{Document, LoadError, NodeId, Page};
 use ekyuma_net::Resolve;
 use ekyuma_script::ScriptRuntime;
 use url::Url;
@@ -220,10 +220,22 @@ impl<R: Resolve> Session<R> {
         self.connector.set_weighing(true);
         let arrived = self
             .navigate(&url, Request::get(), arrival, None)
-            .and_then(|_| self.settle_on(SETTLE_MORE_MS));
-        let weighed = arrived.as_ref().ok().map(|_| self.weigh(width, pictures));
+            .and_then(|done| {
+                if done.navigated {
+                    return self.settle_on(SETTLE_MORE_MS);
+                }
+                // A file was kept and the page before it stayed, which is not what was asked about.
+                Err(ActError::Load(LoadError::NotHtml {
+                    status: done.status.unwrap_or_default(),
+                    content_type: "a file".to_owned(),
+                }))
+            });
+        let weighed = arrived
+            .as_ref()
+            .ok()
+            .map(|()| self.weigh(width, pictures, from));
         self.connector.set_weighing(false);
-        let named = self.measuring.take().unwrap_or_default();
+        let mut named = self.measuring.take().unwrap_or_default();
         arrived?;
         let (pictures_weighed, lazy_pictures) = weighed.unwrap_or_default();
 
@@ -243,13 +255,26 @@ impl<R: Resolve> Session<R> {
         // What was only fetched ahead, unless something turns out to download it after all.
         let mut ahead: HashMap<u64, u64> = HashMap::new();
         let mut arriving = true;
-        for mut spent in self.connector.spent_since(from) {
+        let spent_here = self.connector.spent_since(from);
+        // What is said of an address holds for where it redirects to. Hops come in order.
+        let mut lazy = lazy;
+        for spent in &spent_here {
+            let Some(to) = spent.leads_to else {
+                continue;
+            };
+            for set in [&mut named.blocking, &mut named.preloaded, &mut lazy] {
+                if set.contains(&spent.key) {
+                    set.insert(to);
+                }
+            }
+        }
+        for mut spent in spent_here {
             let kind = if arriving {
                 // Redirects, and then the page.
                 arriving = (300..400).contains(&spent.status);
                 FileKind::Page
             } else {
-                FileKind::of(&spent.content_type, &spent.url)
+                FileKind::of(&spent.content_type, &spent.name)
             };
             // A file asked for twice here (once to run, once to draw) is one file to a browser.
             let file = matches!(
@@ -317,7 +342,7 @@ impl<R: Resolve> Session<R> {
     /// `pictures`, what a drawing of the page needs. Says whether pictures were weighed, and how
     /// many were left for later.
     #[cfg(feature = "screenshot")]
-    fn weigh(&mut self, width: u32, pictures: bool) -> (bool, usize) {
+    fn weigh(&mut self, width: u32, pictures: bool, from: usize) -> (bool, usize) {
         self.styled();
         if !pictures {
             return (false, 0);
@@ -351,7 +376,16 @@ impl<R: Resolve> Session<R> {
                 .map(str::trim)
                 .filter(|a| !a.is_empty());
             if preload && let Some(url) = address.and_then(|a| base.as_ref()?.join(a).ok()) {
-                self.resource(url.as_str());
+                // What a script has since asked for is not fetched, or counted, twice.
+                let key = address_key(true, url.as_str());
+                if !self
+                    .connector
+                    .spent_since(from)
+                    .iter()
+                    .any(|s| s.key == key)
+                {
+                    self.resource(url.as_str());
+                }
             }
         }
         let sheets = self.sheets.got();
@@ -363,7 +397,7 @@ impl<R: Resolve> Session<R> {
     }
 
     #[cfg(not(feature = "screenshot"))]
-    fn weigh(&mut self, _width: u32, _pictures: bool) -> (bool, usize) {
+    fn weigh(&mut self, _width: u32, _pictures: bool, _from: usize) -> (bool, usize) {
         (false, 0)
     }
 }
