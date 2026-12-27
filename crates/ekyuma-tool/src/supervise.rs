@@ -92,7 +92,9 @@ fn time_for(max_request: Duration, wait_ms: u64) -> Duration {
 /// branch which never answers is ended alone and does not cost the lane and every other branch.
 pub(crate) fn time_for_branch(max_request: Duration, line: &[u8]) -> Duration {
     let time = time_for(max_request, read_request(line).wait_ms);
-    (time * 9 / 10).max(Duration::from_millis(100))
+    // A tenth, and never under a second: ending the branch and answering takes time on a busy
+    // machine, and the lane's timer is running all the while.
+    time.saturating_sub((time / 10).max(Duration::from_secs(1)))
 }
 
 /// What a lane said on stderr as it died.
@@ -493,6 +495,18 @@ mod tests {
     #[test]
     fn a_running_process_says_what_it_holds() {
         assert!(resident_mb(std::process::id()).is_some_and(|mb| mb > 0));
+    }
+
+    #[test]
+    fn a_branch_is_given_up_on_well_before_the_lane_is() {
+        for secs in [1, 5, 50, 600] {
+            let max = Duration::from_secs(secs);
+            let margin = time_for(max, 0) - time_for_branch(max, b"{}");
+            assert!(margin >= Duration::from_secs(1), "{secs}");
+        }
+        // A `wait` in a branch still gets all it asked for.
+        let asked = br#"{"op":"wait","ms":30000}"#;
+        assert!(time_for_branch(Duration::from_secs(1), asked) > Duration::from_secs(30));
     }
 
     #[test]

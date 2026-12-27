@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ekyuma_act::{Allowance, DownloadShare};
 use ekyuma_fork::{Child, Side, SplitError};
@@ -24,6 +24,9 @@ use crate::tape::TapeFile;
 pub(crate) const MAX_OPEN: usize = 8;
 /// Branches made over a whole run. Each starts its CPU limit afresh.
 pub(crate) const MAX_MADE: u32 = 32;
+/// How often the wait for a branch looks at the clock. The system rounds a socket's timeout up, by
+/// as much as an eighth of it, so one long timeout could outlast the lane's own.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 struct Branch {
     child: Child,
@@ -51,18 +54,36 @@ impl Branch {
     }
 
     fn ask(&mut self, line: &[u8], wait: Duration) -> io::Result<String> {
-        self.replies.get_ref().set_read_timeout(Some(wait))?;
         self.requests.write_all(line)?;
         if line.last() != Some(&b'\n') {
             self.requests.write_all(b"\n")?;
         }
-        let mut reply = String::new();
-        self.replies.read_line(&mut reply)?;
+        let until = Instant::now() + wait;
+        let mut reply = Vec::new();
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.replies
+                .get_ref()
+                .set_read_timeout(Some(left.min(LOOK_EVERY)))?;
+            // What was read before a timeout stays in `reply`.
+            match self.replies.read_until(b'\n', &mut reply) {
+                Ok(_) => break,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                Err(e) => return Err(e),
+            }
+        }
         // A line with no end is a branch that stopped while writing it.
-        if reply.pop() != Some('\n') {
+        if reply.pop() != Some(b'\n') {
             return Err(io::ErrorKind::UnexpectedEof.into());
         }
-        Ok(reply)
+        String::from_utf8(reply).map_err(|_| io::ErrorKind::InvalidData.into())
     }
 
     /// End the branch and wait for it. Closing the socket is what tells it to stop.
