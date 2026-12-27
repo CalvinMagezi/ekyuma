@@ -4,7 +4,9 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
-## Unreleased
+## 0.1.12
+
+Offline apps run, a run can be replayed, and sites are kept apart.
 
 - Another site can no longer use your sign-ins by sending a request from its page. Cookies now follow `SameSite` as Chrome applies it, with `Lax` when a cookie says nothing, and a shared suffix such as `co.uk` or `github.io` is nobody's domain. A sign-in that relied on a cookie crossing sites now needs `SameSite=None; Secure`, as it would in Chrome.
 - A page can no longer read another site with your cookies unless that site says it may. Ekyuma now holds page scripts to the same cross-site rules (CORS) as a browser, preflights included. A test that passed here because nothing was enforced can now fail, as it would in Chrome or Firefox.
