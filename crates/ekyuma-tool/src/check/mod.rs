@@ -2,6 +2,7 @@
 //! The format is in `docs/TESTING_A_WEB_APP.md`.
 
 mod page;
+mod person;
 mod report;
 mod run;
 mod spec;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 use crate::tape::TapeFile;
 
 const USAGE: &str = "usage: ekyuma check [--json] [--screenshots DIR] [--record FILE | --replay FILE] \
-                     [--max-cpu-secs N] [--max-memory-mb N] CHECK.json...";
+                     [--run-id NAME] [--max-cpu-secs N] [--max-memory-mb N] CHECK.json...";
 
 /// The most a check file may be.
 const MAX_FILE: u64 = 1 << 20;
@@ -24,6 +25,7 @@ struct Args {
     tape: Option<(bool, PathBuf)>,
     cpu: Option<u64>,
     mem: Option<u64>,
+    run_id: Option<String>,
     files: Vec<PathBuf>,
 }
 
@@ -37,6 +39,10 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
         };
         match a.as_str() {
             "--json" => out.json = true,
+            "--run-id" => {
+                let id = args.next().filter(|v| !v.is_empty());
+                out.run_id = Some(id.ok_or_else(|| format!("{a} needs a name"))?);
+            }
             "--screenshots" => out.screenshots = Some(path()?),
             "--max-cpu-secs" | "--max-memory-mb" => {
                 let number = args
@@ -69,7 +75,20 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     Ok(out)
 }
 
-fn read(path: &Path) -> Result<spec::Check, String> {
+/// A name for this run that no earlier one had, for `{run}`, so that what a run adds to an app is
+/// never mistaken for what an earlier run left there.
+fn new_run_id() -> String {
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    let mut left = since.as_micros() as u64 ^ (u64::from(std::process::id()) << 40);
+    let mut id = Vec::new();
+    for _ in 0..8 {
+        id.push(char::from_digit((left % 36) as u32, 36).unwrap_or('0'));
+        left /= 36;
+    }
+    id.into_iter().collect()
+}
+
+fn read(path: &Path, run_id: &str) -> Result<spec::Check, String> {
     let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
     let mut text = String::new();
     file.take(MAX_FILE + 1)
@@ -79,7 +98,7 @@ fn read(path: &Path) -> Result<spec::Check, String> {
         return Err("a check file is at most 1 MB".to_owned());
     }
     let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
-    spec::Check::parse(&text, name.as_deref().unwrap_or("check"))
+    spec::Check::parse(&text, name.as_deref().unwrap_or("check"), run_id)
 }
 
 /// Exit code 0: every check passed. 1: one did not. 2: a check could not be run.
@@ -97,8 +116,17 @@ pub fn run(args: impl Iterator<Item = String>) -> u8 {
     }
     // Every file is read before any runs, so a typing mistake does not wait behind the others.
     let mut checks = Vec::new();
+    let run_id = args.run_id.clone().unwrap_or_else(new_run_id);
     for path in &args.files {
-        match read(path) {
+        match read(path, &run_id) {
+            Ok(check) if check.uses_run && args.tape.is_some() && args.run_id.is_none() => {
+                eprintln!(
+                    "ekyuma: {}: it uses {{run}}, so give --run-id NAME, the same when recording \
+                     and replaying",
+                    path.display()
+                );
+                return 2;
+            }
             Ok(check) => checks.push((path, check)),
             Err(m) => {
                 eprintln!("ekyuma: {}: {m}", path.display());
@@ -127,7 +155,14 @@ fn execute(args: &Args, checks: &[(&PathBuf, spec::Check)]) -> u8 {
             dir.join(format!("{}-{stem}.png", i + 1))
         });
         let result = match &mut tape {
-            Ok(tape) => run::run(check, tape.as_mut(), picture.as_deref(), &var),
+            Ok(tape) => {
+                let how = run::Run {
+                    tape: tape.as_mut(),
+                    screenshot: picture.as_deref(),
+                    memory_mb: args.mem,
+                };
+                run::run(check, how, &var)
+            }
             Err(m) => Err(m.clone()),
         };
         // A run that never started leaves no empty recording in the way of the next.

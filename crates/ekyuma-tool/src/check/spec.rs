@@ -5,6 +5,9 @@ use serde::Deserialize;
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 5_000;
 const MAX_TIMEOUT_MS: u32 = 30_000;
+/// Each person is a browser with its own memory.
+const MAX_PEOPLE: usize = 8;
+const MAX_PERSON_NAME: usize = 32;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -19,6 +22,7 @@ struct RawCheck {
     scripts: Option<bool>,
     timeout_ms: Option<u32>,
     max_requests: Option<u32>,
+    people: Option<Vec<String>>,
     steps: Vec<serde_json::Value>,
 }
 
@@ -258,6 +262,22 @@ struct RawStep {
     status: Option<u16>,
     ignore: Option<Vec<String>>,
     timeout_ms: Option<u32>,
+    #[serde(rename = "as")]
+    who: Option<String>,
+    reloading: Option<bool>,
+}
+
+/// A step as the file plans it.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub step: Step,
+    /// How long it may wait for what it names.
+    pub wait_ms: u32,
+    /// Whose step it is: a place in `people`, or 0 in a check with none. `None` is everyone's,
+    /// for a step that only judges what there is.
+    pub who: Option<usize>,
+    /// Load the page again while waiting, as a person does on a site that does not update itself.
+    pub reloading: bool,
 }
 
 #[derive(Debug)]
@@ -269,26 +289,30 @@ pub struct Check {
     pub network: Option<String>,
     pub scripts: bool,
     pub max_requests: Option<u32>,
-    /// Each step and how long it may wait for what it names.
-    pub steps: Vec<(Step, u32)>,
+    /// The names of the people the check plays, each with a browser of their own. Empty in a
+    /// check of one.
+    pub people: Vec<String>,
+    pub steps: Vec<Planned>,
+    /// Whether a step holds `{run}`, so that the run's own name is part of what it does.
+    pub uses_run: bool,
 }
 
 impl Check {
-    /// `file_name` stands in for a check with no name.
-    pub fn parse(text: &str, file_name: &str) -> Result<Self, String> {
+    /// `file_name` stands in for a check with no name, and `run` for `{run}` in the steps.
+    pub fn parse(text: &str, file_name: &str, run: &str) -> Result<Self, String> {
         let raw: RawCheck = serde_json::from_str(text).map_err(|e| e.to_string())?;
         if raw.steps.is_empty() {
             return Err("a check needs at least one step".to_owned());
         }
         let timeout = raw.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
+        let people = people(raw.people)?;
         let mut steps = Vec::new();
-        for (i, value) in raw.steps.into_iter().enumerate() {
+        let mut uses_run = false;
+        for (i, mut value) in raw.steps.into_iter().enumerate() {
+            uses_run |= name_run(&mut value, run);
             let step = serde_json::from_value::<RawStep>(value)
                 .map_err(|e| e.to_string())
-                .and_then(|mut s| {
-                    let wait = s.timeout_ms.take().unwrap_or(timeout).min(MAX_TIMEOUT_MS);
-                    Ok((step(s)?, wait))
-                })
+                .and_then(|s| planned(s, &people, timeout))
                 .map_err(|e| format!("step {}: {e}", i + 1))?;
             steps.push(step);
         }
@@ -300,7 +324,9 @@ impl Check {
             network: raw.network,
             scripts: raw.scripts.unwrap_or(true),
             max_requests: raw.max_requests,
+            people,
             steps,
+            uses_run,
         })
     }
 
@@ -309,7 +335,7 @@ impl Check {
         let mut names: Vec<&str> = self
             .steps
             .iter()
-            .filter_map(|(s, _)| match s {
+            .filter_map(|p| match &p.step {
                 Step::SignIn(login, _) | Step::FillSecret(_, login, _) => Some(login.as_str()),
                 _ => None,
             })
@@ -318,6 +344,85 @@ impl Check {
         names.dedup();
         names
     }
+}
+
+fn people(raw: Option<Vec<String>>) -> Result<Vec<String>, String> {
+    let Some(people) = raw else {
+        return Ok(Vec::new());
+    };
+    if people.is_empty() || people.len() > MAX_PEOPLE {
+        return Err(format!("people lists 1 to {MAX_PEOPLE} names"));
+    }
+    for (i, name) in people.iter().enumerate() {
+        // A name is part of a picture's file name.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        if name.is_empty() || name.len() > MAX_PERSON_NAME || !name.chars().all(plain) {
+            return Err(format!(
+                "a person's name is up to {MAX_PERSON_NAME} letters, digits, - and _"
+            ));
+        }
+        if people[..i].iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            return Err(format!("\"{name}\" is in people twice"));
+        }
+    }
+    Ok(people)
+}
+
+/// Put the run's name where a step says `{run}`, and say whether any did.
+fn name_run(value: &mut serde_json::Value, run: &str) -> bool {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if text.contains("{run}") => {
+            *text = text.replace("{run}", run);
+            true
+        }
+        // Each is visited, not only as far as the first that had it.
+        Value::Array(all) => all.iter_mut().fold(false, |any, v| name_run(v, run) | any),
+        Value::Object(all) => all
+            .values_mut()
+            .fold(false, |any, v| name_run(v, run) | any),
+        _ => false,
+    }
+}
+
+fn planned(mut s: RawStep, people: &[String], timeout: u32) -> Result<Planned, String> {
+    let wait_ms = s.timeout_ms.take().unwrap_or(timeout).min(MAX_TIMEOUT_MS);
+    let who = s.who.take();
+    let reloading = s.reloading.take().unwrap_or(false);
+    let step = step(s)?;
+    let judges = matches!(
+        step,
+        Step::ExpectNoProblems { .. } | Step::ExpectAccessible { .. }
+    );
+    let who = match who {
+        Some(_) if people.is_empty() => {
+            return Err("\"as\" needs \"people\" in the file".to_owned());
+        }
+        Some(name) => Some(people.iter().position(|p| *p == name).ok_or_else(|| {
+            format!(
+                "there is nobody called \"{name}\": people are {}",
+                people.join(", ")
+            )
+        })?),
+        None if people.is_empty() => Some(0),
+        None if judges => None,
+        None => return Err("say whose step it is with \"as\"".to_owned()),
+    };
+    let waits = matches!(
+        step,
+        Step::Expect(..) | Step::ExpectGone(_) | Step::ExpectText(_) | Step::ExpectNoText(_)
+    );
+    if reloading && !waits {
+        return Err(
+            "reloading goes with expect, expect_gone, expect_text or expect_no_text".to_owned(),
+        );
+    }
+    Ok(Planned {
+        step,
+        wait_ms,
+        who,
+        reloading,
+    })
 }
 
 fn step(mut s: RawStep) -> Result<Step, String> {
@@ -434,6 +539,7 @@ mod tests {
         Check::parse(
             &format!(r#"{{"base":"http://localhost:3000","steps":[{json}]}}"#),
             "f",
+            "r1",
         )
     }
 
@@ -467,5 +573,54 @@ mod tests {
         assert_eq!(check.logins(), ["a", "b"]);
         assert_eq!(check.name, "f");
         assert!(check.scripts);
+    }
+
+    fn two(json: &str) -> Result<Check, String> {
+        Check::parse(
+            &format!(
+                r#"{{"base":"http://localhost:3000","people":["ann","ben"],"steps":[{json}]}}"#
+            ),
+            "f",
+            "r1",
+        )
+    }
+
+    #[test]
+    fn a_step_of_a_check_with_people_says_whose_it_is() {
+        for (bad, says) in [
+            (r#"{"open":"/"}"#, "whose step"),
+            (r#"{"open":"/","as":"bob"}"#, "people are ann, ben"),
+            (
+                r#"{"open":"/","as":"ann","reloading":true}"#,
+                "reloading goes with",
+            ),
+        ] {
+            let error = two(bad).unwrap_err();
+            assert!(error.contains(says), "{bad}: {error}");
+        }
+        let check = two(
+            r#"{"fill":{"name":"a"},"text":"hi {run}","as":"ben"},{"expect_text":"hi {run}","as":"ann","reloading":true},{"expect_no_problems":true}"#,
+        )
+        .unwrap();
+        assert!(check.uses_run);
+        assert_eq!(
+            check.steps.iter().map(|p| p.who).collect::<Vec<_>>(),
+            [Some(1), Some(0), None]
+        );
+        assert!(check.steps[1].reloading);
+        assert_eq!(check.steps[1].step.describe(), "expect the words \"hi r1\"");
+        assert!(!steps(r#"{"open":"/"}"#).unwrap().uses_run);
+        let error = steps(r#"{"open":"/","as":"ann"}"#).unwrap_err();
+        assert!(error.contains("needs \"people\""), "{error}");
+    }
+
+    #[test]
+    fn people_are_plain_names_each_once() {
+        for bad in [r#"[]"#, r#"["a b"]"#, r#"["../a"]"#, r#"["ann","Ann"]"#] {
+            let file = format!(
+                r#"{{"base":"http://localhost:3000","people":{bad},"steps":[{{"expect_no_problems":true}}]}}"#
+            );
+            assert!(Check::parse(&file, "f", "r1").is_err(), "{bad}");
+        }
     }
 }

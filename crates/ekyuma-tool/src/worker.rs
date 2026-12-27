@@ -96,7 +96,7 @@ const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 /// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`.
 /// So a capped lane takes an eighth, and one capped too tightly to spare that keeps the stack it was
 /// started with.
-fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
+pub(crate) fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
     let most: u64 = if cfg!(target_pointer_width = "64") {
         256
     } else {
@@ -141,7 +141,8 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
     // `check [options] FILE...` runs check files instead: see `docs/TESTING_A_WEB_APP.md`.
     let mut args = args.peekable();
     if args.next_if(|a| a == "check").is_some() {
-        return crate::check::run(args);
+        let args: Vec<String> = args.collect();
+        return quietly(|| crate::check::run(args.iter().cloned()));
     }
 
     let (cpu, mem, tape, request, resident) = match parse_args(args) {
@@ -188,6 +189,11 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
 /// Runs a lane's work on a stack deep enough for nested page scripts, and keeps what a panic was
 /// working on out of its message.
 pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8) -> u8 {
+    quietly(|| on_stack(stack_bytes(mem), &work))
+}
+
+/// Runs `work` with a panic saying only where it happened.
+fn quietly(work: impl FnOnce() -> u8) -> u8 {
     // A panic's message can quote what it was working on, which may be a page's text.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
@@ -195,7 +201,7 @@ pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8) -> u8 {
         // Not `eprintln!`: it panics when nobody reads, and a panic in here ends the process.
         let _ = writeln!(stderr(), "ekyuma: internal fault at {place}");
     }));
-    let code = on_stack(stack_bytes(mem), work);
+    let code = work();
     // The host that called this may have its own.
     std::panic::set_hook(before);
     code

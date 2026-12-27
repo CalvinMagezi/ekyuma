@@ -1314,17 +1314,26 @@ impl<R: Resolve> Session<R> {
             self.feed_runtime();
             // A stepped wait listens as long as it counts, so that a socket whose server
             // takes real time is still waited for.
-            let step = left.min(if stepped { 50 } else { 100 });
+            let step = left.min(if stepped || timers { 50 } else { 100 });
             let listen = if timers && !stepped {
                 10.min(step)
             } else {
                 step
             };
+            let tick = std::time::Instant::now();
             let report = self
                 .with_runtime(|rt, net| {
                     let mut r = rt.listen(listen, net);
                     if timers {
-                        r.merge(rt.advance(step.min(50), net));
+                        // Off a stepped clock the page's time keeps pace with the machine's.
+                        // Listening returns at once on a page with no socket, and timers run
+                        // ahead of real time would have a page that asks every second ask
+                        // hundreds of times in one.
+                        if !stepped && r.messages == 0 {
+                            let step = std::time::Duration::from_millis(u64::from(step));
+                            std::thread::sleep(step.saturating_sub(tick.elapsed()));
+                        }
+                        r.merge(rt.advance(step, net));
                     }
                     r
                 })
