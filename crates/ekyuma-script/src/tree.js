@@ -146,8 +146,72 @@
       return null;
     }
   }
+  // The iterators on each root, which are moved off a node before it leaves, so that they keep
+  // their place. Held weakly: one the page has let go of need not be moved, and none is dropped
+  // while it can still be used, since an iterator that loses its place ends a sanitizer early.
+  const byRoot = new WeakMap();
+  const Weak = WeakRef;
+  const deref = Function.prototype.call.bind(WeakRef.prototype.deref);
+  const { wrap, onLeaving } = g.__domBridge;
+  const lastIn = (node) => { let at = node; while (at.lastChild) at = at.lastChild; return at; };
+  const off = (it, gone) => {
+    if (it.pointerBeforeReferenceNode) {
+      let next = null;
+      for (let at = gone; at && at !== it.root && !next; at = at.parentNode) next = at.nextSibling;
+      if (next) { it.referenceNode = next; return; }
+      it.pointerBeforeReferenceNode = false;
+    }
+    it.referenceNode = gone.previousSibling ? lastIn(gone.previousSibling) : gone.parentNode;
+  };
+  // Only iterators rooted above `gone` can be on it.
+  const goes = (gone) => {
+    // Many iterators may share a root, and most are nowhere near the node that leaves. One at its
+    // root cannot be, a node with no children holds only itself, and several often stand together.
+    const leaf = !gone.firstChild;
+    let last = null;
+    let holds = false;
+    const isOn = (at) => {
+      if (leaf) return at === gone;
+      if (at !== last) { last = at; holds = gone.contains(at); }
+      return holds;
+    };
+    for (let root = gone.parentNode; root; root = root.parentNode) {
+      const held = byRoot.get(root);
+      if (!held) continue;
+      let kept = 0;
+      for (let i = 0; i < held.length; i++) {
+        const it = deref(held[i]);
+        if (!it) continue;
+        held[kept++] = held[i];
+        if (it.referenceNode !== it.root && isOn(it.referenceNode)) off(it, gone);
+      }
+      held.length = kept;
+    }
+  };
+  const leaving = (op, a) => {
+    if (op === 'settext' || op === 'setinner') {
+      const node = wrap(a[0]);
+      // `innerHTML` on a template replaces what its contents hold.
+      const held = op === 'setinner' && node.localName === 'template' ? node.content : node;
+      for (const child of [...held.childNodes]) goes(child);
+      return;
+    }
+    const node = wrap(op === 'detach' ? a[0] : a[1]);
+    if (!node) return;
+    if (node.parentNode) goes(node);
+    else if (node.nodeType === 11) for (const child of [...node.childNodes]) goes(child);
+  };
+
   class NodeIterator {
-    constructor(root, whatToShow, filter) { set(this, root, whatToShow, filter); this.referenceNode = root; this.pointerBeforeReferenceNode = true; }
+    constructor(root, whatToShow, filter) {
+      set(this, root, whatToShow, filter);
+      this.referenceNode = root;
+      this.pointerBeforeReferenceNode = true;
+      let held = byRoot.get(root);
+      if (!held) byRoot.set(root, (held = []));
+      held.push(new Weak(this));
+      onLeaving(leaving);
+    }
     __after(node) {
       if (node.firstChild) return node.firstChild;
       for (let at = node; at && at !== this.root; at = at.parentNode) if (at.nextSibling) return at.nextSibling;

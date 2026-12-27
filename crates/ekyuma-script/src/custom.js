@@ -3,7 +3,7 @@
 // libraries (Lit and the sites built on it) draw nothing without them.
 (function (g) {
   'use strict';
-  const { N, wrap, roots, shadowOf, setCustom, say } = g.__domBridge;
+  const { N, wrap, roots, shadowOf, setCustom, say, foreign } = g.__domBridge;
   const byName = new Map();
   const byClass = new Map();
   // What each element has been through ('constructing', 'custom' or 'failed'), and whether it was
@@ -103,7 +103,7 @@
   const live = (node) => {
     let at = node;
     while (at.parentNode || at.__host) at = at.parentNode || at.__host;
-    return at.nodeType !== 11;
+    return at.nodeType !== 11 && !foreign(node);
   };
 
   // A script stopped at a limit leaves its counts behind; the next call from the host clears them.

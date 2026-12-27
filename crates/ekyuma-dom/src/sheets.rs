@@ -14,6 +14,8 @@ pub(crate) struct Scripted {
     /// The sheets the document, and each shadow root, has adopted.
     pub(crate) adopted: BTreeMap<NodeId, Vec<String>>,
     pub(crate) shadows: BTreeMap<NodeId, NodeId>,
+    /// The roots of the documents a script made or parsed beside the page.
+    pub(crate) documents: std::collections::BTreeSet<NodeId>,
     /// On a composed page, the host of the shadow tree each element was written in.
     pub(crate) trees: BTreeMap<NodeId, NodeId>,
     /// Bytes of style text held in `sheets` and `adopted`.

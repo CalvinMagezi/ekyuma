@@ -112,14 +112,22 @@ const RAW_TEXT: &[&str] = &[
     "noscript",
 ];
 
+/// Whether the text in `tag` is written as it is. A `noscript` holds text only where scripts run,
+/// which is in the page: anywhere else, such as a document a sanitizer reads into, what it holds is
+/// written escaped, so that reading it again makes no new element.
+fn holds_raw_text(tag: &str, in_page: bool) -> bool {
+    RAW_TEXT.contains(&tag) && (in_page || tag != "noscript")
+}
+
 fn escape(s: &str, attr: bool, out: &mut String) {
     for c in s.chars() {
         match c {
             '&' => out.push_str("&amp;"),
             '\u{a0}' => out.push_str("&nbsp;"),
             '"' if attr => out.push_str("&quot;"),
-            '<' if !attr => out.push_str("&lt;"),
-            '>' if !attr => out.push_str("&gt;"),
+            // In attributes too: markup that is read a second time must not find a tag in one.
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
             c => out.push(c),
         }
     }
@@ -177,6 +185,71 @@ impl Document {
         self.push(NodeKind::Document)
     }
 
+    /// A new, empty document beside the page's own, as `createHTMLDocument` starts with. Nothing in
+    /// it is part of the page until it is moved there.
+    pub fn create_document(&mut self) -> Result<NodeId, EditError> {
+        let id = self.push(NodeKind::Document)?;
+        self.scripted.documents.insert(id);
+        Ok(id)
+    }
+
+    /// `DOMParser`: the whole of `html` read as a document of its own, with scripting off.
+    pub fn parse_document_beside(&mut self, html: &str) -> Result<NodeId, EditError> {
+        if crate::parse::estimated_depth(html) > MAX_DEPTH {
+            return Err(EditError::TooDeep);
+        }
+        let parsed = crate::parse::parse_inert(html);
+        if self.nodes.len() + parsed.nodes.len() > MAX_NODES {
+            return Err(EditError::TooManyNodes);
+        }
+        let kids: Vec<NodeId> = parsed.children(parsed.root()).collect();
+        if 1 + kids.iter().map(|k| parsed.height_of(*k)).max().unwrap_or(0) > MAX_DEPTH {
+            return Err(EditError::TooDeep);
+        }
+        let document = self.create_document()?;
+        for k in kids {
+            let copy = self.graft(&parsed, k)?;
+            append(&mut self.nodes, document, copy);
+        }
+        self.revision += 1;
+        Ok(document)
+    }
+
+    /// Whether any document has been made beside the page's own.
+    pub fn has_beside(&self) -> bool {
+        !self.scripted.documents.is_empty()
+    }
+
+    /// Whether `id` is in a document beside the page's own.
+    pub fn is_beside(&self, id: NodeId) -> bool {
+        self.has_beside() && self.scripted.documents.contains(&self.top_of(id))
+    }
+
+    /// Whether `id` is connected to a document beside the page's own: in its tree, not merely in the
+    /// contents of a template there.
+    pub fn is_connected_beside(&self, id: NodeId) -> bool {
+        if !self.has_beside() {
+            return false;
+        }
+        let mut at = id;
+        while let Some(up) = self.nodes[at.0 as usize].parent {
+            at = up;
+        }
+        self.scripted.documents.contains(&at)
+    }
+
+    /// The top of the tree `id` is in, counting out through any templates.
+    pub fn top_of(&self, id: NodeId) -> NodeId {
+        let mut at = id;
+        while let Some(up) = self.nodes[at.0 as usize]
+            .parent
+            .or(self.nodes[at.0 as usize].host)
+        {
+            at = up;
+        }
+        at
+    }
+
     pub fn create_text(&mut self, text: &str) -> Result<NodeId, EditError> {
         self.push(NodeKind::Text(text.to_string()))
     }
@@ -225,7 +298,8 @@ impl Document {
     }
 
     fn check_insert(&self, parent: NodeId, child: NodeId) -> Result<(), EditError> {
-        if !self.can_hold_children(parent) || child == self.root() {
+        let document = child == self.root() || self.scripted.documents.contains(&child);
+        if !self.can_hold_children(parent) || document {
             return Err(EditError::BadParent);
         }
         let mut at = Some(parent);
@@ -417,6 +491,16 @@ impl Document {
     /// `innerHTML = ...`: parse `html` as a fragment in the context of this element and replace
     /// its children with the result.
     pub fn set_inner_html(&mut self, id: NodeId, html: &str) -> Result<(), EditError> {
+        self.set_inner_html_as(id, html, false)
+    }
+
+    /// `set_inner_html`, as `inner_html_as` reads `beside`.
+    pub fn set_inner_html_as(
+        &mut self,
+        id: NodeId,
+        html: &str,
+        beside: bool,
+    ) -> Result<(), EditError> {
         // A shadow root reads markup as its host would.
         let Some(el) = self.element(self.shadow_host(id).unwrap_or(id)) else {
             return Err(EditError::BadParent);
@@ -429,8 +513,10 @@ impl Document {
             Some(_) => id,
             None => el.template_contents.unwrap_or(id),
         };
-        let parsed =
-            parse_fragment(new_sink(), Default::default(), context, Vec::new(), false).one(html);
+        // A document beside the page runs no script, so `noscript` holds elements there.
+        let mut opts = html5ever::ParseOpts::default();
+        opts.tree_builder.scripting_enabled = !beside && !self.is_beside(id);
+        let parsed = parse_fragment(new_sink(), opts, context, Vec::new(), false).one(html);
         // The fragment parser puts everything under one `html` element child of the document.
         let Some(root) = parsed
             .children(parsed.root())
@@ -503,24 +589,36 @@ impl Document {
 
     /// The HTML of the children of `id`, as `innerHTML` returns it.
     pub fn inner_html(&self, id: NodeId) -> String {
+        self.inner_html_as(id, false)
+    }
+
+    /// `inner_html`, where `beside` says that a node in no tree belongs to a document beside the
+    /// page.
+    pub fn inner_html_as(&self, id: NodeId, beside: bool) -> String {
         let mut out = String::new();
+        let in_page = !beside && !self.is_beside(id);
         let raw = self
             .element(id)
-            .is_some_and(|e| RAW_TEXT.contains(&e.tag()));
+            .is_some_and(|e| holds_raw_text(e.tag(), in_page));
         for c in self.children(self.template_contents(id).unwrap_or(id)) {
-            self.serialize(c, raw, &mut out);
+            self.serialize(c, raw, in_page, &mut out);
         }
         out
     }
 
     /// The HTML of `id` itself and its subtree, as `outerHTML` returns it.
     pub fn outer_html(&self, id: NodeId) -> String {
+        self.outer_html_as(id, false)
+    }
+
+    /// `outer_html`, as `inner_html_as` does it.
+    pub fn outer_html_as(&self, id: NodeId, beside: bool) -> String {
         let mut out = String::new();
-        self.serialize(id, false, &mut out);
+        self.serialize(id, false, !beside && !self.is_beside(id), &mut out);
         out
     }
 
-    fn serialize(&self, root: NodeId, raw_parent: bool, out: &mut String) {
+    fn serialize(&self, root: NodeId, raw_parent: bool, in_page: bool, out: &mut String) {
         enum Step {
             Open(NodeId, bool),
             Close(NodeId),
@@ -574,7 +672,7 @@ impl Document {
                         if !void {
                             stack.push(Step::Close(n));
                             let raw_kids = e.namespace() == crate::dom::Namespace::Html
-                                && RAW_TEXT.contains(&e.tag());
+                                && holds_raw_text(e.tag(), in_page);
                             let inside = e.template_contents.unwrap_or(n);
                             let kids: Vec<_> = self.children(inside).collect();
                             stack.extend(kids.into_iter().rev().map(|k| Step::Open(k, raw_kids)));
