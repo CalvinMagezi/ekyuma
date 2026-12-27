@@ -29,7 +29,7 @@ pub use connector::{
 pub use cors::{Asker, Blocked, Credentials, Mode, Tainting, forbidden_header};
 pub use ledger::Spent;
 pub use system_resolver::SystemResolver;
-pub use tape::{Exchange, Failure, Tape};
+pub use tape::{Exchange, Failure, Frame, Heard, Tape};
 pub use text::decode;
 pub use ws::{
     MAX_MESSAGE as WS_MAX_MESSAGE, Message as WsMessage, WebSocket, accept_key as ws_accept_key,
