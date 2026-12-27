@@ -792,6 +792,9 @@ impl<R: Resolve> Session<R> {
             req.headers.push(("Referer".into(), r));
         }
         let url = target.to_string();
+        for secret in carried.secrets {
+            self.door.hide_from_answers(secret);
+        }
         let before = self.door.link().sent_bytes();
         let answer = self.navigate(&url, req, Arrival::New, Some(page_origin));
         let left = self.door.link().sent_bytes() > before;
@@ -816,6 +819,8 @@ struct Carried {
     /// The origins every profile whose secret is in the request allows.
     only_to: Option<Vec<Origin>>,
     password: bool,
+    /// What the door is to take out of the answers.
+    secrets: Vec<std::sync::Arc<Secret>>,
 }
 
 impl Carried {
@@ -825,6 +830,7 @@ impl Carried {
             None => self.only_to = Some(p.origins().to_vec()),
         }
         self.password |= label == "pass";
+        self.secrets.extend(p.to_hide(label));
     }
 }
 

@@ -838,7 +838,9 @@ dependencies = [
 name = "ekyuma-connect"
 version = "0.1.12"
 dependencies = [
+ "ekyuma-core",
  "ekyuma-net",
+ "encoding_rs",
  "flate2",
  "httparse",
  "rcgen",
@@ -878,6 +880,7 @@ dependencies = [
 name = "ekyuma-net"
 version = "0.1.12"
 dependencies = [
+ "ekyuma-core",
  "url",
 ]
 

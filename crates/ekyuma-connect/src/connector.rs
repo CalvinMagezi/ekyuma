@@ -11,6 +11,7 @@ use url::Url;
 
 use crate::clock::Clock;
 use crate::cors::{Asker, Blocked};
+use crate::echo;
 use crate::http::{self, HttpError};
 use crate::tape::{Exchange, Tape};
 use crate::tls;
@@ -289,7 +290,7 @@ impl Connector {
         steps: &mut Vec<Step>,
         jar: Option<&mut dyn CookieStore>,
     ) -> Result<(Response, Pinned), FetchError> {
-        self.follow(door, url, req, clock, steps, jar, None)
+        self.answered(door, url, req, clock, steps, jar, None)
     }
 
     /// A request a page's script made: held to `asker`'s origin rules at every hop, and answered
@@ -306,9 +307,26 @@ impl Connector {
         steps: &mut Vec<Step>,
         jar: Option<&mut dyn CookieStore>,
     ) -> Result<(Response, Pinned), FetchError> {
-        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, Some(asker))?;
+        let (mut resp, pinned) = self.answered(door, url, req, clock, steps, jar, Some(asker))?;
         asker.expose(&mut resp);
         Ok((resp, pinned))
+    }
+
+    /// The one way an answer leaves the connector: with no secret that was sent in it.
+    #[allow(clippy::too_many_arguments)]
+    fn answered<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        url: &str,
+        req: Request,
+        clock: &dyn Clock,
+        steps: &mut Vec<Step>,
+        jar: Option<&mut dyn CookieStore>,
+        asker: Option<&mut Asker>,
+    ) -> Result<(Response, Pinned), FetchError> {
+        let (mut resp, pinned) = self.follow(door, url, req, clock, steps, jar, asker)?;
+        echo::response(door, &mut resp);
+        Ok((resp, door.clean_address(pinned)))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -362,6 +362,9 @@ impl<R: Resolve> SessionNet<'_, R> {
                 .into_bytes(),
             None => Vec::new(),
         };
+        for secret in std::mem::take(&mut carried.secrets) {
+            self.door.hide_from_answers(secret);
+        }
         let method = match req.method.as_str() {
             "GET" => Method::Get,
             "POST" => Method::Post,

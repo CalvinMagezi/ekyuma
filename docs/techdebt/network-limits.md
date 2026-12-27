@@ -28,9 +28,6 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
 - A worker is not given another origin's page that a redirect led to, only the redirect. A browser
   would give it one whose server allows that, and the worker could serve it under its own address.
   Cache Storage, which the page shares with its worker, keeps only the redirect too.
-- A server that sends a password back in its answer shows the page the real value, and a page or a
-  worker can keep it. The snapshot and the log still blank it. A worker's Cache Storage now carries
-  it to the origin's next page.
 - `localStorage`, `sessionStorage` and IndexedDB are carried between pages of an origin, in memory.
   They end with the run, so a phone that loses power cannot be tested.
 - IndexedDB runs in the page. It holds 8 million characters and runs 100,000 requests a page, far

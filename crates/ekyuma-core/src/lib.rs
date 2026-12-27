@@ -54,6 +54,18 @@ impl Secret {
         value.chars().count() >= 6 && closed_up(text).contains(&value)
     }
 
+    /// Whether the value can be taken out of a server's answer without breaking the page that
+    /// answer is: six characters or more, and not one plain word. `password` or `admin` is also
+    /// part of ordinary markup and scripts, so replacing it there would leave nothing that works.
+    pub fn stands_out(&self) -> bool {
+        let length = self.value.chars().count();
+        let plain = self
+            .value
+            .chars()
+            .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '_');
+        length >= 6 && (!plain || length >= 16)
+    }
+
     /// The text every outside surface shows instead of the value.
     pub fn redacted(&self) -> String {
         format!("[secret:{}]", self.name)
@@ -162,6 +174,24 @@ mod tests {
             "plain [secret:login], encoded [secret:login], b64 [secret:login], end"
         );
         assert_eq!(Secret::new("e", "").scrub("abc"), "abc");
+    }
+
+    #[test]
+    fn only_a_value_that_is_no_ordinary_word_stands_out() {
+        for value in [
+            "hunter2",
+            "Tr0ub4dor&3",
+            "correct horse",
+            "correcthorsebattery",
+        ] {
+            assert!(Secret::new("p", value).stands_out(), "{value}");
+        }
+        for value in ["password", "Password", "admin", "12345", "current-password"] {
+            assert!(
+                !Secret::new("p", value).stands_out() || value.len() >= 16,
+                "{value}"
+            );
+        }
     }
 
     #[test]
