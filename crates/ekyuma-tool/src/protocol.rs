@@ -32,6 +32,9 @@ pub enum Op {
         policy: PolicySpec,
         #[serde(default)]
         profiles: Vec<ProfileSpec>,
+        /// The files this lane may upload.
+        #[serde(default)]
+        files: Vec<FileSpec>,
     },
     Open {
         url: String,
@@ -95,6 +98,12 @@ pub enum Op {
         #[serde(default)]
         since: usize,
     },
+    /// What went wrong since log entry `since` (default 0): console errors and warnings, broken
+    /// requests, and what the engine could not do for the page.
+    Problems {
+        #[serde(default)]
+        since: usize,
+    },
     Close,
 }
 
@@ -145,6 +154,30 @@ pub struct ProfileSpec {
     pub secrets: BTreeMap<String, String>,
 }
 
+/// A file handed over by the host: the engine never reads one from disk.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileSpec {
+    /// What an `attach` calls it.
+    pub name: String,
+    /// What a site is told; `name` when left out.
+    pub file_name: Option<String>,
+    #[serde(rename = "type")]
+    pub content_type: Option<String>,
+    pub origins: Vec<String>,
+    /// The contents, in base64.
+    pub data: String,
+}
+
+// The contents arrive in this message. They are never printed.
+impl std::fmt::Debug for FileSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FileSpec")
+            .field("name", &self.name)
+            .finish()
+    }
+}
+
 // Secret values arrive in this message. It is never printed.
 impl std::fmt::Debug for ProfileSpec {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -178,6 +211,10 @@ pub enum ActionSpec {
         reference: String,
         checked: bool,
     },
+    Attach {
+        reference: String,
+        files: Vec<String>,
+    },
     Press {
         reference: String,
         key: String,
@@ -204,6 +241,7 @@ impl From<ActionSpec> for Action {
             },
             ActionSpec::Select { reference, option } => Action::Select { reference, option },
             ActionSpec::Check { reference, checked } => Action::Check { reference, checked },
+            ActionSpec::Attach { reference, files } => Action::Attach { reference, files },
             ActionSpec::Press { reference, key } => Action::Press { reference, key },
             ActionSpec::Submit { reference } => Action::Submit { reference },
             ActionSpec::Back => Action::Back,

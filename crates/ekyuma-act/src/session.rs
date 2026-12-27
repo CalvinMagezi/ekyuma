@@ -14,6 +14,8 @@ use url::Url;
 use crate::cookies::{Asking, CookieJar, Lane};
 use crate::form::{self, FieldValue};
 use crate::profile::Profile;
+use crate::upload::{MAX_UPLOAD_BYTES, Upload};
+use uploads::Part;
 
 /// What an agent can ask for. Things are named by snapshot references, secrets by profile and label.
 #[derive(Debug, Clone, PartialEq)]
@@ -38,6 +40,11 @@ pub enum Action {
     Check {
         reference: String,
         checked: bool,
+    },
+    /// Put the lane's files, by their labels, into a file box.
+    Attach {
+        reference: String,
+        files: Vec<String>,
     },
     /// One key: a name such as `Enter` or `Escape`, or a single character.
     Press {
@@ -124,6 +131,11 @@ pub enum ActError {
     /// A link saved to a file was answered with an error.
     DownloadFailed(u16),
     NoDownload,
+    UnknownFile,
+    /// One form holds more file bytes than one request may carry.
+    UploadTooLarge,
+    /// The file does not list the origin it was about to be attached on or sent to.
+    FileOrigin,
 }
 
 impl fmt::Display for ActError {
@@ -184,6 +196,9 @@ impl fmt::Display for ActError {
             }
             ActError::DownloadFailed(s) => write!(f, "the file was not sent: status {s}"),
             ActError::NoDownload => f.write_str("there is no kept file with that number"),
+            ActError::UnknownFile => f.write_str("the lane was given no file of that name"),
+            ActError::UploadTooLarge => f.write_str("the form's files are over 10 MiB together"),
+            ActError::FileOrigin => f.write_str("the file is not allowed to go to this origin"),
         }
     }
 }
@@ -219,6 +234,7 @@ mod scripts;
 mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
+mod uploads;
 mod workers;
 use downloads::Downloads;
 pub use downloads::{
@@ -274,6 +290,12 @@ pub struct Session<R: Resolve> {
     lost: Option<LinkDown>,
     workers: workers::Workers,
     downloads: Downloads,
+    /// The files this lane may upload, by label.
+    uploads: HashMap<String, Upload>,
+    /// The labels of the files in each file box of the open page.
+    attached: HashMap<NodeId, Vec<String>>,
+    /// The request being sent carries a login, so its answer is not kept as a file.
+    sending_login: bool,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
     /// The stylesheets of the open page.
@@ -322,6 +344,9 @@ impl<R: Resolve> Session<R> {
             lost: None,
             workers: workers::Workers::default(),
             downloads: Downloads::default(),
+            uploads: HashMap::new(),
+            attached: HashMap::new(),
+            sending_login: false,
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
@@ -439,8 +464,17 @@ impl<R: Resolve> Session<R> {
     }
 
     fn overrides(&self) -> Overrides {
+        let mut values = self.typed.clone();
+        // A file box shows the names of what is in it.
+        for (id, labels) in &self.attached {
+            let names: Vec<&str> = labels
+                .iter()
+                .filter_map(|l| self.uploads.get(l).map(Upload::file_name))
+                .collect();
+            values.insert(*id, Value::Text(names.join(", ")));
+        }
         Overrides {
-            values: self.typed.clone(),
+            values,
             styled: None,
             listening: Default::default(),
         }
@@ -491,7 +525,8 @@ impl<R: Resolve> Session<R> {
         let get = req.method == Method::Get && req.body.is_empty();
         self.initiator = Some(from.clone());
         // The answer to a login is never kept as a file: it says whether the login worked.
-        let keeps_files = req.only_to.is_empty();
+        // Taken, so what the answer page asks for next is judged for itself.
+        let keeps_files = !std::mem::take(&mut self.sending_login);
         let asked_by = from.clone();
         let served = self.served_by_worker(url, get);
         self.initiator = None;
@@ -541,6 +576,7 @@ impl<R: Resolve> Session<R> {
         self.page = Some(page);
         self.typed.clear();
         self.secret_fields.clear();
+        self.attached.clear();
         self.previous = None;
         let epoch = self.epoch;
         self.start_scripts()?;
@@ -645,6 +681,11 @@ impl<R: Resolve> Session<R> {
                 let id = self.resolve(reference)?;
                 self.log_action("check", reference);
                 self.check(id, *checked)
+            }
+            Action::Attach { reference, files } => {
+                let id = self.resolve(reference)?;
+                let navigated = self.attach(id, files, reference)?;
+                Ok(self.outcome(navigated))
             }
             Action::Press { reference, key } => {
                 let id = self.resolve(reference)?;
@@ -858,6 +899,7 @@ impl<R: Resolve> Session<R> {
                 for c in form::controls(doc, form) {
                     self.typed.remove(&c);
                     self.secret_fields.remove(&c);
+                    self.attached.remove(&c);
                 }
                 Ok(self.outcome(false))
             }
@@ -918,9 +960,6 @@ impl<R: Resolve> Session<R> {
         let enctype = attr("formenctype", "enctype")
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if enctype.starts_with("multipart/") {
-            return Err(ActError::Unsupported("multipart/form-data"));
-        }
         if enctype == "text/plain" {
             return Err(ActError::Unsupported("text/plain forms"));
         }
@@ -936,7 +975,16 @@ impl<R: Resolve> Session<R> {
         target.set_fragment(None);
         let post = attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("post"));
 
-        let fields = form::collect(doc, form, submitter, &self.typed, &self.secret_fields);
+        // A GET form puts its fields in the address whatever its `enctype` says.
+        let multipart = post && enctype == "multipart/form-data";
+        let fields = form::collect(
+            doc,
+            form,
+            submitter,
+            &self.typed,
+            &self.secret_fields,
+            &self.attached,
+        );
         // Decided by what the field holds, not by its `type`, which a page script can change.
         let secret = |f: &form::Field| matches!(f.value, FieldValue::Secret { .. });
         if !post && fields.iter().any(secret) {
@@ -948,49 +996,85 @@ impl<R: Resolve> Session<R> {
 
         let echoed = |f: &form::Field| match &f.value {
             FieldValue::Text(t) => self.door.holds_label(t),
-            FieldValue::Secret { .. } => false,
+            FieldValue::Secret { .. } | FieldValue::File(_) => false,
         };
         if fields.iter().any(echoed) {
             return Err(ActError::SecretEchoed);
         }
 
         // The only place a secret's value is read: after both the page and the destination are
-        // checked against the profile's origins, straight into the encoder.
-        let mut ser = url::form_urlencoded::Serializer::new(String::new());
+        // checked against the profile's origins, straight into the encoder. A file is checked
+        // against its own origins the same way.
+        let mut entries: Vec<(&str, Entry)> = Vec::new();
         let mut carried = Carried::default();
+        let mut login = false;
+        let mut file_bytes = 0;
         for f in &fields {
-            match &f.value {
-                FieldValue::Text(t) => {
-                    ser.append_pair(&f.name, t);
-                }
+            let entry = match &f.value {
+                FieldValue::Text(t) => Entry::Text(t),
                 FieldValue::Secret { profile, label } => {
                     let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
                     if !p.allows(&page_origin) || !p.allows(&target_origin) {
                         return Err(ActError::SecretOrigin);
                     }
                     carried.add(p, label);
+                    login = true;
                     let s = p.secret(label).ok_or(ActError::UnknownSecret)?;
-                    ser.append_pair(&f.name, s.expose());
+                    Entry::Text(s.expose())
                 }
-            }
+                FieldValue::File(None) => Entry::NoFile,
+                FieldValue::File(Some(label)) => {
+                    let file = self.uploads.get(label).ok_or(ActError::UnknownFile)?;
+                    if !file.allows(&page_origin) || !file.allows(&target_origin) {
+                        return Err(ActError::FileOrigin);
+                    }
+                    // Only the body carries contents; a name alone may go in an address.
+                    if multipart {
+                        file_bytes += file.len();
+                        if file_bytes > MAX_UPLOAD_BYTES {
+                            return Err(ActError::UploadTooLarge);
+                        }
+                        carried.hold_to(file.origins(), |o| file.allows(o));
+                    }
+                    Entry::File(file)
+                }
+            };
+            entries.push((&f.name, entry));
         }
-        let encoded = ser.finish();
+        let (body, content_type) = if multipart {
+            let parts: Vec<Part> = entries.iter().map(|(n, e)| e.part(n)).collect();
+            uploads::multipart(&parts)
+        } else {
+            let mut ser = url::form_urlencoded::Serializer::new(String::new());
+            for (name, entry) in &entries {
+                // As browsers do, such a form sends only the file's name.
+                ser.append_pair(
+                    name,
+                    match entry {
+                        Entry::Text(t) => t,
+                        Entry::File(f) => f.file_name(),
+                        Entry::NoFile => "",
+                    },
+                );
+            }
+            (
+                ser.finish().into_bytes(),
+                "application/x-www-form-urlencoded".to_owned(),
+            )
+        };
 
         let mut req;
         if post {
             req = Request {
                 method: Method::Post,
-                headers: vec![(
-                    "Content-Type".into(),
-                    "application/x-www-form-urlencoded".into(),
-                )],
-                body: encoded.into_bytes(),
+                headers: vec![("Content-Type".into(), content_type)],
+                body,
                 only_to: carried.only_to.unwrap_or_default(),
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));
         } else {
-            target.set_query(Some(&encoded));
+            target.set_query(Some(&String::from_utf8_lossy(&body)));
             req = Request::get();
         }
         if let Some(r) = referer(&page_url, &target) {
@@ -1001,6 +1085,7 @@ impl<R: Resolve> Session<R> {
             self.door.hide_from_answers(secret);
         }
         let before = self.door.link().sent_bytes();
+        self.sending_login = login;
         let answer = self.navigate(&url, req, Arrival::New, Some(page_origin));
         let left = self.door.link().sent_bytes() > before;
         let lost = match &answer {
@@ -1018,10 +1103,38 @@ impl<R: Resolve> Session<R> {
     }
 }
 
-/// What one request carries of a login.
+/// A field as it is about to be sent.
+enum Entry<'a> {
+    Text(&'a str),
+    File(&'a Upload),
+    NoFile,
+}
+
+impl<'a> Entry<'a> {
+    fn part(&self, name: &'a str) -> Part<'a> {
+        match *self {
+            Entry::Text(value) => Part::Text { name, value },
+            Entry::File(f) => Part::File {
+                name,
+                file_name: f.file_name(),
+                content_type: f.content_type(),
+                data: f.data(),
+            },
+            // An empty file box still says it is there.
+            Entry::NoFile => Part::File {
+                name,
+                file_name: "",
+                content_type: "application/octet-stream",
+                data: &[],
+            },
+        }
+    }
+}
+
+/// What one request carries of a login or of the user's files.
 #[derive(Default)]
 struct Carried {
-    /// The origins every profile whose secret is in the request allows.
+    /// The origins that everything private in the request allows.
     only_to: Option<Vec<Origin>>,
     password: bool,
     /// What the door is to take out of the answers.
@@ -1030,12 +1143,16 @@ struct Carried {
 
 impl Carried {
     fn add(&mut self, p: &Profile, label: &str) {
-        match &mut self.only_to {
-            Some(list) => list.retain(|o| p.allows(o)),
-            None => self.only_to = Some(p.origins().to_vec()),
-        }
+        self.hold_to(p.origins(), |o| p.allows(o));
         self.password |= label == "pass";
         self.secrets.extend(p.to_hide(label));
+    }
+
+    fn hold_to(&mut self, origins: &[Origin], allows: impl Fn(&Origin) -> bool) {
+        match &mut self.only_to {
+            Some(list) => list.retain(|o| allows(o)),
+            None => self.only_to = Some(origins.to_vec()),
+        }
     }
 }
 
