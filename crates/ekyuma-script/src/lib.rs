@@ -380,7 +380,7 @@ impl State {
         // a text box and a text area the same whatever they hold.
         for (id, value) in &self.values {
             let id = NodeId(*id);
-            if self.doc.tag(id) != Some("select") {
+            if value == UNSET || self.doc.tag(id) != Some("select") {
                 continue;
             }
             for option in self.doc.descendants(id) {
@@ -421,6 +421,9 @@ impl Clock for VirtualClock {
         })
     }
 }
+
+/// What a field's value is after `form.reset()`: nothing written, so the page's own shows.
+pub const UNSET: &str = "\u{0}unset";
 
 /// What fields hold, as scripts and the agent left them.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -574,7 +577,8 @@ impl ScriptRuntime {
         });
     }
 
-    /// Values and checked states as scripts left them, for the session to keep.
+    /// Values and checked states as scripts left them, for the session to keep. A value of
+    /// [`UNSET`] says the field was reset.
     pub fn values(&self) -> FieldState {
         STATE.with(|s| {
             let b = s.borrow();

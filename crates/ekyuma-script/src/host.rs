@@ -543,7 +543,14 @@ fn dispatch(
             if let Some(token) = st.secret_fields.get(&n.0) {
                 return Ok(string(token));
             }
-            Ok(st.values.get(&n.0).map_or(JsValue::null(), |v| string(v)))
+            let written = st.values.get(&n.0).filter(|v| *v != crate::UNSET);
+            Ok(written.map_or(JsValue::null(), |v| string(v)))
+        }
+        "unsetvalue" => {
+            let n = node(args, 1, st)?;
+            st.values.insert(n.0, crate::UNSET.to_owned());
+            st.fields += 1;
+            Ok(JsValue::undefined())
         }
         "setvalue" => {
             let n = node(args, 1, st)?;

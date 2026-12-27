@@ -84,17 +84,19 @@
   text(HTMLInput, 'defaultValue', 'value');
   flag(HTMLInput, 'defaultChecked', 'checked');
   const isChecked = (el) => { const c = N('getchecked', el.__id); return c === null ? attr(el, 'checked') !== null : c; };
+  // A form and its fields find each other within their own tree, which may not be in the page yet.
+  const tree = (el) => { let r = el; while (r.parentNode) r = r.parentNode; return r; };
   // The other radios of a group give up their tick when one takes it.
   const owner = (el) => {
     const named = attr(el, 'form');
-    if (named !== null) { const f = g.document.getElementById(named); return f && f.localName === 'form' ? f : null; }
+    if (named !== null) { const f = tree(el).querySelectorAll('form').find((x) => attr(x, 'id') === named); return f || null; }
     return el.closest('form');
   };
   const group = (el) => {
     const name = attr(el, 'name');
     if (!name) return [];
     const form = owner(el);
-    return g.document.querySelectorAll('input').filter((o) => o !== el && inputType(o) === 'radio' && attr(o, 'name') === name && owner(o) === form);
+    return tree(el).querySelectorAll('input').filter((o) => o !== el && inputType(o) === 'radio' && attr(o, 'name') === name && owner(o) === form);
   };
   const setChecked = (el, on) => {
     N('setchecked', el.__id, !!on);
@@ -142,13 +144,29 @@
     const first = options.find((o) => attr(o, 'disabled') === null);
     return first ? [first] : [];
   };
+  // Several controls under one name, which for radios has the value of the ticked one.
+  const radios = (same) => {
+    const list = same.slice();
+    list.item = (i) => list[i] ?? null;
+    const radio = (x) => x.localName === 'input' && inputType(x) === 'radio';
+    Object.defineProperty(list, 'value', {
+      configurable: true,
+      get() { const on = same.find((x) => radio(x) && isChecked(x)); return on ? on.value : ''; },
+      set(v) { const to = same.find((x) => radio(x) && x.value === String(v)); if (to) setChecked(to, true); },
+    });
+    return list;
+  };
   const listOf = (items, extra) => {
     const list = items.slice();
     list.item = (i) => list[i] ?? null;
-    list.namedItem = (n) => list.find((x) => attr(x, 'id') === String(n) || attr(x, 'name') === String(n)) || null;
+    const named = (n) => {
+      const same = items.filter((x) => attr(x, 'id') === n || attr(x, 'name') === n);
+      return same.length > 1 ? radios(same) : same[0] || null;
+    };
+    list.namedItem = (n) => named(String(n));
     for (const x of items) {
       const n = attr(x, 'name') || attr(x, 'id');
-      if (n && !(n in list)) Object.defineProperty(list, n, { configurable: true, value: x });
+      if (n && !(n in list)) Object.defineProperty(list, n, { configurable: true, get: () => named(n) });
     }
     return Object.assign(list, extra);
   };
@@ -207,7 +225,7 @@
   define(HTMLForm, 'elements', {
     get() {
       const id = attr(this, 'id');
-      const all = g.document.querySelectorAll('input,select,textarea,button,fieldset,output,object');
+      const all = tree(this).querySelectorAll('input,select,textarea,button,fieldset,output,object');
       return listOf(all.filter((el) => (attr(el, 'form') === null ? el.closest('form') === this : attr(el, 'form') === id)));
     },
   });
@@ -220,9 +238,9 @@
       if (!this.dispatchEvent(ev)) return;
       for (const f of this.elements) {
         if (f.localName === 'input' && (f.type === 'checkbox' || f.type === 'radio')) N('setchecked', f.__id, attr(f, 'checked') !== null);
-        else if (f.localName === 'input') N('setvalue', f.__id, attr(f, 'value') ?? '');
-        else if (f.localName === 'textarea') N('setvalue', f.__id, f.textContent);
-        else if (f.localName === 'select') { const marked = f.querySelectorAll('option').filter((o) => attr(o, 'selected') !== null); const o = marked[marked.length - 1] || f.querySelector('option'); N('setvalue', f.__id, o ? optionValue(o) : ''); }
+        // Forgetting what was written, not writing the default over it: a hidden field's own
+        // value and a select's marked options show again.
+        else if (f.localName === 'input' || f.localName === 'textarea' || f.localName === 'select') N('unsetvalue', f.__id);
       }
     },
   });

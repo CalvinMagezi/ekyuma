@@ -87,6 +87,15 @@ pub(super) fn hide_placeholders(text: &str) -> String {
     out
 }
 
+/// A profile and label as a page sent them inside a form or an address: percent-encoded, with `+`
+/// for a space. Which characters get encoded differs between `URLSearchParams` and
+/// `encodeURIComponent`, so all of them are decoded.
+fn decoded(name: &str) -> String {
+    url::form_urlencoded::parse(name.as_bytes())
+        .next()
+        .map_or_else(String::new, |(k, _)| k.into_owned())
+}
+
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -141,10 +150,7 @@ impl<R: Resolve> SessionNet<'_, R> {
             let after = &rest[at + if encoded { OPEN_ENC.len() } else { OPEN.len() }..];
             let (name, remaining) = if encoded {
                 let end = after.find(CLOSE_ENC).ok_or("a broken secret placeholder")?;
-                (
-                    after[..end].replace("%2F", "/").replace("%2f", "/"),
-                    &after[end + CLOSE_ENC.len()..],
-                )
+                (decoded(&after[..end]), &after[end + CLOSE_ENC.len()..])
             } else {
                 let end = after.find(CLOSE).ok_or("a broken secret placeholder")?;
                 (after[..end].to_owned(), &after[end + CLOSE.len_utf8()..])
@@ -852,7 +858,12 @@ impl<R: Resolve> Session<R> {
             .map(|(k, _)| *k)
             .collect();
         for (id, t) in fields.text {
-            if !secret.contains(&id) {
+            if secret.contains(&id) {
+                continue;
+            }
+            if t == ekyuma_script::UNSET {
+                self.typed.remove(&id);
+            } else {
                 self.typed.insert(id, Value::Text(t));
             }
         }
@@ -935,6 +946,7 @@ impl<R: Resolve> Session<R> {
             return self.click_default(id);
         }
         self.feed_runtime();
+        let was_disabled = self.is_disabled(id);
         let (prevented, report) = self
             .with_runtime(|rt, net| {
                 let (prevented, mut r) = rt.click(id, net);
@@ -948,10 +960,18 @@ impl<R: Resolve> Session<R> {
         if navigated || self.epoch != epoch {
             return Ok(self.outcome(true));
         }
-        if prevented {
+        // A listener that disables what was clicked (a button that stops a second send) leaves it
+        // with nothing more to do: the click happened, so this is not the `disabled` refusal.
+        if prevented || (!was_disabled && self.is_disabled(id)) {
             return Ok(self.outcome(false));
         }
         self.activate(id)
+    }
+
+    fn is_disabled(&self, id: NodeId) -> bool {
+        self.page
+            .as_ref()
+            .is_some_and(|p| p.document.attr(id, "disabled").is_some())
     }
 
     /// What a click does when nothing cancelled it. A submit button sends its form the way a

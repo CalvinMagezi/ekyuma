@@ -554,3 +554,28 @@ document.querySelector('#go').addEventListener('click', async () => {
     );
     assert_eq!(posts(&log), 1);
 }
+
+#[test]
+fn a_redrawn_optional_code_box_does_not_ask_for_a_code() {
+    const DRAWN: &str = r#"<div id=r></div><script>
+const r = document.getElementById('r');
+const draw = (said) => {
+  r.innerHTML = '<form><input name=u><input type=password name=p><input name=otp><button>Sign in</button></form>' + said;
+  r.querySelector('form').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    await fetch('/session', { method: 'POST', body: new URLSearchParams(new FormData(ev.target)) });
+    draw('<p role=alert>Wrong password</p>');
+  });
+};
+draw('');
+</script>"#;
+    let (port, _) = app(|r: &Req| match r.method.as_str() {
+        "POST" => status("401 Unauthorized", "no"),
+        _ => page(DRAWN),
+    });
+    let mut s = with_login(port, true);
+    let url = format!("http://127.0.0.1:{port}/login");
+    let done = s.sign_in(Some("demo"), Some(&url)).unwrap();
+    assert_ne!(done.outcome, SignInOutcome::NeedsCode);
+    nothing_shows(&mut s);
+}

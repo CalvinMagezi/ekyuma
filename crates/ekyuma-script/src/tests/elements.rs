@@ -118,3 +118,28 @@ fn an_address_can_be_written_part_by_part() {
          1 false;https://example.com:8443/p?k=1#top;example.org 2 false ;a=1&a=2 1;"
     );
 }
+
+#[test]
+fn a_form_not_yet_in_the_page_still_knows_its_fields() {
+    let said = says(
+        "",
+        "const f = document.createElement('form');\
+         f.innerHTML = '<input name=q value=a><input type=radio name=g value=a><input type=radio name=g value=b checked>';\
+         say(f.elements.length, new URLSearchParams(new FormData(f)).toString());\
+         say(f.elements.g.value, f.elements.namedItem('g').length, f.elements.q.value);\
+         f.elements.g.value = 'a'; say(f.elements.g[0].checked, f.elements.g[1].checked, f.elements.g[0].form === f);",
+    );
+    assert_eq!(said, "3 q=a&g=b;b 2 a;true false true;");
+}
+
+#[test]
+fn reset_forgets_what_was_written() {
+    let said = says(
+        "<form id=f><input name=t value=a><input type=hidden id=h name=h><select id=s name=s multiple><option>a</option></select>\
+         <select id=m name=m><option>x</option><option selected>y</option></select></form>",
+        "$('f').elements.t.value = 'typed'; $('m').value = 'x'; $('f').reset();\
+         say($('f').elements.t.value, $('m').value, $('s').selectedIndex);\
+         $('h').value = '42'; say($('h').value, new URLSearchParams(new FormData($('f'))).toString());",
+    );
+    assert_eq!(said, "a y -1;42 t=a&h=42&m=y;");
+}

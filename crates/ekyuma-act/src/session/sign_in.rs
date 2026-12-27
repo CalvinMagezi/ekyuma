@@ -165,6 +165,16 @@ fn code_box(doc: &Document) -> bool {
     !code_boxes(doc).is_empty()
 }
 
+fn names_of(doc: &Document, boxes: &[NodeId]) -> Vec<String> {
+    boxes
+        .iter()
+        .map(|&n| {
+            let of = |a| lower(doc, n, a);
+            format!("{} {} {}", of("name"), of("id"), of("autocomplete"))
+        })
+        .collect()
+}
+
 /// The boxes for a one-time code. A box merely called `code` (a coupon) is one only if it takes
 /// digits.
 fn code_boxes(doc: &Document) -> Vec<NodeId> {
@@ -522,19 +532,19 @@ impl<R: Resolve> Session<R> {
         // Typing can redraw the box.
         let password = self.password_box()?.unwrap_or(password);
         let epoch = self.epoch;
-        let coded = code_boxes(self.document()?);
+        let coded = names_of(self.document()?, &code_boxes(self.document()?));
         self.send(password)?;
         self.answer(password, epoch, &coded, mark)
     }
 
     /// `password` is the box that was filled, on the document numbered `epoch`, and `coded` the
-    /// code boxes shown beside it. `mark` is how many requests had carried a password before this
+    /// names of the code boxes shown beside it. `mark` is how many requests had carried a password before this
     /// attempt.
     fn answer(
         &mut self,
         password: NodeId,
         epoch: u32,
-        coded: &[NodeId],
+        coded: &[String],
         mark: usize,
     ) -> Result<SignInOutcome, ActError> {
         let sent = self.clock.now_ms();
@@ -550,7 +560,9 @@ impl<R: Resolve> Session<R> {
             let new = if coded.is_empty() {
                 !code.is_empty()
             } else {
-                self.epoch == epoch && code.iter().any(|n| !coded.contains(n))
+                // By what they are called: a page that redraws its form has new boxes, not
+                // another code box.
+                self.epoch == epoch && names_of(doc, &code).iter().any(|n| !coded.contains(n))
             };
             if new || (!asks && !code.is_empty()) {
                 return Ok(SignInOutcome::NeedsCode);
