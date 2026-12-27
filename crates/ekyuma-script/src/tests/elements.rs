@@ -143,3 +143,44 @@ fn reset_forgets_what_was_written() {
     );
     assert_eq!(said, "a y -1;42 t=a&h=42&m=y;");
 }
+
+#[test]
+fn members_are_read_off_the_prototype_a_browser_has_them_on() {
+    let said = says(
+        "<div id=d><span>a</span>b<!--c--></div>",
+        "const get = (C, n) => Object.getOwnPropertyDescriptor(C.prototype, n).get;\
+         const d = $('d'); say(get(Node, 'parentNode').call(d) === document.body, get(Element, 'firstElementChild').call(d).tagName,\
+         get(Element, 'children').call(d).length, typeof get(HTMLElement, 'offsetWidth'), 'click' in Element.prototype,\
+         Element.prototype.querySelectorAll.call(d, 'span').length, document.children.length, 'adoptedStyleSheets' in Document.prototype);\
+         const t = d.childNodes[1]; t.appendData('cd'); const rest = t.splitText(1); say(t.data, rest.data, d.childNodes.length);\
+         rest.remove(); say(t.previousElementSibling.tagName, d.textContent);",
+    );
+    assert_eq!(said, "true SPAN 1 function false 1 1 true;b cd 4;SPAN ab;");
+}
+
+#[test]
+fn a_tree_is_walked_and_filtered() {
+    let said = says(
+        "<div id=d><p>a<b>b</b></p><ul><li>c</li></ul></div>",
+        "const d = $('d');\
+         const w = document.createTreeWalker(d, NodeFilter.SHOW_ELEMENT, { acceptNode: (n) => n.tagName === 'UL' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT });\
+         const seen = []; while (w.nextNode()) seen.push(w.currentNode.tagName); say(...seen);\
+         say(w.previousNode().tagName, w.parentNode().tagName, w.lastChild().tagName, String(w.previousSibling()), w.currentNode.tagName);\
+         const texts = document.createNodeIterator(d, NodeFilter.SHOW_TEXT); const read = []; let n;\
+         while ((n = texts.nextNode())) read.push(n.data); say(...read); say(texts.previousNode().data, texts.previousNode().data);",
+    );
+    assert_eq!(said, "P B;P DIV P null P;a b c;c b;");
+}
+
+#[test]
+fn a_selector_asks_what_the_fields_hold_now() {
+    let said = says(
+        "<form id=f><input type=checkbox id=c><input id=t placeholder=x><input id=d disabled>\
+         <select><option>a</option><option id=b>b</option></select></form>",
+        "const f = $('f'); const all = (s) => f.querySelectorAll(s).map((e) => e.id || e.tagName).join();\
+         say(all(':checked'), all(':placeholder-shown'), all(':disabled'));\
+         $('c').checked = true; $('t').value = 'y'; $('b').selected = true;\
+         say(all(':checked'), all(':placeholder-shown') === '', $('c').matches(':enabled:checked'), $('t').closest('form:has(> :checked)').id);",
+    );
+    assert_eq!(said, "OPTION t d;c,b true true f;");
+}

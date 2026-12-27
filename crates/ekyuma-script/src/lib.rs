@@ -12,6 +12,7 @@
 //! runtime per thread; a second one is refused.
 
 mod cache;
+mod cssom;
 mod hooks;
 mod host;
 mod modules;
@@ -37,6 +38,9 @@ use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
 const ELEMENTS: &str = include_str!("elements.js");
+const TREE: &str = include_str!("tree.js");
+const STREAMS: &str = include_str!("streams.js");
+const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
 /// Not run with the others: see `clone.js`.
 const IDB: &str = include_str!("idb.js");
@@ -51,7 +55,8 @@ const MAX_TEXT: usize = 200;
 /// An error report is cut longer than a console line: its stack is what says which function failed.
 const MAX_ERROR_TEXT: usize = 800;
 const MAX_SCRIPTS: usize = 1000;
-const MAX_SCRIPT_BYTES: usize = 2 * 1024 * 1024;
+// Real applications ship single bundles of several megabytes.
+const MAX_SCRIPT_BYTES: usize = 8 * 1024 * 1024;
 /// The most virtual time a module waits for answers before the page goes on without it.
 const MAX_MODULE_WAIT_MS: u32 = 120_000;
 
@@ -77,6 +82,28 @@ pub struct Config {
     pub layout: Option<Layout>,
     /// Service workers and caches.
     pub service: Service,
+    /// What `document.cookie` reads and writes. Without it a page has no cookies.
+    pub cookies: Option<PageCookies>,
+}
+
+/// The host's cookie jar, for one page.
+#[derive(Clone)]
+pub struct PageCookies {
+    /// The cookies a page at the address may read, as `document.cookie` writes them.
+    pub read: std::rc::Rc<ReadCookies>,
+    /// One write to `document.cookie`.
+    pub write: std::rc::Rc<WriteCookie>,
+}
+
+/// Given the page's address and clock.
+pub type ReadCookies = dyn Fn(&Url, i64) -> String;
+/// Given the page's address, the line written and the clock.
+pub type WriteCookie = dyn Fn(&Url, &str, i64);
+
+impl std::fmt::Debug for PageCookies {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PageCookies")
+    }
 }
 
 /// Every element's box.
@@ -182,6 +209,7 @@ impl Default for Config {
             history_from: String::new(),
             layout: None,
             service: Service::default(),
+            cookies: None,
         }
     }
 }
@@ -360,7 +388,7 @@ impl State {
                 return self.boxes.get(&node).cloned();
             }
             self.laid += cost;
-            self.boxes = (layout.lay_out)(&self.as_filled_in())?;
+            self.boxes = (layout.lay_out)(&self.as_filled_in().composed())?;
             self.boxes_of = Some(now);
         }
         // One that is not in the page, or is inside a `template`, is nowhere.
@@ -543,6 +571,9 @@ impl ScriptRuntime {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
@@ -787,7 +818,7 @@ impl ScriptRuntime {
                     }
                     Ok(r) if r.body.len() <= MAX_SCRIPT_BYTES => r.body,
                     Ok(_) => {
-                        self.note_error("a script is larger than 2 MB");
+                        self.note_error("a script is larger than 8 MB");
                         continue;
                     }
                     Err(e) => {
@@ -875,7 +906,10 @@ impl ScriptRuntime {
                 body: None,
                 form: None,
             }) {
-                Ok(r) if (200..300).contains(&r.status) && r.body.len() <= MAX_SCRIPT_BYTES * 8 => {
+                Ok(r)
+                    if (200..300).contains(&r.status)
+                        && r.body.len() <= modules::MAX_MODULE_BYTES =>
+                {
                     let mut k = u;
                     k.set_fragment(None);
                     (k.to_string(), r.body)

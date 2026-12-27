@@ -1,7 +1,9 @@
 //! Page scripts inside a session: starting a runtime for each page, sending it the agent's clicks and
 //! typing, and taking back what it did. Off unless the lane asked for scripts.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use ekyuma_connect::{
     Asker, CacheUse, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request,
@@ -11,8 +13,8 @@ use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
-    Config, FetchRequest, FetchResponse, HeldFile, Net, PageCall, PageEvent, Report, ScriptRuntime,
-    WsEvent,
+    Config, FetchRequest, FetchResponse, HeldFile, Net, PageCall, PageCookies, PageEvent, Report,
+    ScriptRuntime, WsEvent,
 };
 use ekyuma_snapshot::{Value, is_disabled};
 use url::Url;
@@ -41,12 +43,30 @@ const LISTEN_LOAD_MS: u32 = 300;
 /// Longest one `wait` may take.
 pub const MAX_WAIT_MS: u32 = 30_000;
 /// 2026-01-01T00:00:00Z: the page's `Date` starts here, plus the run clock.
-pub(super) const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
+pub(crate) const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
 
 /// The placeholder a page script reads from a field that holds a secret. The host swaps it for the
 /// real value only inside a request it has checked against the profile's origins.
 fn placeholder(profile: &str, label: &str, generation: u32) -> String {
     format!("\u{E000}secret:{profile}/{label}/{generation}\u{E001}")
+}
+
+/// The lane's jar as `document.cookie` sees it. The page's clock is in real time, the jar's counts
+/// from the start of the run.
+fn page_cookies(jar: &Rc<RefCell<CookieJar>>) -> PageCookies {
+    let since = |now: i64| u64::try_from(now - EPOCH_BASE_MS).unwrap_or(0);
+    let (read, write) = (Rc::clone(jar), Rc::clone(jar));
+    PageCookies {
+        read: Rc::new(move |url, now| {
+            read.try_borrow()
+                .map_or_else(|_| String::new(), |j| j.page_string(url, since(now)))
+        }),
+        write: Rc::new(move |url, line, now| {
+            if let Ok(mut j) = write.try_borrow_mut() {
+                j.keep_from_page(url, line, since(now));
+            }
+        }),
+    }
 }
 
 /// How a secret is written where a page put its placeholder.
@@ -65,7 +85,7 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     pub(super) door: &'a mut Door<R>,
     pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
-    jar: &'a mut CookieJar,
+    jar: &'a RefCell<CookieJar>,
     /// While a worker serves a page load: who asked for it (`Some(None)` for the agent).
     initiator: Option<Option<Origin>>,
     profiles: &'a HashMap<String, Profile>,
@@ -75,7 +95,7 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     lost: &'a mut Option<LinkDown>,
     secret_gen: u32,
     pub(super) page_url: Url,
-    sockets: &'a mut HashMap<u32, WebSocket>,
+    sockets: &'a mut HashMap<u32, Option<WebSocket>>,
     pub(super) workers: &'a mut Workers,
     /// How long the connection would have taken over the last request.
     took_ms: u32,
@@ -208,7 +228,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         }
         let ws = self.ws_open_impl(url, protocols)?;
         let protocol = ws.protocol().to_owned();
-        self.sockets.insert(id, ws);
+        self.sockets.insert(id, Some(ws));
         Ok(protocol)
     }
 
@@ -222,6 +242,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         let ws = self
             .sockets
             .get_mut(&id)
+            .and_then(Option::as_mut)
             .ok_or_else(|| "the WebSocket is closed".to_owned())?;
         let r = if binary {
             ws.send_binary(data)
@@ -236,7 +257,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
 
     fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
         if !self.workers.busy
-            && let Some(ws) = self.sockets.get_mut(&id)
+            && let Some(Some(ws)) = self.sockets.get_mut(&id)
         {
             ws.close(if code == 1005 { 1000 } else { code }, reason);
         }
@@ -250,18 +271,20 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         let mut out = Vec::new();
         let mut ids: Vec<u32> = self.sockets.keys().copied().collect();
         ids.sort_unstable();
+        // In a branch, the sockets open when it was made stayed with the run it came from.
+        ids.retain(|id| {
+            let left_behind = matches!(self.sockets.get(id), Some(None));
+            if left_behind {
+                self.sockets.remove(id);
+                out.push((*id, lost()));
+            }
+            !left_behind
+        });
         // A connection that goes takes its sockets with it.
         if self.door.link().network() == Network::Offline {
             for id in ids {
                 self.sockets.remove(&id);
-                out.push((
-                    id,
-                    WsEvent::Closed {
-                        code: 1006,
-                        reason: String::new(),
-                        clean: false,
-                    },
-                ));
+                out.push((id, lost()));
             }
             return out;
         }
@@ -275,7 +298,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             };
             passes -= 1;
             for id in &ids {
-                let Some(ws) = self.sockets.get_mut(id) else {
+                let Some(Some(ws)) = self.sockets.get_mut(id) else {
                     continue;
                 };
                 match ws.poll(self.door, self.clock, each) {
@@ -305,14 +328,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
                     Err(e) => {
                         self.sockets.remove(id);
                         out.push((*id, WsEvent::Failed(e.to_string())));
-                        out.push((
-                            *id,
-                            WsEvent::Closed {
-                                code: 1006,
-                                reason: String::new(),
-                                clean: false,
-                            },
-                        ));
+                        out.push((*id, lost()));
                     }
                 }
             }
@@ -499,7 +515,8 @@ impl<R: Resolve> SessionNet<'_, R> {
             (Mode::Navigate, None) => Asking::late_load(),
             _ => Asking::part(asker_origin),
         };
-        let mut lane = Lane::new(self.jar, asking);
+        let mut jar = self.jar.borrow_mut();
+        let mut lane = Lane::new(&mut jar, asking);
         let shown = redact_url(&url);
         let mut steps = Vec::new();
         let before = self.door.link().sent_bytes();
@@ -679,6 +696,15 @@ const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
 /// The shortest a console line the runtime has cut can be.
 const LONG_LINE: usize = 200;
 
+/// What a page hears of a socket whose connection is gone.
+fn lost() -> WsEvent {
+    WsEvent::Closed {
+        code: 1006,
+        reason: String::new(),
+        clean: false,
+    }
+}
+
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
 
@@ -691,7 +717,8 @@ impl<R: Resolve> SessionNet<'_, R> {
             .map_err(|_| "a bad address".to_owned())?;
         let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
         let mut headers = vec![("Origin".to_owned(), origin_string(&own))];
-        let lane = Lane::new(self.jar, Asking::part(own));
+        let mut jar = self.jar.borrow_mut();
+        let lane = Lane::new(&mut jar, Asking::part(own));
         if let Some(c) = lane.cookie_header(&http, Method::Get, self.clock.page_ms()) {
             headers.push(("Cookie".to_owned(), c));
         }
@@ -737,7 +764,7 @@ impl<R: Resolve> Session<R> {
             door: &mut self.door,
             clock: &*self.clock,
             log: &mut self.log,
-            jar: &mut self.jar,
+            jar: &self.jar,
             initiator: self.initiator.clone(),
             profiles: &self.profiles,
             uploads: &self.uploads,
@@ -894,6 +921,7 @@ impl<R: Resolve> Session<R> {
             history_length: self.history.len(),
             history_index: self.history.index(),
             history_state: self.history.state(),
+            cookies: Some(page_cookies(&self.jar)),
             ..Config::default()
         };
         let mut rt = match ScriptRuntime::new(page.document.clone(), page.url.clone(), cfg) {
@@ -980,7 +1008,8 @@ impl<R: Resolve> Session<R> {
         let Some(rt) = self.runtime.as_ref() else {
             return Ok(false);
         };
-        let doc = rt.with_document(|d| d.clone());
+        // Shadow trees are put where they show, so that the agent sees and can act on them.
+        let doc = rt.with_document(|d| d.composed());
         let fields = rt.values();
         if let Some(page) = self.page.as_mut() {
             page.document = doc;

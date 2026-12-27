@@ -504,6 +504,46 @@ fn a_field_in_a_disabled_fieldset_takes_no_typing() {
     assert!(matches!(refused, Err(ekyuma_act::ActError::Disabled)));
 }
 
+#[test]
+fn a_page_reads_its_cookies_but_not_the_ones_marked_http_only() {
+    let (port, log) = app(|req| match req.path.as_str() {
+        "/" => {
+            let body = "<p id=o></p><script>\
+                const o = document.getElementById('o');\
+                o.textContent = 'sees [' + document.cookie + '] ' + navigator.cookieEnabled;\
+                document.cookie = 'csrf=' + document.cookie.split('=')[1] + '-back; Path=/';\
+                fetch('/next').then(() => { o.textContent += ' then [' + document.cookie + ']'; });\
+                </script>";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\
+                 Set-Cookie: sid=CANARYSESSION; HttpOnly; Path=/\r\n\
+                 Set-Cookie: token=abc; Path=/\r\n\r\n{body}",
+                body.len()
+            )
+        }
+        _ => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\n\
+              Set-Cookie: late=1; Path=/\r\n\r\nok"
+            .to_owned(),
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("sees [token=abc] true"), "{snap}");
+    assert!(
+        snap.contains("then [token=abc; csrf=abc-back; late=1]"),
+        "{snap}"
+    );
+    assert!(!snap.contains("CANARY"), "{snap}");
+    let sent = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.path == "/next")
+        .map(|r| r.headers["cookie"].clone())
+        .unwrap();
+    assert_eq!(sent, "sid=CANARYSESSION; token=abc; csrf=abc-back");
+}
+
 /// What a developer looks for when a page misbehaves is all in one place, a server that is not
 /// there included.
 #[test]

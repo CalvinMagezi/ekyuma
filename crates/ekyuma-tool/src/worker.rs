@@ -3,12 +3,17 @@
 
 use crate::supervise::{Settings, is_lane, supervise};
 use crate::{Limits, TapeFile, serve_taped};
+use std::cell::Cell;
 use std::io::{BufReader, Write, stderr, stdin, stdout};
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::time::Duration;
 
 /// A host that gives a request 60 seconds still hears why this one failed.
 const MAX_REQUEST_SECS: u64 = 50;
+
+/// What a lane may hold on macOS, which enforces no cap of its own, when the host names none.
+const MAC_RESIDENT_MB: u64 = 2048;
 
 enum Parsed {
     Run {
@@ -16,6 +21,7 @@ enum Parsed {
         mem: Option<u64>,
         tape: Option<(bool, String)>,
         request: u64,
+        resident: Option<u64>,
     },
     Version,
 }
@@ -23,6 +29,7 @@ enum Parsed {
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let (mut cpu, mut mem, mut tape) = (None, None, None);
     let mut request = MAX_REQUEST_SECS;
+    let mut resident = cfg!(target_os = "macos").then_some(MAC_RESIDENT_MB);
     while let Some(a) = args.next() {
         if a == "--record" || a == "--replay" {
             let path = args.next().ok_or_else(|| format!("{a} needs a file"))?;
@@ -40,6 +47,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
             "--max-cpu-secs" => cpu = Some(number()?),
             "--max-memory-mb" => mem = Some(number()?),
             "--max-request-secs" => request = number()?,
+            "--max-resident-mb" => resident = Some(number()?),
             "--version" => return Ok(Parsed::Version),
             _ => return Err(format!("unknown argument {a}")),
         }
@@ -49,6 +57,7 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
         mem,
         tape,
         request,
+        resident,
     })
 }
 
@@ -84,9 +93,9 @@ const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 /// The stack the lane is served on, or `None` to stay on the caller's. The script engine reads,
 /// compiles and walks code by recursion, so nesting costs stack: 144 functions inside one another
 /// overflow the 8 MB a process starts with, and the process dies with no reply. Only the pages of a
-/// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`, as
-/// does the heap the C library sets aside for a second thread (64 MB with glibc). So a capped lane
-/// takes an eighth, and one capped too tightly to spare that keeps the stack it was started with.
+/// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`.
+/// So a capped lane takes an eighth, and one capped too tightly to spare that keeps the stack it was
+/// started with.
 fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
     let most: u64 = if cfg!(target_pointer_width = "64") {
         256
@@ -103,29 +112,33 @@ fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
 
 const ROOMY_CAP_MB: u64 = 512;
 
-/// Runs `work` on a thread with `bytes` of stack. Where the system will not start one, or none is
-/// asked for, it runs on the caller's. A panic answers 101, as it does on the main thread.
-fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8 + Sync) -> u8 {
+/// Runs `work` on a stack of `bytes`, on this same thread: the process must keep to one thread, or
+/// it cannot be copied to branch a run. Where the system will not give the stack, or none is asked
+/// for, it runs on the caller's. A panic answers 101, as it does on the main thread.
+fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8) -> u8 {
     let Some(bytes) = bytes else { return work() };
-    std::thread::scope(|scope| {
-        match std::thread::Builder::new()
-            .stack_size(bytes)
-            .spawn_scoped(scope, &work)
-        {
-            Ok(thread) => thread.join().unwrap_or(101),
-            Err(_) => work(),
-        }
-    })
+    let started = Cell::new(false);
+    let grown = std::panic::catch_unwind(AssertUnwindSafe(|| {
+        stacker::grow(bytes, || {
+            started.set(true);
+            work()
+        })
+    }));
+    match grown {
+        Ok(code) => code,
+        Err(_) if !started.get() => work(),
+        Err(_) => 101,
+    }
 }
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
-/// `[--max-cpu-secs N] [--max-memory-mb N] [--max-request-secs N] [--record FILE | --replay FILE]`
+/// `[--max-cpu-secs N] [--max-memory-mb N] [--max-request-secs N] [--max-resident-mb N] [--record FILE | --replay FILE]`
 /// or `--version`. The pages are read in a second process of this program, started with the same
 /// arguments, so a host must call this whenever the program is started that way. Exit code 2 means bad arguments or a
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
 /// code instead of exiting, so a host decides how to leave its own process.
 pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
-    let (cpu, mem, tape, request) = match parse_args(args) {
+    let (cpu, mem, tape, request, resident) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
             return 0;
@@ -135,7 +148,8 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
             mem,
             tape,
             request,
-        }) => (cpu, mem, tape, request),
+            resident,
+        }) => (cpu, mem, tape, request, resident),
         Err(m) => {
             eprintln!("ekyuma: {m}");
             return 2;
@@ -151,6 +165,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
             restart: tape.is_none(),
             max_line: Limits::default().max_line,
             max_init_line: Limits::default().max_init_line,
+            max_resident_mb: resident,
         };
         if let Some(code) = supervise(settings) {
             return code;
@@ -164,13 +179,17 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         // Not `eprintln!`: it panics when nobody reads, and a panic in here ends the process.
         let _ = writeln!(stderr(), "ekyuma: internal fault at {place}");
     }));
-    let code = on_stack(stack_bytes(mem), || lane(tape.as_ref()));
+    let limits = Limits {
+        max_request: Duration::from_secs(request),
+        ..Limits::default()
+    };
+    let code = on_stack(stack_bytes(mem), || lane(tape.as_ref(), limits));
     // The host that called this may have its own.
     std::panic::set_hook(before);
     code
 }
 
-fn lane(tape: Option<&(bool, String)>) -> u8 {
+fn lane(tape: Option<&(bool, String)>, limits: Limits) -> u8 {
     let tape = match tape {
         Some((true, path)) => TapeFile::record(Path::new(path)).map(Some),
         Some((false, path)) => TapeFile::replay(Path::new(path)).map(Some),
@@ -186,7 +205,7 @@ fn lane(tape: Option<&(bool, String)>) -> u8 {
     match serve_taped(
         BufReader::new(stdin().lock()),
         stdout().lock(),
-        Limits::default(),
+        limits,
         tape,
     ) {
         Ok(()) => 0,

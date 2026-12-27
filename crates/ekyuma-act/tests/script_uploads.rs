@@ -50,6 +50,7 @@ const PAGE: &str = r#"<form id=f onsubmit="return false"><label>CV <input type=f
     try { got.push(new Blob([kept]).size); } catch (e) { got.push(e.name); }
     try { got.push(kept.slice(0, 1).size); } catch (e) { got.push(e.name); }
     try { await fetch(to, { method: 'POST', body: kept }); got.push('sent raw'); } catch (e) { got.push(e.name); }
+    try { got.push(structuredClone(kept).size); } catch (e) { got.push(e.name); }
     const reader = new FileReader();
     reader.onerror = () => { got.push(reader.error.name); say(got.join(' ')); };
     reader.onload = () => { got.push(reader.result); say(got.join(' ')); };
@@ -167,7 +168,7 @@ fn a_script_cannot_read_the_file_or_send_it_bare() {
     let after = click(&mut s, "Peek");
     assert!(
         after.contains(
-            "NotReadableError NotReadableError NotReadableError TypeError NotReadableError"
+            "NotReadableError NotReadableError NotReadableError TypeError DataCloneError NotReadableError"
         ),
         "{after}"
     );

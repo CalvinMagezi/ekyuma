@@ -80,6 +80,9 @@ fn site() -> String {
             let request = String::from_utf8_lossy(&request[..n]).into_owned();
             let body = match request.split(' ').nth(1) {
                 Some("/hang") => "<script>/(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
+                // Takes memory and keeps it, long enough to be looked at.
+                Some("/hoard") => "<script>var s = 'x'; for (var i = 0; i < 28; i++) s += s; s.charCodeAt(0); /(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
+                Some("/keep") => "<script>var s = 'x'; for (var i = 0; i < 28; i++) s += s; s.charCodeAt(0);</script>".to_owned(),
                 Some("/memory") => "<script>'x'.repeat(2 ** 31)</script>".to_owned(),
                 Some("/deep") => format!(
                     "<script>var x = {}1{};</script>",
@@ -130,6 +133,20 @@ fn a_page_that_runs_out_of_memory_costs_the_page_and_not_the_run() {
     w.assert_works(&base);
 }
 
+/// For a system that caps nothing itself, the lane is watched from outside.
+#[test]
+fn a_page_that_holds_too_much_memory_is_stopped() {
+    let base = site();
+    let mut w = Worker::start(&["--max-resident-mb", "200"]);
+    w.init(&base);
+    // One that never answers, and one that answers at once and keeps what it took.
+    for page in ["/hoard", "/keep"] {
+        let r = w.open(&format!("{base}{page}"));
+        assert_refused(&r, "page_crashed", "memory");
+        w.assert_works(&base);
+    }
+}
+
 #[test]
 fn a_page_that_never_finishes_is_stopped_and_only_so_often() {
     let base = site();
@@ -159,6 +176,34 @@ fn a_run_whose_lane_has_gone_still_closes() {
     let r = w.call(json!({"id": 9, "op": "close"}));
     assert_eq!(r, json!({"id": 9, "ok": true, "result": {}}));
     assert!(w.child.wait().unwrap().success());
+}
+
+/// The same pages in a branch cost that branch and nothing else.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_page_that_ends_or_holds_a_branch_costs_only_that_branch() {
+    let base = site();
+    let mut w = Worker::start(&["--max-request-secs", "5"]);
+    w.init(&base);
+    w.assert_works(&base);
+    let r = w.call(json!({"id": 3, "op": "fork", "count": 3}));
+    assert_eq!(r["ok"], true, "{r}");
+    for (branch, page) in [("b1", "/deep"), ("b2", "/hang")] {
+        let url = format!("{base}{page}");
+        let r = w.call(json!({"id": "o", "op": "open", "url": url, "branch": branch}));
+        assert_refused(&r, "branch_gone", "the branch stopped");
+    }
+    for branch in [json!("b3"), Value::Null] {
+        let mut look = json!({"id": 4, "op": "snapshot"});
+        if !branch.is_null() {
+            look["branch"] = branch;
+        }
+        let r = w.call(look);
+        assert!(
+            r["result"]["text"].as_str().unwrap().contains("fine"),
+            "{r}"
+        );
+    }
 }
 
 /// A page that ends the lane must not hand out another three tries at a login.

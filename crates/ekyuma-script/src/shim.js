@@ -99,7 +99,19 @@ class EventTarget {
     dispatchEvent(ev) {
       ev.__target = this;
       const path = [];
-      for (let n = this; n; n = n.parentNode) path.push(n);
+      // Out of a shadow tree and into its host, for events that may leave: the browser's own, and
+      // those made `composed`.
+      const leaves = ev instanceof UIEvent || ev.composed;
+      // A light child that a slot shows is on its way to its host through the shadow tree, which it
+      // therefore leaves whatever the event is.
+      let slotted = 0;
+      for (let n = this; n;) {
+        path.push(n);
+        const slot = slotOf(n);
+        if (slot) { slotted++; n = slot; } else if (n.parentNode) n = n.parentNode;
+        else if (n.__host && (leaves || slotted-- > 0)) n = n.__host;
+        else n = null;
+      }
       if (path[path.length - 1] === document) path.push(g);
       ev.__path = path;
       // A tick box is ticked, and a label passes the click on, around the listeners.
@@ -242,7 +254,7 @@ class EventTarget {
     get previousElementSibling() { let n = this.previousSibling; while (n && n.nodeType !== 1) n = n.previousSibling; return n; }
     get childElementCount() { return this.children.length; }
     get ownerDocument() { return document; }
-    get isConnected() { for (let n = this; n; n = n.parentNode) if (n === document) return true; return false; }
+    get isConnected() { for (let n = this; n; n = n.parentNode || n.__host) if (n === document) return true; return false; }
     get textContent() { return this.nodeType === 3 || this.nodeType === 8 ? N('data', this.__id) : N('text', this.__id); }
     set textContent(v) { N('settext', this.__id, v == null ? '' : String(v)); }
     get nodeValue() { return this.nodeType === 3 || this.nodeType === 8 ? N('data', this.__id) : null; }
@@ -256,7 +268,7 @@ class EventTarget {
     contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }
     hasChildNodes() { return this.firstChild !== null; }
     cloneNode(deep) { return wrap(N('clone', this.__id, !!deep)); }
-    getRootNode() { let n = this; while (n.parentNode) n = n.parentNode; return n; }
+    getRootNode(o) { let n = this; while (n.parentNode || (o && o.composed && n.__host)) n = n.parentNode || n.__host; return n; }
     append(...xs) { for (const x of xs) this.appendChild(typeof x === 'object' ? x : document.createTextNode(String(x))); }
     prepend(...xs) { const f = this.firstChild; for (const x of xs) this.insertBefore(typeof x === 'object' ? x : document.createTextNode(String(x)), f); }
     before(...xs) { const p = this.parentNode; if (p) for (const x of xs) p.insertBefore(typeof x === 'object' ? x : document.createTextNode(String(x)), this); }
@@ -329,6 +341,7 @@ class EventTarget {
   // Where an element is, when the host lays pages out. Without that there is no answer, and
   // everything measures zero.
   function boxOf(el) {
+    g.__flushStyles();
     const b = N('box', el.__id);
     return b === null ? null : { shown: b[0], x: b[1], y: b[2], width: b[3], height: b[4], left: b[5], top: b[6], offsetWidth: b[7], offsetHeight: b[8], clientWidth: b[9], clientHeight: b[10], scrollWidth: b[11], scrollHeight: b[12], display: b[13], visible: b[14], position: b[15] };
   }
@@ -437,8 +450,8 @@ class EventTarget {
     get title() { const t = wrap(N('qs', 0, 'title', true)[0] ?? -1); return t ? t.textContent.trim().replace(/\s+/g, ' ') : ''; }
     set title(v) { let t = wrap(N('qs', 0, 'title', true)[0] ?? -1); if (!t) { t = this.createElement('title'); const h = this.head; if (h) h.appendChild(t); } t.textContent = String(v); }
     get readyState() { return state; }
-    get cookie() { return ''; }
-    set cookie(_v) {}
+    get cookie() { return N('cookieget'); }
+    set cookie(v) { N('cookieset', String(v)); }
     get URL() { return g.location.href; }
     get location() { return g.location; }
     get defaultView() { return g; }
@@ -644,6 +657,38 @@ class EventTarget {
   class DocumentFragment extends Node {
     getElementById(i) { return this.querySelectorAll('[id]').find((e) => e.id === String(i)) || null; }
   }
+  // A host's shadow tree. It has no parent: events and `isConnected` go on through `host`.
+  const shadows = new WeakMap();
+  // The slot that shows `n`, a child of a shadow host.
+  const slotOf = (n) => {
+    const root = n.parentNode && shadows.get(n.parentNode);
+    if (!root || (n.nodeType !== 1 && n.nodeType !== 3)) return null;
+    const name = n.nodeType === 1 ? n.getAttribute('slot') || '' : '';
+    return root.querySelectorAll('slot').find((s) => (s.getAttribute('name') || '') === name) || null;
+  };
+  class ShadowRoot extends DocumentFragment {
+    get host() { return this.__host; }
+    get mode() { return this.__mode; }
+    get innerHTML() { return this.childNodes.map((c) => (c.nodeType === 1 ? c.outerHTML : c.nodeType === 8 ? '<!--' + c.data + '-->' : c.data.replace(/&/g, '&amp;').replace(/</g, '&lt;'))).join(''); }
+    set innerHTML(v) { N('setinner', this.__id, String(v)); }
+    get activeElement() { return null; }
+  }
+  Object.defineProperty(Element.prototype, 'attachShadow', {
+    configurable: true,
+    writable: true,
+    value(init) {
+      const mode = init && init.mode;
+      if (mode !== 'open' && mode !== 'closed') throw new TypeError('A shadow root is open or closed');
+      const id = N('shadow', this.__id);
+      const root = Object.create(ShadowRoot.prototype);
+      for (const [name, value] of Object.entries({ __id: id, __host: this, __mode: mode })) Object.defineProperty(root, name, { value });
+      cache.set(id, root);
+      shadows.set(this, root);
+      return root;
+    },
+  });
+  Object.defineProperty(Element.prototype, 'shadowRoot', { configurable: true, enumerable: true, get() { const r = shadows.get(this); return r && r.mode === 'open' ? r : null; } });
+  g.ShadowRoot = ShadowRoot;
   class PointerEvent extends MouseEvent {}
   class DOMException extends Error {
     constructor(m, n) { super(m); this.name = n || 'Error'; this.code = 0; }
@@ -667,7 +712,7 @@ class EventTarget {
     constructor(parts, name, o) { super(parts, o); this.name = String(name); this.lastModified = (o && o.lastModified) || 0; }
   }
   class HostFile extends File {
-    constructor(label, name, type, size) { super([], name, { type }); held.set(this, label); Object.defineProperty(this, '__size', { value: size }); }
+    constructor(label, name, type, size) { super([], name, { type }); held.set(this, label); Object.defineProperty(this, '__size', { value: size }); Object.defineProperty(this, '__held', { value: true }); }
     get size() { return this.__size; }
     text() { return Promise.reject(unreadable()); }
     arrayBuffer() { return Promise.reject(unreadable()); }
@@ -737,7 +782,6 @@ class EventTarget {
     parseFromString(s) { const d = g.document.createElement('div'); d.innerHTML = String(s); return { body: d, documentElement: d, querySelector: (q) => d.querySelector(q), querySelectorAll: (q) => d.querySelectorAll(q) }; }
   }
   const stream = (name) => ({ [name]: class { constructor() { throw new TypeError(name + ' is not available'); } } })[name];
-  g.ReadableStream = stream('ReadableStream'); g.WritableStream = stream('WritableStream'); g.TransformStream = stream('TransformStream');
   g.CompressionStream = stream('CompressionStream'); g.DecompressionStream = stream('DecompressionStream');
   g.WebAssembly = { Module: class Module { constructor() { throw new g.WebAssembly.CompileError('WebAssembly is not available'); } }, Instance: class Instance {}, CompileError: class CompileError extends Error {}, RuntimeError: class RuntimeError extends Error {}, LinkError: class LinkError extends Error {}, compile() { return Promise.reject(new g.WebAssembly.CompileError('WebAssembly is not available')); }, instantiate() { return Promise.reject(new g.WebAssembly.CompileError('WebAssembly is not available')); }, validate: () => false };
   g.Image = function Image() { return g.document.createElement('img'); };
@@ -866,7 +910,7 @@ class EventTarget {
     forward() { N('go', 1); },
     go(n) { N('go', Number(n) || 0); },
   };
-  g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: N('online'), cookieEnabled: false, webdriver: false };
+  g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: N('online'), cookieEnabled: N('cookies'), webdriver: false };
   // The window is one desktop screen that never changes, so a media query has one answer for the
   // whole run. An answer is true, false, or null for a question not known here, which never matches,
   // negated or not.
@@ -1150,8 +1194,6 @@ class EventTarget {
     defd('links', { get() { return D.querySelectorAll('a[href],area[href]'); } });
     defd('images', { get() { return D.querySelectorAll('img'); } });
     defd('scripts', { get() { return D.querySelectorAll('script'); } });
-    defd('styleSheets', { get() { return []; } });
-    defd('adoptedStyleSheets', { get() { return []; }, set() {} });
     defd('fonts', { get() { return { ready: Promise.resolve(), status: 'loaded', load() { return Promise.resolve([]); }, check() { return true; }, addEventListener() {}, removeEventListener() {}, forEach() {} }; } });
     if (!D.getElementsByName) D.getElementsByName = (n) => D.querySelectorAll('[name="' + String(n).replace(/"/g, '') + '"]');
     if (!D.elementsFromPoint) D.elementsFromPoint = () => [];
@@ -1269,7 +1311,10 @@ class EventTarget {
       init = init || {};
       // Bytes are read back as the text they came from: bodies here are text.
       if (held.has(body)) throw unreadable();
-      this.__body = body == null ? '' : body && body.__t !== undefined ? body.__t
+      const given = body != null && body.__t === undefined && g.ReadableStream && body instanceof g.ReadableStream;
+      if (given) Object.defineProperty(this, '__given', { value: body, configurable: true });
+      if (given) Object.defineProperty(this, '__stream', { value: body, writable: true });
+      this.__body = body == null || given ? '' : body && body.__t !== undefined ? body.__t
         : body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new g.TextDecoder().decode(body) : String(body);
       this.status = init.status === undefined ? 200 : init.status;
       if (this.status !== 0 && !(this.status >= 101 && this.status <= 599)) throw new RangeError('A response status is between 200 and 599');
@@ -1281,37 +1326,52 @@ class EventTarget {
       this.type = 'default';
       this.bodyUsed = false;
     }
-    // Enough of a stream for code that reads one: the whole body in one piece.
+    // The whole body in one piece, however it is read. Reading any of it uses it up.
     get body() {
+      if (this.__stream) return this.__stream;
       if (this.__body === '') return null;
       const whole = this.__body;
-      let done = false;
-      return {
-        __t: whole,
-        getReader: () => ({
-          read: () => {
-            this.bodyUsed = true;
-            if (done) return Promise.resolve({ done: true, value: undefined });
-            done = true;
-            return Promise.resolve({ done: false, value: new g.TextEncoder().encode(whole) });
-          },
-          cancel: () => Promise.resolve(),
-          releaseLock() {},
-        }),
-      };
+      const stream = new g.ReadableStream({
+        pull: (c) => {
+          this.bodyUsed = true;
+          c.enqueue(new g.TextEncoder().encode(whole));
+          c.close();
+        },
+      }, { highWaterMark: 0 });
+      Object.defineProperty(stream, '__t', { value: whole });
+      Object.defineProperty(this, '__stream', { value: stream, writable: true });
+      return stream;
     }
     // A body is read once, as in a browser: a worker that forgets to `clone` fails here too.
     text() {
       if (this.bodyUsed) return Promise.reject(new TypeError('The body was already used'));
       this.bodyUsed = true;
-      return Promise.resolve(this.__body);
+      if (!this.__given) return Promise.resolve(this.__body);
+      // Made from a stream the page wrote: read it to its end.
+      const reader = this.__given.getReader();
+      const decoder = new g.TextDecoder();
+      let whole = '';
+      const more = () => reader.read().then(({ value, done }) => {
+        if (done) return whole + decoder.decode();
+        whole += typeof value === 'string' ? value : decoder.decode(value, { stream: true });
+        return more();
+      });
+      return more();
     }
     json() { return this.text().then((t) => JSON.parse(t)); }
     arrayBuffer() { return this.text().then((t) => new g.TextEncoder().encode(t).buffer); }
     blob() { return this.text().then((t) => new g.Blob([t], { type: this.headers.get('content-type') || '' })); }
     clone() {
       if (this.bodyUsed) throw new TypeError('A used response cannot be cloned');
-      const r = new Response(this.__body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
+      let body = this.__body;
+      if (this.__given) {
+        // One stream cannot be read twice: each gets a branch of it.
+        const [mine, theirs] = this.__given.tee();
+        Object.defineProperty(this, '__given', { value: mine, configurable: true });
+        this.__stream = mine;
+        body = theirs;
+      }
+      const r = new Response(body, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
       r.type = this.type;
       r.redirected = this.redirected;
       return r;
@@ -1599,21 +1659,30 @@ class EventTarget {
   };
   g.TextDecoder = class TextDecoder {
     constructor(label) { this.encoding = String(label || 'utf-8').toLowerCase(); }
-    decode(buf) {
-      if (buf === undefined) return '';
-      const b = buf instanceof Uint8Array ? buf : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
-      let out = '';
-      for (let i = 0; i < b.length;) {
+    decode(buf, options) {
+      let b = buf === undefined ? new Uint8Array(0) : buf instanceof Uint8Array ? buf : new Uint8Array(buf.buffer || buf, buf.byteOffset || 0, buf.byteLength);
+      // With `stream`, a character cut in two waits for the rest of itself.
+      if (this.__rest) { const whole = new Uint8Array(this.__rest.length + b.length); whole.set(this.__rest); whole.set(b, this.__rest.length); b = whole; this.__rest = null; }
+      let end = b.length;
+      if (options && options.stream) {
+        let at = end - 1;
+        while (at >= 0 && at > end - 4 && (b[at] & 0xc0) === 0x80) at -= 1;
+        const lead = at >= 0 ? b[at] : 0;
+        const need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : lead >= 0xc0 ? 2 : 1;
+        if (end - at < need) { this.__rest = b.slice(at); end = at; }
+      }
+      const out = [];
+      for (let i = 0; i < end;) {
         const c = b[i++];
         let cp;
         if (c < 0x80) cp = c;
-        else if (c >= 0xc0 && c < 0xe0 && i < b.length) cp = ((c & 31) << 6) | (b[i++] & 63);
-        else if (c >= 0xe0 && c < 0xf0 && i + 1 < b.length) { cp = ((c & 15) << 12) | ((b[i] & 63) << 6) | (b[i + 1] & 63); i += 2; }
-        else if (c >= 0xf0 && i + 2 < b.length) { cp = ((c & 7) << 18) | ((b[i] & 63) << 12) | ((b[i + 1] & 63) << 6) | (b[i + 2] & 63); i += 3; }
+        else if (c >= 0xc0 && c < 0xe0 && i < end) cp = ((c & 31) << 6) | (b[i++] & 63);
+        else if (c >= 0xe0 && c < 0xf0 && i + 1 < end) { cp = ((c & 15) << 12) | ((b[i] & 63) << 6) | (b[i + 1] & 63); i += 2; }
+        else if (c >= 0xf0 && i + 2 < end) { cp = ((c & 7) << 18) | ((b[i] & 63) << 12) | ((b[i + 1] & 63) << 6) | (b[i + 2] & 63); i += 3; }
         else cp = 0xfffd;
-        out += String.fromCodePoint(cp);
+        out.push(String.fromCodePoint(cp));
       }
-      return out;
+      return out.join('');
     }
   };
   const B64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';

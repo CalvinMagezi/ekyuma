@@ -417,14 +417,18 @@ impl Document {
     /// `innerHTML = ...`: parse `html` as a fragment in the context of this element and replace
     /// its children with the result.
     pub fn set_inner_html(&mut self, id: NodeId, html: &str) -> Result<(), EditError> {
-        let Some(el) = self.element(id) else {
+        // A shadow root reads markup as its host would.
+        let Some(el) = self.element(self.shadow_host(id).unwrap_or(id)) else {
             return Err(EditError::BadParent);
         };
         if crate::parse::estimated_depth(html) > MAX_DEPTH {
             return Err(EditError::TooDeep);
         }
         let context = el.name.clone();
-        let into = el.template_contents.unwrap_or(id);
+        let into = match self.shadow_host(id) {
+            Some(_) => id,
+            None => el.template_contents.unwrap_or(id),
+        };
         let parsed =
             parse_fragment(new_sink(), Default::default(), context, Vec::new(), false).one(html);
         // The fragment parser puts everything under one `html` element child of the document.

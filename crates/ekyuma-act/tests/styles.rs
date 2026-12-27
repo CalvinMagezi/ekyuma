@@ -182,3 +182,70 @@ fn what_the_agent_ticks_is_measured() {
     let after = s.snapshot(10_000).unwrap();
     assert!(after.contains("menu 50"), "{after}");
 }
+
+#[test]
+fn what_a_script_writes_into_a_sheet_hides_too() {
+    let (port, _log) = app(|_| {
+        page(
+            "<div class=a>Inserted away</div><div class=b>Adopted away</div><div>Kept</div><script>\
+             const tag = document.head.appendChild(document.createElement('style'));\
+             tag.sheet.insertRule('.a { display: none }');\
+             const made = new CSSStyleSheet(); made.replaceSync('.b { display: none }');\
+             document.adoptedStyleSheets = [made];\
+             </script>",
+        )
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    for hidden in ["Inserted away", "Adopted away"] {
+        assert!(line(&snap, hidden).contains(" hidden"), "{snap}");
+    }
+    assert!(!line(&snap, "Kept").contains(" hidden"), "{snap}");
+}
+
+#[test]
+fn a_shadow_trees_styles_stay_in_it_and_its_host_and_slots_are_styled() {
+    let (port, log) = app(|r| match r.method.as_str() {
+        "POST" => page("<h1>Sent</h1>"),
+        _ => page(
+            "<p>Page paragraph</p><div id=a><i>Slotted off</i><b>Slotted on</b></div><div id=shut></div>\
+             <form method=post action=/send><input type=hidden name=a value=1><div id=inner></div><button>Buy</button></form>\
+             <script>\
+             const open = (id, html) => { const r = document.getElementById(id).attachShadow({ mode: 'open' }); r.innerHTML = html; return r; };\
+             const root = open('a', '<style>p { display: none } ::slotted(i) { display: none }</style><p>Inner paragraph</p><slot></slot>');\
+             const sheet = new CSSStyleSheet(); sheet.replaceSync(':host(:not([open])) { display: none }');\
+             open('shut', '<h2>Closed dialog</h2>').adoptedStyleSheets = [sheet];\
+             open('inner', '<input name=internal value=x><p>Kept paragraph</p>');\
+             </script>",
+        ),
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    for hidden in ["Inner paragraph", "Slotted off", "Closed dialog"] {
+        assert!(line(&snap, hidden).contains(" hidden"), "{snap}");
+    }
+    for shown in [
+        "Page paragraph",
+        "Slotted on",
+        "Kept paragraph",
+        "button \"Buy\"",
+    ] {
+        assert!(!line(&snap, shown).contains(" hidden"), "{snap}");
+    }
+    // A form does not take the fields a shadow tree inside it has.
+    s.act(Action::Click {
+        reference: reference(&snap, "button \"Buy\""),
+    })
+    .unwrap();
+    let posted = log
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "POST")
+        .cloned();
+    assert_eq!(posted.expect("the form was sent").body, "a=1");
+}
