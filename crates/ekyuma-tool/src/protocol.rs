@@ -63,6 +63,10 @@ pub enum Op {
         #[serde(default)]
         full_page: bool,
     },
+    /// A file the run kept, in base64. `file` is its number from a `downloads` list in a reply.
+    Download {
+        file: usize,
+    },
     /// Sign in with a profile's `user` and `pass` in one step: find the form, fill it, send it and
     /// say how the site answered. `url` is the sign-in page, when the lane is not already on it.
     SignIn {
@@ -101,6 +105,18 @@ pub struct PolicySpec {
     /// Run page scripts. Off by default: a host that never sends this sees what it saw before scripts existed.
     #[serde(default)]
     pub scripts: bool,
+    /// Keep files the run is handed (a PDF, a CSV export) for the `download` op. Off when left
+    /// out: an answer that is not a page is then an error, as before.
+    pub downloads: Option<DownloadSpec>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct DownloadSpec {
+    /// All files together. 10 MiB when left out, never over 16 MiB.
+    pub max_bytes: Option<u64>,
+    /// 10 when left out, never over 100.
+    pub max_files: Option<usize>,
 }
 
 #[derive(Debug, Deserialize, Clone, Copy)]
