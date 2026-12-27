@@ -308,16 +308,32 @@ class EventTarget {
   };
   const BOOL_ATTRS = ['disabled', 'hidden', 'readonly:readOnly', 'required', 'multiple', 'selected', 'autofocus', 'open', 'checked:defaultChecked', 'async', 'defer'];
 
+  // The CSS properties a page may ask about with `'transform' in el.style`, and what a few of them
+  // are when nothing sets them. Animation and slider libraries choose what to do from both.
+  const kebab = (k) => k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase()).replace(/^(webkit|moz|ms)-/, '-$1-');
+  const INITIAL = {
+    'align-content': 'normal', 'align-items': 'normal', 'align-self': 'auto', 'animation': '', 'animation-delay': '0s', 'animation-duration': '0s', 'animation-name': 'none', 'background': '', 'background-color': 'rgba(0, 0, 0, 0)', 'background-image': 'none', 'background-position': '0% 0%', 'background-size': 'auto',
+    'border': '', 'border-bottom-width': '0px', 'border-color': '', 'border-left-width': '0px', 'border-radius': '0px', 'border-right-width': '0px', 'border-style': '', 'border-top-width': '0px', 'border-width': '', 'bottom': 'auto', 'box-shadow': 'none', 'box-sizing': 'content-box', 'clip': 'auto', 'clip-path': 'none', 'color': 'rgb(0, 0, 0)', 'column-gap': 'normal', 'cursor': 'auto', 'direction': 'ltr', 'display': '',
+    'filter': 'none', 'flex': '', 'flex-basis': 'auto', 'flex-direction': 'row', 'flex-grow': '0', 'flex-shrink': '1', 'flex-wrap': 'nowrap', 'float': 'none', 'font': '', 'font-family': 'serif', 'font-size': '16px', 'font-style': 'normal', 'font-weight': '400', 'gap': 'normal', 'grid': '', 'grid-template-columns': 'none', 'height': 'auto', 'justify-content': 'normal', 'left': 'auto', 'letter-spacing': 'normal', 'line-height': 'normal',
+    'margin': '', 'margin-bottom': '0px', 'margin-left': '0px', 'margin-right': '0px', 'margin-top': '0px', 'max-height': 'none', 'max-width': 'none', 'min-height': '0px', 'min-width': '0px', 'object-fit': 'fill', 'opacity': '1', 'order': '0', 'outline': '', 'overflow': 'visible', 'overflow-x': 'visible', 'overflow-y': 'visible', 'padding': '', 'padding-bottom': '0px', 'padding-left': '0px', 'padding-right': '0px', 'padding-top': '0px',
+    'perspective': 'none', 'pointer-events': 'auto', 'position': '', 'right': 'auto', 'rotate': 'none', 'row-gap': 'normal', 'scale': 'none', 'scroll-behavior': 'auto', 'scroll-snap-type': 'none', 'text-align': 'start', 'text-decoration': '', 'text-overflow': 'clip', 'text-transform': 'none', 'top': 'auto', 'touch-action': 'auto', 'transform': 'none', 'transform-origin': '50% 50% 0px', 'transform-style': 'flat',
+    'transition': 'all', 'transition-delay': '0s', 'transition-duration': '0s', 'translate': 'none', 'user-select': 'auto', 'vertical-align': 'baseline', 'visibility': '', 'white-space': 'normal', 'width': 'auto', 'will-change': 'auto', 'word-break': 'normal', 'z-index': 'auto', 'zoom': '1',
+  };
+  // Properties with no one initial value worth answering with, which `in` must still know.
+  const MORE = new Set(('animation-timing-function aspect-ratio backdrop-filter backface-visibility background-clip border-bottom-left-radius border-bottom-right-radius border-top-left-radius border-top-right-radius caret-color contain container content fill inset isolation mask mix-blend-mode object-position offset overscroll-behavior place-items resize stroke table-layout text-indent text-shadow transition-property transition-timing-function writing-mode '
+    + '-webkit-transform -webkit-transition -webkit-animation -webkit-filter -webkit-backface-visibility -webkit-perspective -webkit-transform-origin').split(' '));
+  const isProperty = (k) => typeof k === 'string' && (k === 'cssFloat' || MORE.has(kebab(k)) || Object.prototype.hasOwnProperty.call(INITIAL, kebab(k)));
   function styleProxy(el) {
     const read = () => { const m = new Map(); for (const part of (N('attr', el.__id, 'style') || '').split(';')) { const i = part.indexOf(':'); if (i > 0) m.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim()); } return m; };
     const write = (m) => { const s = [...m].map(([k, v]) => k + ': ' + v + ';').join(' '); if (s) N('setattr', el.__id, 'style', s); else N('rmattr', el.__id, 'style'); };
-    const kebab = (k) => k.replace(/[A-Z]/g, (c) => '-' + c.toLowerCase());
     return new Proxy({}, {
+      has: (_, k) => isProperty(k) || k === 'cssText' || k === 'setProperty' || k === 'removeProperty' || k === 'getPropertyValue',
       get(_, k) {
         if (k === 'cssText') return N('attr', el.__id, 'style') || '';
-        if (k === 'setProperty') return (p, v) => { const m = read(); m.set(String(p).toLowerCase(), String(v)); write(m); };
+        if (k === 'setProperty') return (p, v) => { if (v === undefined) return; const m = read(); if (v === '' || v === null) m.delete(String(p).toLowerCase()); else m.set(String(p).toLowerCase(), String(v)); write(m); };
         if (k === 'removeProperty') return (p) => { const m = read(); const old = m.get(String(p).toLowerCase()) || ''; m.delete(String(p).toLowerCase()); write(m); return old; };
         if (k === 'getPropertyValue') return (p) => read().get(String(p).toLowerCase()) || '';
+        if (k === Symbol.toStringTag) return 'CSSStyleDeclaration';
         if (typeof k !== 'string') return undefined;
         return read().get(kebab(k)) || '';
       },
@@ -335,6 +351,7 @@ class EventTarget {
     const get = () => (N('attr', el.__id, 'class') || '').split(/\s+/).filter(Boolean);
     const set = (a) => N('setattr', el.__id, 'class', a.join(' '));
     return {
+      [Symbol.toStringTag]: 'DOMTokenList',
       get length() { return get().length; },
       contains: (c) => get().includes(c),
       add: (...cs) => { const a = get(); for (const c of cs) if (!a.includes(c)) a.push(c); set(a); },
@@ -1074,10 +1091,35 @@ class EventTarget {
   g.innerWidth = 1280; g.innerHeight = 800; g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
   g.scrollTo = g.scroll = g.scrollBy = g.focus = g.blur = () => {};
   // Only what layout says: whether an element is shown, and how it is placed.
+  // What the host knows of an element's style: what layout found, then what the element says
+  // itself, then the value a property has when nothing sets it. A stylesheet's other values are
+  // not read here.
   g.getComputedStyle = (el) => {
-    const b = el && typeof el.__id === 'number' ? boxOf(el) : null;
-    const known = b && b.display ? { display: b.display, visibility: b.visible ? 'visible' : 'hidden', position: b.position } : { display: '', visibility: '', position: '' };
-    return { ...known, getPropertyValue: (name) => (Object.prototype.hasOwnProperty.call(known, name) ? known[name] : '') };
+    if (!el || typeof el.__id !== 'number') throw new TypeError('getComputedStyle needs an element');
+    const b = boxOf(el);
+    const known = b && b.display ? { display: b.display, visibility: b.visible ? 'visible' : 'hidden', position: b.position } : {};
+    const own = styleProxy(el);
+    // What the element says itself, without the priority, and from a `margin` or `padding` that
+    // names all four sides at once.
+    const inline = (name) => {
+      let set = own.getPropertyValue(name);
+      const side = !set && /^(margin|padding)-(top|right|bottom|left)$/.exec(name);
+      if (side) {
+        const all = own.getPropertyValue(side[1]).replace(/\s*!important\s*$/i, '').split(/\s+/).filter(Boolean);
+        const at = { top: 0, right: 1, bottom: 2, left: 3 }[side[2]];
+        set = all[at] ?? all[at - 2] ?? all[0] ?? '';
+      }
+      return set.replace(/\s*!important\s*$/i, '');
+    };
+    const value = (name) => (Object.prototype.hasOwnProperty.call(known, name) ? known[name]
+      : inline(name) || (Object.prototype.hasOwnProperty.call(INITIAL, name) ? INITIAL[name] : ''));
+    const base = { getPropertyValue: (p) => value(String(p)), length: 0, [Symbol.toStringTag]: 'CSSStyleDeclaration' };
+    return new Proxy(base, {
+      has: (target, k) => isProperty(k) || k in target,
+      // An ordinary object's own names (`toString`, `hasOwnProperty`) stay what they are.
+      get: (target, k) => (typeof k !== 'string' || k in target ? target[k] : isProperty(k) || k.startsWith('-') ? value(k === 'cssFloat' ? 'float' : kebab(k)) : undefined),
+      set: () => false,
+    });
   };
   g.MediaQueryList = MediaQueryList;
   g.matchMedia = (q) => new MediaQueryList(q);
