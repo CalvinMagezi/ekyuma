@@ -367,6 +367,22 @@ fn deeply_nested_script_runs_instead_of_ending_the_lane() {
     }
 }
 
+/// A cap too tight for the large stack keeps the small one, and the lane still works as it did.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_tightly_capped_lane_still_runs_scripts() {
+    let base = one_page(
+        "<p id=a>a</p><script>document.getElementById('a').textContent = 'ran';</script>"
+            .to_owned(),
+    );
+    let mut w = Worker::start(&["--max-memory-mb", "192"]);
+    w.call(json!({"id": 0, "op": "init",
+        "policy": {"scope": "listed", "allow_private": [base], "scripts": true}}));
+    let r = w.call(json!({"id": 1, "op": "open", "url": base}));
+    assert_eq!(r["ok"], true, "{r}");
+    assert!(w.text("snapshot").contains("ran"));
+}
+
 /// Serves `body` to every request.
 fn one_page(body: String) -> String {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

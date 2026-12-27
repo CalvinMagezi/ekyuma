@@ -24,6 +24,7 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
 - **Nesting has a ceiling.** Boa reads, compiles and walks code by recursion, so the worker serves a
   lane on a large stack (256 MB, or an eighth of `--max-memory-mb`; the pages of it that are not used
   cost nothing). On x86-64 that holds about 4,600 functions inside one another or 9,700 brackets.
+  A cap under 512 MB cannot spare it, and keeps the 8 MB stack a process starts with.
   Past it the process still ends with a stack overflow, and so does a script that builds data some
   hundred thousand levels deep and walks it. Close this when Boa bounds its own recursion.
 - **`fetch` and asynchronous `XMLHttpRequest` work, `WebSocket` (works through the policy door, see `websocket-limits.md`; a host without sockets sees one that fails to open, with `error` then `close`), `EventSource`, workers and service
