@@ -63,6 +63,17 @@ Measured on Linux, 4 processors, release build, all lanes working at the same mo
 | 600-row table drawn by script | 25 MB, 0.3 s | 120 MB, 0.6 s | 678 MB, 4.3 s median |
 | Picture of 60 styled cards | 21 MB | 62 MB | 290 MB |
 
+On a Mac (GitHub's Apple Silicon runner, 3 processors, 7 GB), with memory as resident size added up,
+which counts what processes share once for each and so reads high:
+
+| Page | 1 lane | 8 lanes | 24 lanes | 50 lanes |
+|---|---|---|---|---|
+| Small, no scripts | 8 MB | 65 MB | 194 MB | 405 MB |
+| 600-row table drawn by script | 32 MB, 0.2 s | 252 MB, 0.5 s | 752 MB, 1.5 s | 1.6 GB, 3.1 s median |
+| Picture of 60 styled cards | 24 MB | 191 MB | 564 MB | 1.2 GB |
+
+Nothing has been measured on a phone.
+
 Processor time is what runs out first, not memory. The system's scheduler shares it evenly enough:
 at 50 lanes the slowest was a third behind the fastest, and 8 lanes beside 16 lanes that spin for
 ever were three times slower than alone and none failed. A spinning or hoarding page is ended at

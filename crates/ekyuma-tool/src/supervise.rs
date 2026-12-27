@@ -292,13 +292,21 @@ impl Lane {
     }
 }
 
+/// What a bad access to a page of memory ends a process with: SIGSEGV, or SIGBUS on a Mac.
+const BAD_ACCESS: &[i32] = if cfg!(target_vendor = "apple") {
+    &[10, 11]
+} else {
+    &[11]
+};
+
 fn why(status: Option<ExitStatus>, fault: Option<Fault>) -> &'static str {
     // SIGKILL is 9 and SIGXCPU 24 wherever this builds. A processor time cap ends with either.
     let signal = status.and_then(|s| s.signal());
     match (fault, signal) {
         (Some(Fault::Memory), _) => "it needed more memory than it could have",
-        // A stack grown by hand ends in a bare bad access (SIGSEGV is 11), with nothing said.
-        (Some(Fault::Stack), _) | (None, Some(11)) => "it nested deeper than the engine can follow",
+        // A stack grown by hand ends in a bare bad access, with nothing said.
+        (Some(Fault::Stack), _) => "it nested deeper than the engine can follow",
+        (None, Some(s)) if BAD_ACCESS.contains(&s) => "it nested deeper than the engine can follow",
         (None, Some(9 | 24)) => "the system stopped it for using too much processor time or memory",
         _ => "the engine stopped on it",
     }
