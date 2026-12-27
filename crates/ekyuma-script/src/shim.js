@@ -1839,8 +1839,6 @@ class EventTarget {
     Object.defineProperty(dp, 'toLocaleString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}) + ', ' + clock12(this, o || {}); } });
     g.Intl = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
   }
-  g.alert = g.confirm = g.prompt = () => undefined;
-
   // Deterministic Math.random: the seed is a run input.
   Math.random = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
 
@@ -2027,6 +2025,9 @@ class EventTarget {
       client: () => ek('sw', 'client'),
       base: () => ek('base'),
       error: (m) => { ek('error', m); },
+      node: (id) => wrap(id),
+      dialog: (kind, message) => ek('dialog', kind, message),
+      accepts: () => ek('accepts'),
     },
   });
   Object.defineProperty(g, '__idbBridge', {

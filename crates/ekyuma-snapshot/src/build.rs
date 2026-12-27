@@ -401,12 +401,27 @@ fn visit(
             let any_selected = opts
                 .iter()
                 .any(|o| cx.doc.element(*o).is_some_and(|x| x.has_attr("selected")));
+            // What the agent or the page's script chose since the page was loaded.
+            let chosen = match cx.overrides.values.get(&id) {
+                Some(Value::Text(t)) => {
+                    opts.iter()
+                        .copied()
+                        .find(|o| match cx.doc.attr(*o, "value") {
+                            Some(v) => v == t,
+                            None => collapse(&cx.doc.text_content(*o)) == *t,
+                        })
+                }
+                _ => None,
+            };
             for (i, o) in opts.iter().enumerate() {
                 let oe = cx.doc.element(*o).expect("option is an element");
                 let label = clip(collapse(&cx.doc.text_content(*o)));
                 let mut on = SnapNode::new("option", label.clone());
                 on.hidden = n.hidden;
-                on.checked = Some(oe.has_attr("selected") || (!any_selected && i == 0));
+                on.checked = Some(match chosen {
+                    Some(c) => c == *o,
+                    None => oe.has_attr("selected") || (!any_selected && i == 0),
+                });
                 if on.checked == Some(true) && n.value.is_none() {
                     n.value = Some(
                         oe.attr("value")
