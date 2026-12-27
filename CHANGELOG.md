@@ -10,6 +10,7 @@ More of the web works, pictures look closer to a browser's, poor connections are
 
 Security:
 
+- Recordings no longer keep the tokens a server hands out, as far as they can be recognised. They still replay, and stay private files.
 - A hostile page can no longer forge lines, buttons or addresses in what the agent reads.
 - A password a site echoes back no longer reaches page scripts, storage, Cache Storage or recordings.
 - Secure cookies can no longer be changed over plain HTTP, more inside-network addresses are refused, and redirects no longer pass a page's full address to other sites.
