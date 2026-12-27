@@ -53,7 +53,9 @@ sandbox it already uses for one.
 
 The engine reads no file from disk either. A file to upload is handed over by the host at `init`, with
 the origins it may go to, and the agent names it. The check is made when it is attached and again when
-the form is sent, like a secret's.
+the form is sent, like a secret's. A page's scripts get the file's name, type and size and can send it
+in a `FormData`; the bytes stay in the host, which adds them to the request under the same origin
+check, for files put on that page only.
 
 ## What it will not do
 

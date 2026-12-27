@@ -7,6 +7,46 @@ use crate::{STATE, ScriptRuntime, clip, clip_error};
 use boa_engine::{JsString, JsValue, js_string};
 use url::Url;
 
+/// One entry of a `FormData`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FormPart {
+    Text {
+        name: String,
+        value: String,
+    },
+    /// A file the script made itself.
+    Blob {
+        name: String,
+        file_name: String,
+        content_type: String,
+        text: String,
+    },
+    /// A file the host put in a file box, by its label. The script never had its contents.
+    Held {
+        name: String,
+        label: String,
+    },
+}
+
+impl FormPart {
+    fn text_len(&self) -> usize {
+        match self {
+            FormPart::Text { value, .. } => value.len(),
+            FormPart::Blob { text, .. } => text.len(),
+            FormPart::Held { .. } => 0,
+        }
+    }
+}
+
+/// A file in a file box: what a script may know of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldFile {
+    pub label: String,
+    pub name: String,
+    pub content_type: String,
+    pub size: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchRequest {
     /// Upper case: GET, POST, PUT, PATCH or DELETE. Anything else is refused before the host hears of it.
@@ -15,6 +55,8 @@ pub struct FetchRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<String>,
+    /// A `FormData` body, for the host to encode: `body` is then `None`.
+    pub form: Option<Vec<FormPart>>,
     /// What the answer is for, as a service worker is told: `script`, or empty for `fetch`.
     pub destination: &'static str,
     /// `cors`, `no-cors`, `same-origin` or `navigate`, as `Request.mode`.
@@ -194,7 +236,14 @@ impl ScriptRuntime {
                 return;
             }
             for (id, req) in batch {
-                let (result, took) = if req.body.as_ref().is_some_and(|b| b.len() > MAX_BODY) {
+                let text = req.body.as_ref().map_or(0, String::len)
+                    + req
+                        .form
+                        .iter()
+                        .flatten()
+                        .map(FormPart::text_len)
+                        .sum::<usize>();
+                let (result, took) = if text > MAX_BODY {
                     (Err("the request body is larger than 1 MB".to_owned()), 0)
                 } else {
                     let result = net.fetch(req);

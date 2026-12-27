@@ -4,8 +4,10 @@ use std::collections::HashSet;
 
 use ekyuma_dom::NodeId;
 use ekyuma_net::{Origin, Resolve};
+use ekyuma_script::FormPart;
 
-use super::{ActError, Session};
+use super::scripts::{SessionNet, Written};
+use super::{ActError, Carried, Session};
 use crate::upload::{MAX_UPLOAD_BYTES, Upload, UploadError};
 
 impl<R: Resolve> Session<R> {
@@ -59,9 +61,87 @@ impl<R: Resolve> Session<R> {
         if labels.is_empty() {
             self.attached.remove(&id);
         } else {
+            self.handed.extend(labels.iter().cloned());
             self.attached.insert(id, labels.to_vec());
         }
         self.script_changed(id)
+    }
+}
+
+impl<R: Resolve> SessionNet<'_, R> {
+    /// Encode a script's `FormData` for `target`, holding the request to the origins that every
+    /// secret and file in it allows. Returns the body and its `Content-Type`.
+    pub(super) fn form_body(
+        &self,
+        form: &[FormPart],
+        target: &Origin,
+        carried: &mut Carried,
+    ) -> Result<(Vec<u8>, String), String> {
+        let page = Origin::of(&self.page_url).map_err(|_| "the page has no origin".to_owned())?;
+        let mut texts = Vec::new();
+        for part in form {
+            texts.push(match part {
+                FormPart::Text { value, .. } => {
+                    self.substitute(value, target, Written::Plain, carried)?
+                }
+                FormPart::Blob { text, .. } => {
+                    self.substitute(text, target, Written::Plain, carried)?
+                }
+                FormPart::Held { .. } => String::new(),
+            });
+        }
+        let mut parts = Vec::new();
+        let mut file_bytes = 0;
+        for (part, text) in form.iter().zip(&texts) {
+            parts.push(match part {
+                FormPart::Text { name, .. } => Part::Text { name, value: text },
+                FormPart::Blob {
+                    name,
+                    file_name,
+                    content_type,
+                    ..
+                } => Part::File {
+                    name,
+                    file_name,
+                    content_type: header_safe(content_type),
+                    data: text.as_bytes(),
+                },
+                FormPart::Held { name, label } => {
+                    // Only what was put in a box of this page, whatever label a script names.
+                    let file = Some(label)
+                        .filter(|l| self.handed.contains(*l))
+                        .and_then(|l| self.uploads.get(l))
+                        .ok_or("the page was not given that file")?;
+                    if !file.allows(&page) || !file.allows(target) {
+                        return Err("the file does not allow this origin".to_owned());
+                    }
+                    file_bytes += file.len();
+                    if file_bytes > MAX_UPLOAD_BYTES {
+                        return Err("the files of one request are too large".to_owned());
+                    }
+                    carried.hold_to(file.origins(), |o| file.allows(o));
+                    Part::File {
+                        name,
+                        file_name: file.file_name(),
+                        content_type: file.content_type(),
+                        data: file.data(),
+                    }
+                }
+            });
+        }
+        Ok(multipart(&parts))
+    }
+}
+
+/// A type a script named, if it can go in a header line.
+fn header_safe(content_type: &str) -> &str {
+    let fits = !content_type.is_empty()
+        && content_type.len() <= 100
+        && content_type.bytes().all(|b| (b' '..=b'~').contains(&b));
+    if fits {
+        content_type
+    } else {
+        "application/octet-stream"
     }
 }
 

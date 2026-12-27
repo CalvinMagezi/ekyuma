@@ -1,8 +1,10 @@
 # What uploads do not do yet
 
-- Page scripts do not see an attached file: `input.files` is empty and `new FormData(form)` leaves it
-  out, so an app that uploads with `fetch` or `XMLHttpRequest` sends no file. Only a form the browser
-  itself submits carries one.
+- A script can send an attached file only inside a `FormData`. It cannot read it, so a page that
+  previews, resizes, hashes or cuts a file into chunks before sending it gets an error, and so does a
+  `fetch` or XHR with the file as the whole body (the usual upload to a signed storage address).
+- A script cannot rename an attached file: it is sent under the name the host gave.
+- A service worker is not asked about a request with a `FormData` body; it goes to the network.
 - A lane holds at most 10 MiB of files, sent whole on the `init` line.
 - A site the file was allowed to go to can show its contents back, and a snapshot or a recording
   then holds them. File contents are not blanked as secrets are.

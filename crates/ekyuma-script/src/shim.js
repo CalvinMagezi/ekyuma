@@ -591,8 +591,12 @@ class EventTarget {
   class DOMException extends Error {
     constructor(m, n) { super(m); this.name = n || 'Error'; this.code = 0; }
   }
+  // The files the agent put in a file box are the host's: a script has a file's name, type and size
+  // and can send it in a `FormData`, but never reads what is in it.
+  const held = new WeakMap();
+  const unreadable = () => new DOMException('The host holds this file: a script can send it in a form but not read it.', 'NotReadableError');
   class Blob {
-    constructor(parts, o) { this.__t = (parts || []).map((p) => (typeof p === 'string' ? p : p && p.__t !== undefined ? p.__t : String(p))).join(''); this.type = (o && o.type) || ''; }
+    constructor(parts, o) { this.__t = (parts || []).map((p) => { if (held.has(p)) throw unreadable(); return typeof p === 'string' ? p : p && p.__t !== undefined ? p.__t : String(p); }).join(''); this.type = (o && o.type) || ''; }
     get size() { return this.__t.length; }
     text() { return Promise.resolve(this.__t); }
     arrayBuffer() { return Promise.resolve(new g.TextEncoder().encode(this.__t).buffer); }
@@ -601,9 +605,21 @@ class EventTarget {
   class File extends Blob {
     constructor(parts, name, o) { super(parts, o); this.name = String(name); this.lastModified = (o && o.lastModified) || 0; }
   }
+  class HostFile extends File {
+    constructor(label, name, type, size) { super([], name, { type }); held.set(this, label); Object.defineProperty(this, '__size', { value: size }); }
+    get size() { return this.__size; }
+    text() { return Promise.reject(unreadable()); }
+    arrayBuffer() { return Promise.reject(unreadable()); }
+    slice() { throw unreadable(); }
+  }
+  const failRead = (reader) => {
+    reader.error = unreadable();
+    Promise.resolve().then(() => { for (const t of ['error', 'loadend']) { const e = new Event(t); if (reader['on' + t]) reader['on' + t]({ target: reader }); reader.dispatchEvent(e); } });
+  };
   class FileReader extends EventTarget {
-    readAsText(b) { this.result = b.__t; Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
-    readAsDataURL(b) { this.result = 'data:' + (b.type || 'application/octet-stream') + ';base64,' + g.btoa(b.__t); Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
+    readAsArrayBuffer(b) { if (held.has(b)) { failRead(this); return; } this.result = new g.TextEncoder().encode(b.__t).buffer; Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
+    readAsText(b) { if (held.has(b)) { failRead(this); return; } this.result = b.__t; Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
+    readAsDataURL(b) { if (held.has(b)) { failRead(this); return; } this.result = 'data:' + (b.type || 'application/octet-stream') + ';base64,' + g.btoa(b.__t); Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
   }
   class FormData {
     constructor(form) {
@@ -614,13 +630,29 @@ class EventTarget {
           if (!n || el.disabled) continue;
           const ty = (el.getAttribute('type') || '').toLowerCase();
           if ((ty === 'checkbox' || ty === 'radio') && !el.checked) continue;
-          if (ty === 'submit' || ty === 'button' || ty === 'file') continue;
+          if (ty === 'submit' || ty === 'button') continue;
+          if (ty === 'file') {
+            // An empty box sends an empty file, as in a browser.
+            const chosen = el.files;
+            for (const f of chosen && chosen.length ? chosen : [new File([], '', { type: 'application/octet-stream' })]) this.__e.push([n, f]);
+            continue;
+          }
           this.__e.push([n, el.value]);
         }
       }
     }
-    append(k, v) { this.__e.push([String(k), v]); }
-    set(k, v) { this.delete(k); this.append(k, v); }
+    append(k, v, fileName) { this.__e.push([String(k), v, fileName === undefined ? undefined : String(fileName)]); }
+    set(k, v, fileName) { this.delete(k); this.append(k, v, fileName); }
+    // Five strings an entry for the host, which encodes the body: kind, name and what the kind needs.
+    __parts() {
+      const flat = [];
+      for (const [k, v, fileName] of this.__e) {
+        if (held.has(v)) flat.push('f', k, held.get(v), '', '');
+        else if (v instanceof Blob) flat.push('b', k, fileName !== undefined ? fileName : v instanceof File ? v.name : 'blob', v.type || 'application/octet-stream', v.__t);
+        else flat.push('t', k, String(v), '', '');
+      }
+      return flat;
+    }
     get(k) { const e = this.__e.find((x) => x[0] === String(k)); return e ? e[1] : null; }
     getAll(k) { return this.__e.filter((x) => x[0] === String(k)).map((x) => x[1]); }
     has(k) { return this.__e.some((x) => x[0] === String(k)); }
@@ -1010,7 +1042,17 @@ class EventTarget {
     if (inp) {
       def(inp, 'valueAsNumber', { get() { const n = parseFloat(this.value); return Number.isNaN(n) ? NaN : n; }, set(v) { this.value = String(v); } });
       def(inp, 'indeterminate', { get() { return false; }, set() {} });
-      def(inp, 'files', { get() { return []; } });
+      def(inp, 'files', {
+        get() {
+          if ((this.getAttribute('type') || '').toLowerCase() !== 'file') return null;
+          const flat = N('files', this.__id);
+          const list = [];
+          for (let i = 0; i < flat.length; i += 4) list.push(new HostFile(flat[i], flat[i + 1], flat[i + 2], flat[i + 3]));
+          list.item = (i) => list[i] || null;
+          return list;
+        },
+        set() {},
+      });
       for (const m of ['stepUp', 'stepDown']) def(inp, m, { value() {} });
     }
     const ta = g.HTMLTextAreaElement && g.HTMLTextAreaElement.prototype;
@@ -1312,9 +1354,13 @@ class EventTarget {
     return true;
   };
   function sendRequest(method, url, headers, body, mode, credentials, redirect, done) {
+    if (held.has(body)) throw new TypeError('a file the host holds can only be sent in a FormData');
+    // A `FormData` goes to the host in parts, apart from the text bodies.
+    let form = null;
+    if (body instanceof FormData) { form = body.__parts(); body = null; }
     const flat = [];
     for (const [k, v] of headers) flat.push(String(k), String(v));
-    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials), String(redirect));
+    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials), String(redirect), form);
     inflight.set(id, done);
     return id;
   }
@@ -1327,7 +1373,7 @@ class EventTarget {
       const headers = new Headers(init.headers || (req && req.headers));
       let body = init.body !== undefined ? init.body : req && req.body;
       if (body instanceof URLSearchParams) { if (!headers.has('content-type')) headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8'); body = body.toString(); }
-      else if (body !== undefined && body !== null && typeof body !== 'string') { throw new TypeError('only text request bodies are supported'); }
+      else if (body !== undefined && body !== null && typeof body !== 'string' && !(body instanceof FormData)) { throw new TypeError('only text request bodies are supported'); }
       if (typeof body === 'string' && !headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
       const signal = init.signal || (req && req.signal);
       if (signal && signal.aborted) throw signal.reason;

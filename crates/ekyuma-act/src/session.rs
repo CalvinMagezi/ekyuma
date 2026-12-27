@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
@@ -245,6 +245,9 @@ pub struct Session<R: Resolve> {
     uploads: HashMap<String, Upload>,
     /// The labels of the files in each file box of the open page.
     attached: HashMap<NodeId, Vec<String>>,
+    /// The labels of every file put in a box of the open page. Its scripts may keep hold of a file
+    /// after its box is emptied, as they may in a browser.
+    handed: HashSet<String>,
     /// The request being sent carries a login, so its answer is not kept as a file.
     sending_login: bool,
     /// Moves on when the page loses the passwords typed into it.
@@ -295,6 +298,7 @@ impl<R: Resolve> Session<R> {
             downloads: Downloads::default(),
             uploads: HashMap::new(),
             attached: HashMap::new(),
+            handed: HashSet::new(),
             sending_login: false,
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
@@ -487,6 +491,7 @@ impl<R: Resolve> Session<R> {
         self.typed.clear();
         self.secret_fields.clear();
         self.attached.clear();
+        self.handed.clear();
         self.previous = None;
         let epoch = self.epoch;
         self.start_scripts()?;
