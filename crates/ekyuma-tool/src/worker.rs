@@ -68,6 +68,40 @@ const MEMORY: rlimit::Resource = rlimit::Resource::AS;
 #[cfg(target_os = "android")]
 const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 
+/// The stack the lane is served on. The script engine reads, compiles and walks code by recursion, so
+/// nesting costs stack: 144 functions inside one another overflow the 8 MB a process starts with,
+/// and the process dies with no reply. Only the pages of a stack that are used are ever backed by
+/// memory, but all of it counts against `--max-memory-mb`, so a capped lane takes an eighth.
+fn stack_bytes(mem_mb: Option<u64>) -> usize {
+    let most: u64 = if cfg!(target_pointer_width = "64") {
+        256
+    } else {
+        32
+    };
+    let mb = mem_mb.map_or(most, |cap| (cap / 8).clamp(SMALLEST_STACK_MB, most));
+    (mb * 1024 * 1024) as usize
+}
+
+const SMALLEST_STACK_MB: u64 = 8;
+
+/// Runs `work` on a thread with `bytes` of stack, or a smaller one if the system will not give that
+/// much. `None` when no thread could be started, or the work panicked.
+fn on_stack<T: Send>(mut bytes: usize, work: impl Fn() -> T + Send + Sync) -> Option<T> {
+    let smallest = (SMALLEST_STACK_MB * 1024 * 1024) as usize;
+    std::thread::scope(|scope| {
+        loop {
+            match std::thread::Builder::new()
+                .stack_size(bytes)
+                .spawn_scoped(scope, &work)
+            {
+                Ok(thread) => return thread.join().ok(),
+                Err(_) if bytes > smallest => bytes = (bytes / 2).max(smallest),
+                Err(_) => return None,
+            }
+        }
+    })
+}
+
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
 /// `[--max-cpu-secs N] [--max-memory-mb N] [--record FILE | --replay FILE]` or `--version`. Exit code 2 means bad arguments or a
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
@@ -88,9 +122,18 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         eprintln!("ekyuma: {m}");
         return 2;
     }
+    // A panic's message can quote what it was working on, which may be a page's text.
+    std::panic::set_hook(Box::new(|info| {
+        let place = info.location().map(ToString::to_string).unwrap_or_default();
+        eprintln!("ekyuma: internal fault at {place}");
+    }));
+    on_stack(stack_bytes(mem), || lane(tape.as_ref())).unwrap_or(1)
+}
+
+fn lane(tape: Option<&(bool, String)>) -> u8 {
     let tape = match tape {
-        Some((true, path)) => TapeFile::record(Path::new(&path)).map(Some),
-        Some((false, path)) => TapeFile::replay(Path::new(&path)).map(Some),
+        Some((true, path)) => TapeFile::record(Path::new(path)).map(Some),
+        Some((false, path)) => TapeFile::replay(Path::new(path)).map(Some),
         None => Ok(None),
     };
     let tape = match tape {
@@ -108,5 +151,32 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
     ) {
         Ok(()) => 0,
         Err(_) => 1,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_stack_leaves_a_capped_lane_its_memory() {
+        let mb = |cap| stack_bytes(cap) / (1024 * 1024);
+        assert_eq!(mb(Some(16)), 8);
+        assert_eq!(
+            mb(Some(512)),
+            if cfg!(target_pointer_width = "64") {
+                64
+            } else {
+                32
+            }
+        );
+        assert_eq!(
+            mb(None),
+            if cfg!(target_pointer_width = "64") {
+                256
+            } else {
+                32
+            }
+        );
     }
 }
