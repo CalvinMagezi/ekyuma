@@ -10,7 +10,7 @@ use std::fmt;
 use html5ever::tendril::TendrilSink;
 use html5ever::{LocalName, QualName, ns, parse_fragment};
 
-use crate::dom::{Document, Element, Node, NodeId, NodeKind};
+use crate::dom::{Document, Element, Namespace, Node, NodeId, NodeKind};
 use crate::parse::{MAX_DEPTH, new_sink};
 
 /// How many nodes a document may hold, scripts included. A page that wants more is refused the
@@ -146,6 +146,20 @@ impl Document {
             name,
             attrs: Vec::new(),
             template_contents,
+        })
+    }
+
+    /// A new, unattached element of another vocabulary, whose names keep their case.
+    pub fn create_element_ns(&mut self, tag: &str, ns: Namespace) -> Result<NodeId, EditError> {
+        let ns = match ns {
+            Namespace::Svg => ns!(svg),
+            Namespace::MathMl => ns!(mathml),
+            Namespace::Html | Namespace::Other => return self.create_element(tag),
+        };
+        self.push_element(Element {
+            name: QualName::new(None, ns, LocalName::from(tag)),
+            attrs: Vec::new(),
+            template_contents: None,
         })
     }
 
@@ -294,8 +308,16 @@ impl Document {
         }
     }
 
+    /// HTML folds the case of attribute names; other vocabularies (`viewBox`) keep it.
+    fn attr_name(&self, id: NodeId, name: &str) -> String {
+        match self.element(id) {
+            Some(e) if e.namespace() != Namespace::Html => name.to_owned(),
+            _ => name.to_ascii_lowercase(),
+        }
+    }
+
     pub fn set_attr(&mut self, id: NodeId, name: &str, value: &str) {
-        let name = name.to_ascii_lowercase();
+        let name = self.attr_name(id, name);
         self.revision += 1;
         if let NodeKind::Element(e) = &mut self.nodes[id.0 as usize].kind {
             match e.attrs.iter_mut().find(|(k, _)| *k == name) {
@@ -306,7 +328,7 @@ impl Document {
     }
 
     pub fn remove_attr(&mut self, id: NodeId, name: &str) {
-        let name = name.to_ascii_lowercase();
+        let name = self.attr_name(id, name);
         self.revision += 1;
         if let NodeKind::Element(e) = &mut self.nodes[id.0 as usize].kind {
             e.attrs.retain(|(k, _)| *k != name);

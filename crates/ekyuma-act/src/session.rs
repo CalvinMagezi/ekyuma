@@ -579,9 +579,17 @@ impl<R: Resolve> Session<R> {
             Action::Check { reference, checked } => {
                 let id = self.resolve(reference)?;
                 self.log_action("check", reference);
-                self.set_checked(id, *checked)?;
-                let navigated = self.script_changed(id)?;
-                Ok(self.outcome(navigated))
+                if self.runtime.is_none() {
+                    self.set_checked(id, *checked)?;
+                    return Ok(self.outcome(false));
+                }
+                // A running page hears a click, as when a person ticks the box.
+                self.check_tickable(id, *checked)?;
+                let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
+                if form::is_checked(doc, id, &self.typed) == *checked {
+                    return Ok(self.outcome(false));
+                }
+                self.click(id)
             }
             Action::Attach { reference, files } => {
                 let id = self.resolve(reference)?;
@@ -677,7 +685,7 @@ impl<R: Resolve> Session<R> {
         Ok(())
     }
 
-    fn set_checked(&mut self, id: NodeId, checked: bool) -> Result<(), ActError> {
+    fn check_tickable(&self, id: NodeId, checked: bool) -> Result<(), ActError> {
         let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
         let e = doc
             .element(id)
@@ -692,12 +700,25 @@ impl<R: Resolve> Session<R> {
         if is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
+        if ty == "radio" && !checked {
+            return Err(ActError::NotApplicable(
+                "a radio cannot be unchecked directly",
+            ));
+        }
+        Ok(())
+    }
+
+    fn set_checked(&mut self, id: NodeId, checked: bool) -> Result<(), ActError> {
+        self.check_tickable(id, checked)?;
+        let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
+        let e = doc
+            .element(id)
+            .ok_or(ActError::NotApplicable("not an element"))?;
+        let ty = e
+            .attr("type")
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
         if ty == "radio" {
-            if !checked {
-                return Err(ActError::NotApplicable(
-                    "a radio cannot be unchecked directly",
-                ));
-            }
             let group = e.attr("name").map(str::to_owned);
             let form = form::owner(doc, id);
             let others: Vec<NodeId> = doc
@@ -777,6 +798,10 @@ impl<R: Resolve> Session<R> {
                     };
                 };
                 self.submit(form, Some(id))
+            }
+            // A running page ticked the box itself, around its listeners.
+            "input" if self.runtime.is_some() && matches!(ty.as_str(), "checkbox" | "radio") => {
+                Ok(self.outcome(false))
             }
             "input" if matches!(ty.as_str(), "checkbox") => {
                 let now = form::is_checked(doc, id, &self.typed);

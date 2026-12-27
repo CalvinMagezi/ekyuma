@@ -74,6 +74,12 @@ class EventTarget {
       if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return;
       const capture = typeof opts === 'boolean' ? opts : !!(opts && opts.capture);
       const once = !!(opts && typeof opts === 'object' && opts.once);
+      // A signal takes the listener off again.
+      const signal = opts && typeof opts === 'object' ? opts.signal : undefined;
+      if (signal) {
+        if (signal.aborted) return;
+        signal.addEventListener('abort', () => this.removeEventListener(type, fn, capture));
+      }
       const key = handlerKey(this);
       let byType = listeners.get(key);
       if (!byType) listeners.set(key, (byType = new Map()));
@@ -91,19 +97,28 @@ class EventTarget {
       }
     }
     dispatchEvent(ev) {
-      ev.target = this;
+      ev.__target = this;
       const path = [];
       for (let n = this; n; n = n.parentNode) path.push(n);
       if (path[path.length - 1] === document) path.push(g);
       ev.__path = path;
+      // A tick box is ticked, and a label passes the click on, around the listeners.
+      const after = activation && ev.type === 'click' && ev instanceof MouseEvent ? activation(this, ev) : null;
       // capture, target, bubble
+      ev.__phase = 1;
       for (let i = path.length - 1; i > 0 && !ev.__stop; i--) fire(path[i], ev, true);
+      ev.__phase = 2;
       if (!ev.__stop) fire(this, ev, null);
+      ev.__phase = 3;
       if (ev.bubbles) for (let i = 1; i < path.length && !ev.__stop; i++) fire(path[i], ev, false);
-      ev.currentTarget = null;
+      ev.__phase = 0;
+      ev.__current = null;
+      ev.__stop = ev.__stopNow = false;
+      if (after) after(ev.defaultPrevented);
       return !ev.defaultPrevented;
     }
   }
+  let activation = null;
 
   // `el.oninput = fn` style handlers, and the `'oninput' in document` test that React and others use to
   // decide whether an event exists at all. They run after the listeners of the same node.
@@ -129,7 +144,7 @@ class EventTarget {
   }
 
   function fire(node, ev, capturePhase) {
-    ev.currentTarget = node;
+    ev.__current = node;
     const key = handlerKey(node);
     const byType = listeners.get(key);
     const list = byType && byType.get(ev.type);
@@ -166,22 +181,36 @@ class EventTarget {
     }
   }
 
+  // What a dispatch says about an event is read through the prototype, so a page may lay its own
+  // answer over one event (a delegating framework does this with `currentTarget`).
   class Event {
     constructor(type, init) {
       this.type = String(type);
       this.bubbles = !!(init && init.bubbles);
       this.cancelable = !!(init && init.cancelable);
-      this.defaultPrevented = false;
-      this.target = null;
-      this.currentTarget = null;
+      this.composed = !!(init && init.composed);
       this.isTrusted = false;
       this.timeStamp = now;
+      this.__prevented = false;
+      this.__target = null;
+      this.__current = null;
+      this.__phase = 0;
     }
-    preventDefault() { if (this.cancelable) this.defaultPrevented = true; }
+    get target() { return this.__target; }
+    get srcElement() { return this.__target; }
+    get currentTarget() { return this.__current; }
+    get eventPhase() { return this.__phase; }
+    get defaultPrevented() { return this.__prevented; }
+    get returnValue() { return !this.__prevented; }
+    set returnValue(v) { if (v === false) this.preventDefault(); }
+    get cancelBubble() { return !!this.__stop; }
+    set cancelBubble(v) { if (v) this.__stop = true; }
+    preventDefault() { if (this.cancelable) this.__prevented = true; }
     stopPropagation() { this.__stop = true; }
     stopImmediatePropagation() { this.__stop = true; this.__stopNow = true; }
     composedPath() { return (this.__path || []).slice(); }
   }
+  for (const [i, n] of ['NONE', 'CAPTURING_PHASE', 'AT_TARGET', 'BUBBLING_PHASE'].entries()) Event[n] = Event.prototype[n] = i;
   class CustomEvent extends Event {
     constructor(type, init) { super(type, init); this.detail = init && init.detail !== undefined ? init.detail : null; }
   }
@@ -303,8 +332,11 @@ class EventTarget {
     const b = N('box', el.__id);
     return b === null ? null : { shown: b[0], x: b[1], y: b[2], width: b[3], height: b[4], left: b[5], top: b[6], offsetWidth: b[7], offsetHeight: b[8], clientWidth: b[9], clientHeight: b[10], scrollWidth: b[11], scrollHeight: b[12], display: b[13], visible: b[14], position: b[15] };
   }
+  const NAMESPACES = [null, 'http://www.w3.org/1999/xhtml', 'http://www.w3.org/2000/svg', 'http://www.w3.org/1998/Math/MathML'];
+  const attrName = (el, n) => (el.__ns ? String(n) : String(n).toLowerCase());
   class Element extends Node {
-    get tagName() { return N('tag', this.__id).toUpperCase(); }
+    get tagName() { const t = N('tag', this.__id); return this.__ns ? t : t.toUpperCase(); }
+    get namespaceURI() { return NAMESPACES[this.__ns || 1]; }
     get localName() { return N('tag', this.__id); }
     get id() { return N('attr', this.__id, 'id') || ''; }
     set id(v) { N('setattr', this.__id, 'id', String(v)); }
@@ -335,10 +367,10 @@ class EventTarget {
         has(_, k) { return k in fresh(); },
       });
     }
-    getAttribute(n) { return N('attr', this.__id, String(n).toLowerCase()); }
-    setAttribute(n, v) { N('setattr', this.__id, String(n).toLowerCase(), String(v)); }
-    removeAttribute(n) { N('rmattr', this.__id, String(n).toLowerCase()); }
-    hasAttribute(n) { return N('attr', this.__id, String(n).toLowerCase()) !== null; }
+    getAttribute(n) { return N('attr', this.__id, attrName(this, n)); }
+    setAttribute(n, v) { N('setattr', this.__id, attrName(this, n), String(v)); }
+    removeAttribute(n) { N('rmattr', this.__id, attrName(this, n)); }
+    hasAttribute(n) { return N('attr', this.__id, attrName(this, n)) !== null; }
     removeAttributeNode(a) { this.removeAttribute(a.name); return a; }
     getAttributeNode(n) { const v = this.getAttribute(n); return v === null ? null : { name: String(n).toLowerCase(), value: v }; }
     setAttributeNode(a) { this.setAttribute(a.name, a.value); return null; }
@@ -371,14 +403,6 @@ class EventTarget {
     scrollIntoView() {}
     getBoundingClientRect() { const b = boxOf(this); return b ? new g.DOMRect(b.x, b.y, b.width, b.height) : new g.DOMRect(); }
     getClientRects() { const b = boxOf(this); return b && b.shown ? [new g.DOMRect(b.x, b.y, b.width, b.height)] : []; }
-    get value() { const v = N('getvalue', this.__id); return v === null ? (this.localName === 'textarea' ? this.textContent : (N('attr', this.__id, 'value') ?? '')) : v; }
-    set value(v) { N('setvalue', this.__id, String(v)); }
-    get checked() { const c = N('getchecked', this.__id); return c === null ? N('attr', this.__id, 'checked') !== null : c; }
-    set checked(v) { N('setchecked', this.__id, !!v); }
-    get form() { return this.closest('form'); }
-    get options() { return this.querySelectorAll('option'); }
-    get selectedIndex() { const o = this.options; const v = this.value; return o.findIndex((x) => x.value === v); }
-    submit() { N('submit', this.__id); }
     get offsetWidth() { return boxOf(this)?.offsetWidth ?? 0; } get offsetHeight() { return boxOf(this)?.offsetHeight ?? 0; }
     get offsetLeft() { return boxOf(this)?.left ?? 0; } get offsetTop() { return boxOf(this)?.top ?? 0; }
     get clientWidth() { return boxOf(this)?.clientWidth ?? 0; } get clientHeight() { return boxOf(this)?.clientHeight ?? 0; }
@@ -421,7 +445,11 @@ class EventTarget {
     get activeElement() { return this.body; }
     get currentScript() { return currentScript; }
     createElement(t) { return wrap(N('create', String(t))); }
-    createElementNS(_ns, t) { return this.createElement(t); }
+    createElementNS(ns, t) {
+      const name = String(t).replace(/^.*:/, '');
+      const at = NAMESPACES.indexOf(ns === null || ns === undefined ? null : String(ns));
+      return at === 2 || at === 3 ? wrap(N('createns', name, at)) : wrap(N('create', name));
+    }
     importNode(n, deep) { return n.cloneNode(!!deep); }
     adoptNode(n) { return n; }
     elementFromPoint() { return null; }
@@ -439,9 +467,18 @@ class EventTarget {
     let w = cache.get(id);
     if (!w) {
       const t = N('type', id);
-      const P = t === 1 ? (TAG_CLASS[N('tag', id)] || HTMLElement) : t === 3 ? Text : t === 8 ? Comment : t === 9 ? Document : t === 11 ? DocumentFragment : Node;
+      let P = t === 3 ? Text : t === 8 ? Comment : t === 9 ? Document : t === 11 ? DocumentFragment : Node;
+      let ns = 1;
+      if (t === 1) {
+        ns = N('ns', id);
+        const tag = N('tag', id);
+        if (ns === 1) P = TAG_CLASS[tag] || (tag.includes('-') || !g.HTMLUnknownElement ? HTMLElement : g.HTMLUnknownElement);
+        else P = ns === 2 ? (tag === 'svg' ? SVGSVGElement : SVGElement) : Element;
+      }
       w = Object.create(P.prototype);
       Object.defineProperty(w, '__id', { value: id });
+      // Only HTML elements fold the case of names.
+      if (ns !== 1) Object.defineProperty(w, '__ns', { value: ns });
       cache.set(id, w);
     }
     return w;
@@ -475,7 +512,7 @@ class EventTarget {
       taken(id);
       result = ek(op, ...a);
     } else if (op === 'setattr' || op === 'rmattr') {
-      const name = String(a[1]).toLowerCase();
+      const name = String(a[1]);
       const old = ek('attr', id, name);
       result = ek(op, ...a);
       if (op === 'setattr' || old !== null) record('attributes', id, { name, old });
@@ -581,7 +618,7 @@ class EventTarget {
 
   // What is inside a `<template>` is a fragment of its own, not the element's children.
   const contentOf = { get() { return wrap(N('content', this.__id)); }, configurable: true };
-  const TAG_CLASS = {};
+  const TAG_CLASS = { __proto__: null };
   const tagClasses = {};
   for (const [cls, tags] of Object.entries({
     HTMLInputElement: 'input', HTMLButtonElement: 'button', HTMLFormElement: 'form', HTMLAnchorElement: 'a',
@@ -597,7 +634,13 @@ class EventTarget {
   }
   Object.defineProperty(tagClasses.HTMLTemplateElement.prototype, 'content', contentOf);
   for (const cls of ['HTMLScriptElement', 'HTMLLinkElement']) Object.defineProperty(tagClasses[cls].prototype, 'crossOrigin', crossOrigin);
-  class SVGElement extends Element {}
+  class SVGElement extends Element {
+    get ownerSVGElement() { for (let p = this.parentNode; p && p.nodeType === 1; p = p.parentNode) if (p.localName === 'svg') return p; return null; }
+    getBBox() { const b = boxOf(this); return b ? new g.DOMRect(b.x, b.y, b.width, b.height) : new g.DOMRect(); }
+    getTotalLength() { return 0; }
+    getComputedTextLength() { return 0; }
+  }
+  class SVGSVGElement extends SVGElement {}
   class DocumentFragment extends Node {
     getElementById(i) { return this.querySelectorAll('[id]').find((e) => e.id === String(i)) || null; }
   }
@@ -620,17 +663,19 @@ class EventTarget {
     readAsDataURL(b) { this.result = 'data:' + (b.type || 'application/octet-stream') + ';base64,' + g.btoa(b.__t); Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
   }
   class FormData {
-    constructor(form) {
+    constructor(form, submitter) {
       this.__e = [];
-      if (form && form.querySelectorAll) {
-        for (const el of form.querySelectorAll('input,select,textarea')) {
-          const n = el.getAttribute('name');
-          if (!n || el.disabled) continue;
-          const ty = (el.getAttribute('type') || '').toLowerCase();
-          if ((ty === 'checkbox' || ty === 'radio') && !el.checked) continue;
-          if (ty === 'submit' || ty === 'button' || ty === 'file') continue;
-          this.__e.push([n, el.value]);
-        }
+      if (form === undefined) return;
+      if (!form || form.localName !== 'form') throw new TypeError('FormData takes a form');
+      for (const el of form.elements) {
+        const n = el.getAttribute('name');
+        if (!n || el.disabled || el.localName === 'fieldset' || el.localName === 'output' || el.localName === 'object') continue;
+        const ty = el.type;
+        if ((ty === 'checkbox' || ty === 'radio') && !el.checked) continue;
+        if (el.localName === 'button' || ty === 'submit' || ty === 'button' || ty === 'reset' || ty === 'image') { if (el === submitter) this.__e.push([n, el.value]); continue; }
+        if (ty === 'file') continue;
+        if (el.localName === 'select') { for (const o of el.selectedOptions) this.__e.push([n, o.value]); continue; }
+        this.__e.push([n, el.value]);
       }
     }
     append(k, v) { this.__e.push([String(k), v]); }
@@ -661,7 +706,7 @@ class EventTarget {
   g.WebAssembly = { Module: class Module { constructor() { throw new g.WebAssembly.CompileError('WebAssembly is not available'); } }, Instance: class Instance {}, CompileError: class CompileError extends Error {}, RuntimeError: class RuntimeError extends Error {}, LinkError: class LinkError extends Error {}, compile() { return Promise.reject(new g.WebAssembly.CompileError('WebAssembly is not available')); }, instantiate() { return Promise.reject(new g.WebAssembly.CompileError('WebAssembly is not available')); }, validate: () => false };
   g.Image = function Image() { return g.document.createElement('img'); };
   g.Option = function Option(text, value) { const o = g.document.createElement('option'); if (text !== undefined) o.textContent = text; if (value !== undefined) o.setAttribute('value', value); return o; };
-  for (const [k, v] of Object.entries({ ...tagClasses, SVGElement, DocumentFragment, PointerEvent, DOMException, Blob, File, FileReader, FormData, MessagePort, MessageChannel, DOMParser })) {
+  for (const [k, v] of Object.entries({ ...tagClasses, SVGElement, SVGSVGElement, DocumentFragment, PointerEvent, DOMException, Blob, File, FileReader, FormData, MessagePort, MessageChannel, DOMParser })) {
     Object.defineProperty(g, k, { value: v, writable: true, configurable: true });
   }
 
@@ -992,7 +1037,6 @@ class EventTarget {
     def(E, 'isContentEditable', { get() { const v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; } });
     def(E, 'draggable', { get() { return this.getAttribute('draggable') === 'true'; }, set(v) { this.setAttribute('draggable', v ? 'true' : 'false'); } });
     def(E, 'slot', { get() { return this.getAttribute('slot') || ''; }, set(v) { this.setAttribute('slot', String(v)); } });
-    def(E, 'namespaceURI', { get() { return 'http://www.w3.org/1999/xhtml'; } });
     def(E, 'prefix', { get() { return null; } });
     def(Node.prototype, 'baseURI', { get() { return N('base'); } });
     def(E, 'outerText', { get() { return this.innerText; }, set(v) { this.textContent = v; } });
@@ -1035,13 +1079,10 @@ class EventTarget {
     }
     const form = g.HTMLFormElement && g.HTMLFormElement.prototype;
     if (form) {
-      def(form, 'elements', { get() { return this.querySelectorAll('input,select,textarea,button,fieldset'); } });
-      def(form, 'length', { get() { return this.elements.length; } });
       def(form, 'encType', { get() { return this.getAttribute('enctype') || 'application/x-www-form-urlencoded'; } });
       def(form, 'checkValidity', { value() { return true; } });
       def(form, 'reportValidity', { value() { return true; } });
       def(form, 'requestSubmit', { value(submitter) { if (firing.has(this.__id)) return; const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (!tell(this, ev)) this.submit(); } });
-      def(form, 'reset', { value() { for (const f of this.elements) { if (f.localName === 'input' && (f.type === 'checkbox' || f.type === 'radio')) f.checked = f.hasAttribute('checked'); else if (f.localName === 'input' || f.localName === 'textarea') f.value = f.defaultValue; } } });
     }
 
     // The document: what is true of a page that is loaded, visible and has no layout.
@@ -1085,7 +1126,7 @@ class EventTarget {
     g[name] = C;
   }
   // Names a page tests with instanceof or reads constants from; none of these can be built by a page.
-  for (const n of ['NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'CSSStyleDeclaration', 'Attr', 'DOMStringMap', 'ShadowRoot', 'HTMLDialogElement', 'SVGSVGElement']) if (!g[n]) g[n] = class { constructor() { throw new TypeError('Illegal constructor'); } };
+  for (const n of ['NodeList', 'HTMLCollection', 'DOMTokenList', 'NamedNodeMap', 'CSSStyleDeclaration', 'Attr', 'DOMStringMap', 'ShadowRoot', 'HTMLDialogElement']) if (!g[n]) g[n] = class { constructor() { throw new TypeError('Illegal constructor'); } };
   g.navigator.hardwareConcurrency = 1;
   g.navigator.maxTouchPoints = 0;
   g.navigator.vendor = '';
@@ -1238,38 +1279,73 @@ class EventTarget {
   }
   class URLSearchParams {
     constructor(init) {
+      // Set by the URL these belong to, to hear about a change.
+      Object.defineProperty(this, '__changed', { writable: true, value: null });
       this.__l = [];
-      if (typeof init === 'string') {
-        for (const part of init.replace(/^\?/, '').split('&')) {
-          if (!part) continue;
-          const i = part.indexOf('=');
-          const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, ' ')); } catch (_e) { return x; } };
-          this.__l.push([dec(i < 0 ? part : part.slice(0, i)), i < 0 ? '' : dec(part.slice(i + 1))]);
-        }
-      } else if (Array.isArray(init)) for (const [k, v] of init) this.__l.push([String(k), String(v)]);
+      if (init && typeof init === 'object' && typeof init[Symbol.iterator] === 'function') for (const [k, v] of init) this.__l.push([String(k), String(v)]);
       else if (init && typeof init === 'object') for (const k of Object.keys(init)) this.__l.push([k, String(init[k])]);
+      else if (init !== undefined) this.__read(String(init));
     }
-    append(k, v) { this.__l.push([String(k), String(v)]); }
-    delete(k) { this.__l = this.__l.filter((p) => p[0] !== k); }
-    get(k) { const p = this.__l.find((x) => x[0] === k); return p ? p[1] : null; }
-    getAll(k) { return this.__l.filter((p) => p[0] === k).map((p) => p[1]); }
-    has(k) { return this.__l.some((p) => p[0] === k); }
-    set(k, v) { const i = this.__l.findIndex((p) => p[0] === k); if (i < 0) this.__l.push([String(k), String(v)]); else { this.__l[i][1] = String(v); this.__l = this.__l.filter((p, j) => p[0] !== k || j === i); } }
+    __read(query) {
+      this.__l = [];
+      for (const part of query.replace(/^\?/, '').split('&')) {
+        if (!part) continue;
+        const i = part.indexOf('=');
+        const dec = (x) => { try { return decodeURIComponent(x.replace(/\+/g, ' ')); } catch (_e) { return x.replace(/\+/g, ' '); } };
+        this.__l.push([dec(i < 0 ? part : part.slice(0, i)), i < 0 ? '' : dec(part.slice(i + 1))]);
+      }
+    }
+    __wrote() { if (this.__changed) this.__changed(); }
+    get size() { return this.__l.length; }
+    append(k, v) { this.__l.push([String(k), String(v)]); this.__wrote(); }
+    delete(k, v) { const key = String(k); this.__l = this.__l.filter((p) => p[0] !== key || (v !== undefined && p[1] !== String(v))); this.__wrote(); }
+    get(k) { const p = this.__l.find((x) => x[0] === String(k)); return p ? p[1] : null; }
+    getAll(k) { return this.__l.filter((p) => p[0] === String(k)).map((p) => p[1]); }
+    has(k, v) { return this.__l.some((p) => p[0] === String(k) && (v === undefined || p[1] === String(v))); }
+    set(k, v) {
+      const key = String(k);
+      const i = this.__l.findIndex((p) => p[0] === key);
+      if (i < 0) this.__l.push([key, String(v)]);
+      else { this.__l[i][1] = String(v); this.__l = this.__l.filter((p, j) => p[0] !== key || j === i); }
+      this.__wrote();
+    }
+    sort() { this.__l.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)); this.__wrote(); }
     forEach(f) { for (const [k, v] of this.__l) f(v, k, this); }
     entries() { return this.__l[Symbol.iterator](); }
     keys() { return this.__l.map((p) => p[0])[Symbol.iterator](); }
     values() { return this.__l.map((p) => p[1])[Symbol.iterator](); }
     [Symbol.iterator]() { return this.entries(); }
-    toString() { const e = (x) => encodeURIComponent(x).replace(/%20/g, '+'); return this.__l.map(([k, v]) => e(k) + '=' + e(v)).join('&'); }
+    toString() { const e = (x) => encodeURIComponent(x).replace(/[!'()~]/g, (c) => '%' + c.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '+'); return this.__l.map(([k, v]) => e(k) + '=' + e(v)).join('&'); }
   }
+  // An address whose parts can be written, with its query kept in step with `searchParams`.
+  const URL_PARTS = ['origin', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'username', 'password'];
   class URL {
+    #p;
+    #q;
     constructor(url, base) {
-      const p = N('urlparse', String(url), base === undefined ? undefined : String(base));
-      [this.href, this.origin, this.protocol, this.host, this.hostname, this.port, this.pathname, this.search, this.hash, this.username, this.password] = p;
-      this.searchParams = new URLSearchParams(this.search);
+      this.#p = N('urlparse', String(url), base === undefined ? undefined : String(base));
+      this.#q = new URLSearchParams(this.#p[7]);
+      this.#q.__changed = () => { this.#p = N('urlset', this.#p[0], 'search', this.#q.toString()); };
     }
-    toString() { return this.href; }
-    toJSON() { return this.href; }
+    #write(part, v) {
+      this.#p = N('urlset', this.#p[0], part, String(v));
+      if (part === 'href' || part === 'search') this.#q.__read(this.#p[7]);
+    }
+    get href() { return this.#p[0]; }
+    set href(v) { this.#write('href', v); }
+    get searchParams() { return this.#q; }
+    toString() { return this.#p[0]; }
+    toJSON() { return this.#p[0]; }
+    static parse(url, base) { try { return new URL(url, base); } catch (_e) { return null; } }
+    static canParse(url, base) { return URL.parse(url, base) !== null; }
+    static {
+      URL_PARTS.forEach((name, i) => Object.defineProperty(this.prototype, name, {
+        configurable: true,
+        enumerable: true,
+        get() { return this.#p[i + 1]; },
+        set: name === 'origin' ? undefined : function (v) { this.#write(name, v); },
+      }));
+    }
   }
   g.Headers = Headers; g.Response = Response; g.URLSearchParams = URLSearchParams; g.URL = URL;
   g.Request = class Request {
@@ -1753,6 +1829,7 @@ class EventTarget {
   });
   Object.defineProperty(g, '__ek', { value: api });
   g.isSecureContext = ek('secure');
+  Object.defineProperty(g, '__domBridge', { configurable: true, value: { N, wrap, TAG_CLASS, tagClasses, setActivation: (f) => { activation = f; } } });
   // What the files run straight after this one need from the host. Each takes what it needs, and
   // the last removes these before any page script runs.
   Object.defineProperty(g, '__hostBridge', {
