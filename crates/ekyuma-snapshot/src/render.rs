@@ -1,28 +1,170 @@
 use crate::{SnapNode, Snapshot};
 
-/// The text an agent reads. `max_chars` is a budget (about four characters to a token): when it runs
-/// out the output stops at a line boundary and says how much was left, so a long page costs a known
-/// amount and the agent knows it is looking at part of it.
+/// Which part of a page's text is wanted.
+#[derive(Debug, Clone, Copy)]
+pub struct View<'a> {
+    /// A budget, about four characters to a token.
+    pub max_chars: usize,
+    /// How many lines of the page to pass over first.
+    pub from: usize,
+    /// Only the lines holding this text, with what surrounds them.
+    pub find: Option<&'a str>,
+}
+
+/// The two lines every reply starts with: the page, and what was known about visibility.
+const HEAD: usize = 2;
+/// A list of choices longer than this is cut short, since `select` takes any of them by its text.
+const OPTIONS: usize = 30;
+
+/// The text an agent reads, within `max_chars`.
 pub fn render(s: &Snapshot, max_chars: usize) -> String {
-    let mut lines = Vec::new();
+    view(
+        &full(s),
+        &View {
+            max_chars,
+            from: 0,
+            find: None,
+        },
+    )
+}
+
+/// Every line of the page. [`view`] picks what to show of it.
+pub fn full(s: &Snapshot) -> String {
     let title = s.title.as_deref().unwrap_or("");
-    lines.push(format!("page \"{title}\" {} [epoch {}]", s.url, s.epoch));
-    lines.push(format!("visibility: {}", s.visibility));
+    let mut lines = vec![
+        format!("page \"{title}\" {} [epoch {}]", s.url, s.epoch),
+        format!("visibility: {}", s.visibility),
+    ];
     for n in &s.nodes {
         node_lines(n, 0, &mut lines);
     }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+/// The part of [`full`]'s text that `v` asks for. When it does not all fit, the output stops at a
+/// line and says how much was left and how to get it, so a long page costs a known amount and the
+/// agent knows it is looking at part of it. Secrets must be scrubbed from `text` before this, so
+/// that a search cannot be used to learn one.
+pub fn view(text: &str, v: &View) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let (head, body) = lines.split_at(HEAD.min(lines.len()));
     let mut out = String::new();
-    let total = lines.len();
-    for (i, l) in lines.iter().enumerate() {
-        if out.len() + l.len() + 1 > max_chars && i > 2 {
+    for l in head {
+        out.push_str(l);
+        out.push('\n');
+    }
+    let wanted: Vec<String> = match v.find.filter(|f| !f.trim().is_empty()) {
+        Some(needle) => {
+            let (matched, picked) = search(body, needle);
+            out.push_str(&format!("{matched} lines match\n"));
+            picked.into_iter().map(str::to_owned).collect()
+        }
+        None => short_lists(body),
+    };
+    let from = v.from.min(wanted.len());
+    if from > 0 {
+        out.push_str(&format!("… {from} lines before this\n"));
+    }
+    for (i, l) in wanted.iter().enumerate().skip(from) {
+        // At least one line is always given, so that asking again moves on.
+        if out.len() + l.len() + 1 > v.max_chars && i > from {
             out.push_str(&format!(
-                "… {} more lines not shown (budget {max_chars} characters)\n",
-                total - i
+                "… {} more lines not shown (budget {} characters); ask again with from={i}, or with find=text\n",
+                wanted.len() - i,
+                v.max_chars
             ));
             return out;
         }
         out.push_str(l);
         out.push('\n');
+    }
+    out
+}
+
+fn depth(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// The lines holding `needle`, each with the lines it sits under. A match inside a table row or a
+/// list item brings the whole of it, so the button beside a name comes with the name.
+fn search<'a>(body: &[&'a str], needle: &str) -> (usize, Vec<&'a str>) {
+    let needle = needle.to_lowercase();
+    let mut keep = vec![false; body.len()];
+    let mut above: Vec<usize> = Vec::new();
+    let mut matched = 0;
+    // The row or item already taken, up to which line.
+    let mut taken = 0;
+    for (i, l) in body.iter().enumerate() {
+        while above.last().is_some_and(|&a| depth(body[a]) >= depth(l)) {
+            above.pop();
+        }
+        above.push(i);
+        let plain = l.replace("\\\"", "\"").replace("\\\\", "\\");
+        if !plain.to_lowercase().contains(&needle) {
+            continue;
+        }
+        matched += 1;
+        for &a in &above {
+            keep[a] = true;
+        }
+        let item = above.iter().rev().find(|&&a| {
+            let t = body[a].trim_start();
+            t.starts_with("- row") || t.starts_with("- listitem")
+        });
+        if let Some(&top) = item
+            && i >= taken
+        {
+            let mut j = top;
+            while j < body.len() && (j == top || depth(body[j]) > depth(body[top])) {
+                keep[j] = true;
+                j += 1;
+            }
+            taken = j;
+        }
+    }
+    let picked = body
+        .iter()
+        .zip(keep)
+        .filter_map(|(l, k)| k.then_some(*l))
+        .collect();
+    (matched, picked)
+}
+
+/// Long runs of options cut to the first few and whichever is chosen.
+fn short_lists(body: &[&str]) -> Vec<String> {
+    let option = |l: &str| l.trim_start().starts_with("- option ");
+    let mut out = Vec::with_capacity(body.len());
+    let mut i = 0;
+    while i < body.len() {
+        if !option(body[i]) {
+            out.push(body[i].to_owned());
+            i += 1;
+            continue;
+        }
+        let indent = depth(body[i]);
+        let mut end = i + 1;
+        while end < body.len() && option(body[end]) && depth(body[end]) == indent {
+            end += 1;
+        }
+        if end - i <= OPTIONS {
+            out.extend(body[i..end].iter().map(|l| (*l).to_owned()));
+        } else {
+            let mut left = 0;
+            for (n, l) in body[i..end].iter().enumerate() {
+                if n < OPTIONS / 2 || l.contains("\" checked") {
+                    out.push((*l).to_owned());
+                } else {
+                    left += 1;
+                }
+            }
+            out.push(format!(
+                "{}- … {left} more options; select takes any by its text, and find=text shows them",
+                " ".repeat(indent)
+            ));
+        }
+        i = end;
     }
     out
 }
@@ -36,8 +178,32 @@ fn q(s: &str) -> String {
     )
 }
 
+/// The one piece of text a node holds, when that is all it says: a cell, say, or a list item.
+fn only_text(n: &SnapNode) -> Option<&str> {
+    match n.children.as_slice() {
+        [c] if n.name.is_empty()
+            && n.value.is_none()
+            && c.role == "text"
+            && c.children.is_empty()
+            && c.reference.is_none()
+            && c.hidden == n.hidden =>
+        {
+            Some(&c.name)
+        }
+        _ => None,
+    }
+}
+
 fn node_lines(n: &SnapNode, depth: usize, out: &mut Vec<String>) {
-    out.push(format!("{}{}", "  ".repeat(depth), line(n)));
+    let indent = "  ".repeat(depth);
+    if let Some(text) = only_text(n) {
+        let mut one = n.clone();
+        one.name = text.to_owned();
+        one.children.clear();
+        out.push(format!("{indent}{}", line(&one)));
+        return;
+    }
+    out.push(format!("{indent}{}", line(n)));
     for c in &n.children {
         node_lines(c, depth + 1, out);
     }

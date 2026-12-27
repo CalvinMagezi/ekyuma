@@ -39,6 +39,12 @@ pub enum Op {
     Snapshot {
         #[serde(default)]
         max_chars: Option<usize>,
+        /// Lines to pass over first, to read on from where the last reply was cut.
+        #[serde(default)]
+        from: usize,
+        /// Only the lines holding this text, whatever their case, with what surrounds them.
+        #[serde(default)]
+        find: Option<String>,
     },
     /// What changed since the last snapshot of this page.
     Diff {
