@@ -1,5 +1,7 @@
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
+use ekyuma_core::{Secret, scrub_all};
 use url::{Host, Url};
 
 use crate::addr::classify;
@@ -46,6 +48,8 @@ pub struct Door<R: Resolve> {
     budget: Budget,
     link: Link,
     hops: u8,
+    /// Secrets that have left for a server, to be taken out of whatever any server says next.
+    sent: Vec<Arc<Secret>>,
 }
 
 impl<R: Resolve> Door<R> {
@@ -62,7 +66,64 @@ impl<R: Resolve> Door<R> {
             budget,
             link: Link::default(),
             hops: 0,
+            sent: Vec::new(),
         }
+    }
+
+    /// `secret` is about to be sent to a server. A server can say it back, at once or later, and a
+    /// page's scripts can ask it to, so from now on every answer is cleaned of it before anything
+    /// else reads it. A value that does not [stand out](Secret::stands_out) is left alone.
+    pub fn hide_from_answers(&mut self, secret: Arc<Secret>) {
+        if secret.stands_out() && !self.sent.iter().any(|s| Arc::ptr_eq(s, &secret)) {
+            self.sent.push(secret);
+        }
+    }
+
+    /// `data` from a server with every secret sent so far replaced by its label, or `None` when it
+    /// holds none.
+    pub fn clean(&self, data: &[u8]) -> Option<Vec<u8>> {
+        if self.sent.is_empty() {
+            return None;
+        }
+        let secrets: Vec<&Secret> = self.sent.iter().map(Arc::as_ref).collect();
+        let cleaned = scrub_all(&secrets, data);
+        (cleaned != data).then_some(cleaned)
+    }
+
+    /// Whether any secret has been sent.
+    pub fn has_sent_secrets(&self) -> bool {
+        !self.sent.is_empty()
+    }
+
+    /// Whether a header's name holds a secret that was sent.
+    pub fn names_secret(&self, name: &str) -> bool {
+        self.sent.iter().any(|s| s.is_in_any_case(name))
+    }
+
+    /// Whether `text` holds the label an answer got in place of a secret.
+    pub fn holds_label(&self, text: &str) -> bool {
+        self.sent.iter().any(|s| text.contains(&s.redacted()))
+    }
+
+    /// The same for an address a server led to. One that cannot be written again without the secret
+    /// loses its query and fragment.
+    pub fn clean_address(&self, mut pinned: Pinned) -> Pinned {
+        let Some(cleaned) = self.clean(pinned.url.as_str().as_bytes()) else {
+            return pinned;
+        };
+        let again = String::from_utf8(cleaned)
+            .ok()
+            .and_then(|text| Url::parse(&text).ok())
+            .filter(|url| url.origin() == pinned.url.origin());
+        match again {
+            Some(url) => pinned.url = url,
+            None => {
+                pinned.url.set_path("/");
+                pinned.url.set_query(None);
+                pinned.url.set_fragment(None);
+            }
+        }
+        pinned
     }
 
     pub fn budget(&self) -> &Budget {

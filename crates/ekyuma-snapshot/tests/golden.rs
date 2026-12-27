@@ -256,3 +256,31 @@ fn loose_words_in_a_closed_details_are_marked() {
     assert!(!out.contains("More\" hidden"), "{out}");
     assert!(!out.contains("open words\" hidden"), "{out}");
 }
+
+/// Rows that are alike give their buttons the same identity, so their references are told apart by a
+/// suffix. A page of twenty thousand used to take minutes, trying every earlier suffix again.
+#[test]
+fn a_long_table_of_like_rows_is_read_at_once() {
+    let rows: String = (0..20_000)
+        .map(|i| {
+            format!("<tr><td><label for=f{i}>Qty</label><input id=f{i}></td><td><button>Buy</button></td></tr>")
+        })
+        .collect();
+    let html = format!("<table>{rows}</table>");
+    let began = std::time::Instant::now();
+    let s = snap(&html);
+    let took = began.elapsed();
+    assert_eq!(s.reference_count(), 40_000);
+    let out = render(&s, usize::MAX);
+    let buttons: Vec<&str> = out
+        .lines()
+        .filter(|l| l.contains("button \"Buy\""))
+        .collect();
+    let first = buttons[0].rsplit('[').next().unwrap().trim_end_matches(']');
+    for (i, line) in buttons.iter().enumerate().skip(1) {
+        assert!(line.ends_with(&format!("[{first}x{i}]")), "{i}: {line}");
+    }
+    assert!(out.contains("textbox \"Qty\""));
+    // Generous for a slow debug build. Squared work at this size takes minutes.
+    assert!(took.as_secs() < 30, "{took:?}");
+}

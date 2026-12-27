@@ -10,14 +10,13 @@ mod geometry;
 mod page;
 mod parse;
 mod select;
-mod text;
 
 pub use dom::{Document, Element, Namespace, NodeId, NodeKind};
 pub use edit::{EditError, MAX_NODES};
+pub use ekyuma_connect::decode;
 pub use geometry::ElementBox;
 pub use page::{
     LoadError, Page, TextError, fetch_bytes, fetch_text, is_html, load, load_request, page_from,
 };
 pub use parse::{MAX_DEPTH, ParseError, parse_html};
 pub use select::{Selector, SelectorError};
-pub use text::decode;
