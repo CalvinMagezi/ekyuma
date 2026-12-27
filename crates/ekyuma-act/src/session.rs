@@ -2,11 +2,13 @@ use std::collections::HashMap;
 use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
-use ekyuma_core::{Event, EventLog, Secret, scrub_all};
+use ekyuma_core::{Event, EventLog, Secret, one_line, scrub_all, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
-use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
+use ekyuma_snapshot::{
+    Diff, Overrides, RefError, Snapshot, Value, diff, is_disabled, render, snapshot,
+};
 use url::Url;
 
 use crate::cookies::{Asking, CookieJar, Lane};
@@ -186,6 +188,7 @@ impl fmt::Display for ActError {
 
 impl std::error::Error for ActError {}
 
+mod account;
 mod branch;
 pub use branch::Allowance;
 mod downloads;
@@ -197,6 +200,7 @@ mod sign_in;
 mod styles;
 mod uploads;
 mod workers;
+pub use account::{Account, Line};
 use downloads::Downloads;
 pub use downloads::{
     DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, DownloadShare, Downloaded,
@@ -386,7 +390,8 @@ impl<R: Resolve> Session<R> {
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());
-        scripts::hide_placeholders(&String::from_utf8_lossy(&scrubbed))
+        let scrubbed = scrub_cut(&secrets, &String::from_utf8_lossy(&scrubbed), false);
+        scripts::hide_placeholders(&scrubbed)
     }
 
     fn overrides(&self) -> Overrides {
@@ -402,6 +407,7 @@ impl<R: Resolve> Session<R> {
         Overrides {
             values,
             styled: None,
+            listening: Default::default(),
         }
     }
 
@@ -410,9 +416,11 @@ impl<R: Resolve> Session<R> {
         let styled = self.styled();
         #[cfg(not(feature = "screenshot"))]
         let styled = None;
+        let listening = self.listening();
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let overrides = Overrides {
             styled,
+            listening,
             ..self.overrides()
         };
         Ok(snapshot(&page.document, &page.url, self.epoch, &overrides))
@@ -556,9 +564,11 @@ impl<R: Resolve> Session<R> {
                 if doc.tag(id) != Some("select") {
                     return Err(ActError::NotApplicable("only a select has options"));
                 }
-                if doc.attr(id, "disabled").is_some() {
+                if is_disabled(doc, id) {
                     return Err(ActError::Disabled);
                 }
+                // The snapshot shows an option without what cannot be seen, so it is matched so.
+                let shown = one_line(option);
                 let value = doc
                     .descendants(id)
                     .into_iter()
@@ -570,7 +580,7 @@ impl<R: Resolve> Session<R> {
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ");
-                        v == *option || label == *option
+                        one_line(&v) == shown || one_line(&label) == shown
                     })
                     .map(|o| form::option_value(doc, o))
                     .ok_or(ActError::UnknownOption)?;
@@ -674,7 +684,7 @@ impl<R: Resolve> Session<R> {
         if !ok {
             return Err(ActError::NotApplicable("not a text field"));
         }
-        if e.has_attr("disabled") || e.has_attr("readonly") {
+        if is_disabled(doc, id) || e.has_attr("readonly") {
             return Err(ActError::Disabled);
         }
         Ok(())
@@ -692,7 +702,7 @@ impl<R: Resolve> Session<R> {
         if !e.is_html("input") || !matches!(ty.as_str(), "checkbox" | "radio") {
             return Err(ActError::NotApplicable("not a checkbox or radio"));
         }
-        if e.has_attr("disabled") {
+        if is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
         if ty == "radio" {
@@ -730,7 +740,7 @@ impl<R: Resolve> Session<R> {
         let e = doc
             .element(id)
             .ok_or(ActError::NotApplicable("not an element"))?;
-        if e.has_attr("disabled") {
+        if e.has_attr("disabled") || is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
         let ty = e
@@ -802,6 +812,21 @@ impl<R: Resolve> Session<R> {
             }
             // With scripts on, the listeners already ran; there is no default action to add.
             _ if self.runtime.is_some() => Ok(self.outcome(false)),
+            "summary" => {
+                let details = doc
+                    .parent(id)
+                    .filter(|p| doc.tag(*p) == Some("details"))
+                    .ok_or(ActError::NotApplicable("nothing to click here"))?;
+                let open = doc.attr(details, "open").is_some();
+                if let Some(page) = self.page.as_mut() {
+                    if open {
+                        page.document.remove_attr(details, "open");
+                    } else {
+                        page.document.set_attr(details, "open", "");
+                    }
+                }
+                Ok(self.outcome(false))
+            }
             "button" => Err(ActError::Unsupported("a button that runs page scripts")),
             _ => Err(ActError::NotApplicable("nothing to click here")),
         }
@@ -938,6 +963,7 @@ impl<R: Resolve> Session<R> {
                 headers: vec![("Content-Type".into(), content_type)],
                 body,
                 only_to: carried.only_to.unwrap_or_default(),
+                cache: ekyuma_connect::CacheUse::Default,
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));

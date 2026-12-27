@@ -417,3 +417,57 @@ fn a_long_name_does_not_lose_the_database_on_the_next_page() {
     );
     assert_eq!(lines, ["precious", "1000000 40", "end"]);
 }
+
+/// The database is read and run when first asked for, which may be after the page has changed what
+/// it is built from. It was taken before any page script ran.
+#[test]
+fn the_database_asked_for_late_is_not_built_from_what_the_page_put_in_its_place() {
+    let lines = said(
+        "const define = Object.defineProperty;
+         window.EventTarget = window.Event = window.DOMException = window.Blob = null;
+         Object.defineProperty = () => { throw new Error('taken'); };
+         indexedDB.cmp(1, 2);
+         Object.defineProperty = define;
+         const db = await open('late', 1, (db) => db.createObjectStore('s'));
+         const tx = db.transaction('s', 'readwrite');
+         tx.objectStore('s').put('kept', 'k');
+         await done(tx);
+         log(await ask(db.transaction('s').objectStore('s').get('k')));",
+    );
+    assert_eq!(lines, ["kept", "end"]);
+}
+
+#[test]
+fn a_page_that_has_not_asked_sees_the_database_is_there() {
+    let lines = said(
+        "log('indexedDB' in window, 'IDBKeyRange' in window);
+         log(structuredClone(new Map([[1, 2]])).get(1));
+         const mine = () => 'mine';
+         window.IDBKeyRange = mine;
+         indexedDB = null;
+         log(typeof indexedDB.open, typeof IDBTransaction);
+         log(window.IDBKeyRange === mine, indexedDB === window.indexedDB);",
+    );
+    assert_eq!(
+        lines,
+        ["true true", "2", "function function", "true true", "end"]
+    );
+}
+
+#[test]
+fn asking_again_while_the_database_is_being_read_makes_one_database() {
+    let lines = said(
+        "const entries = Object.entries;
+         Object.entries = (o) => { Object.entries = entries; indexedDB; return entries(o); };
+         Function.prototype.bind = () => () => false;
+         Object.prototype.value = 1;
+         indexedDB.cmp(1, 2);
+         delete Object.prototype.value;
+         const db = await open('once', 1, (db) => db.createObjectStore('s', { keyPath: 'id' }));
+         const tx = db.transaction('s', 'readwrite');
+         tx.objectStore('s').put({ id: 1 });
+         await done(tx);
+         log((await ask(db.transaction('s').objectStore('s').get(1))).id);",
+    );
+    assert_eq!(lines, ["1", "end"]);
+}

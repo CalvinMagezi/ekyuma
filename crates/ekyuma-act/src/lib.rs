@@ -19,8 +19,8 @@ pub use ekyuma_render::{Options as ShotOptions, Shot};
 pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
 pub use session::{
-    ActError, Action, Allowance, DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits,
-    DownloadShare, Downloaded, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session, SignIn,
+    Account, ActError, Action, Allowance, DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits,
+    DownloadShare, Downloaded, Line, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session, SignIn,
     SignInOutcome, Usage, WaitOutcome,
 };
 pub use upload::{MAX_UPLOAD_BYTES, Upload, UploadError};

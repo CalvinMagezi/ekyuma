@@ -2,7 +2,7 @@
 //! operation on the document in [`STATE`].
 
 use boa_engine::object::builtins::JsArray;
-use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue};
+use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue, Source};
 use ekyuma_dom::{EditError, NodeId, NodeKind};
 
 use url::Url;
@@ -192,6 +192,10 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
     let with =
         |f: &dyn Fn(&mut crate::State) -> JsValue| STATE.with(|s| s.borrow_mut().as_mut().map(f));
     let answer = match op {
+        // The database's source, as the function it evaluates to. Read when a page first asks for
+        // its database, so a page that never does pays nothing for it. Only the shim holds this
+        // native, so a page cannot ask.
+        "database" => return Some(ctx.eval(Source::from_bytes(crate::IDB))),
         "cache" => {
             let store = STATE.with(|s| {
                 s.borrow()
@@ -673,6 +677,12 @@ fn dispatch(
                 "error" => "error",
                 _ => return Err(throw("that is not a redirect mode")),
             };
+            // `reload` asks the server and keeps what it says; here it only asks.
+            let cache = match text_clone(args, 8).as_str() {
+                "no-store" => "no-store",
+                "no-cache" | "reload" => "no-cache",
+                _ => "default",
+            };
             st.pending.push((
                 id,
                 FetchRequest {
@@ -680,6 +690,7 @@ fn dispatch(
                     mode,
                     credentials,
                     redirect,
+                    cache,
                     method,
                     url: url.to_string(),
                     headers,
