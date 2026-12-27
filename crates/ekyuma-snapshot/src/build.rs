@@ -48,7 +48,7 @@ struct Ctx<'a> {
     /// the same hash, and trying the suffixes one by one would cost the square of their number.
     same_hash: HashMap<u64, u32>,
     /// Built on the first use: looking either up by walking the page costs the square of its size.
-    labels: Option<HashMap<&'a str, String>>,
+    labels: Option<HashMap<&'a str, Vec<NodeId>>>,
     ids: Option<HashMap<&'a str, NodeId>>,
 }
 
@@ -291,20 +291,23 @@ fn labelled_by(cx: &mut Ctx, e: &Element) -> Option<String> {
 fn label_for(cx: &mut Ctx, id: NodeId, e: &Element) -> Option<String> {
     let doc = cx.doc;
     if let Some(i) = e.attr("id") {
+        // The labels are indexed, not their words: labels nest, and the words of every one of
+        // them at once would be the page's text over and over.
         let labels = cx.labels.get_or_insert_with(|| {
-            let mut labels = HashMap::new();
+            let mut labels: HashMap<_, Vec<_>> = HashMap::new();
             for l in doc.elements_by_tag("label") {
                 if let Some(target) = doc.attr(l, "for") {
-                    let t = collapse(&doc.text_content(l));
-                    if !t.is_empty() {
-                        labels.entry(target).or_insert(t);
-                    }
+                    labels.entry(target).or_default().push(l);
                 }
             }
             labels
         });
-        if let Some(t) = labels.get(i) {
-            return Some(t.clone());
+        let named = labels.get(i).into_iter().flatten();
+        if let Some(t) = named
+            .map(|l| collapse(&doc.text_content(*l)))
+            .find(|t| !t.is_empty())
+        {
+            return Some(t);
         }
     }
     let mut p = doc.parent(id);
