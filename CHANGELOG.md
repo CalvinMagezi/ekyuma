@@ -16,6 +16,7 @@ Security:
 
 Pages and agents:
 
+- A new `pdf` op keeps the whole page as a PDF, as pictures on A4 sheets, for a receipt or a confirmation. It does not read PDFs.
 - A recorded run and its replay now show pages the same times, so an app that puts the time in a request replays.
 - On a Mac, a page that holds more than 2 GB is now stopped and reported, instead of filling the machine.
 - React 19 and Solid pages work instead of rendering blank, and `sign_in` works on pages with an optional code box.
