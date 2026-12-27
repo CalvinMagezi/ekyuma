@@ -10,6 +10,7 @@ mod cookies;
 mod form;
 mod profile;
 mod session;
+mod upload;
 
 pub use cookies::CookieJar;
 pub use ekyuma_dom::LoadError;
@@ -22,3 +23,4 @@ pub use session::{
     DownloadShare, Downloaded, MAX_DOWNLOAD_BYTES, Outcome, Picture, Session, SignIn,
     SignInOutcome, Usage, WaitOutcome,
 };
+pub use upload::{MAX_UPLOAD_BYTES, Upload, UploadError};

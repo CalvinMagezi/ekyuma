@@ -2,19 +2,23 @@ use crate::branches::{self, Branches, Forked, ToTrunk};
 use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
 
-use ekyuma_act::{ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session};
+use ekyuma_act::{
+    ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError,
+};
 use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
 use ekyuma_core::{Problems, Secret};
 use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
 
-use crate::protocol::{Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
+use crate::protocol::{FileSpec, Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
 
 /// What the worker will accept. Anything over a limit is refused, not truncated.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     /// The longest request line in bytes. A line is read whole, so this caps memory per request.
     pub max_line: usize,
+    /// The same for the lines before the run is set up: `init` carries the files to upload.
+    pub max_init_line: usize,
     pub default_snapshot_chars: usize,
 }
 
@@ -22,6 +26,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_line: 1 << 20,
+            max_init_line: 16 << 20,
             default_snapshot_chars: 12_000,
         }
     }
@@ -95,6 +100,9 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::TooManyDownloads => "too_many_downloads".to_owned(),
         ActError::DownloadFailed(_) => "download_failed".to_owned(),
         ActError::NoDownload => "no_download".to_owned(),
+        ActError::UnknownFile => "unknown_file".to_owned(),
+        ActError::UploadTooLarge => "upload_too_large".to_owned(),
+        ActError::FileOrigin => "file_origin".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -128,6 +136,49 @@ fn build_policy(spec: &PolicySpec) -> Result<Policy, String> {
         p.max_redirects = v;
     }
     Ok(p)
+}
+
+fn describe(e: UploadError) -> String {
+    e.to_string()
+}
+
+fn build_upload(spec: FileSpec) -> Result<Upload, String> {
+    use base64::Engine as _;
+    let data = base64::engine::general_purpose::STANDARD
+        .decode(&spec.data)
+        .map_err(|_| "a file's data is not base64".to_owned())?;
+    let origins: Vec<&str> = spec.origins.iter().map(String::as_str).collect();
+    let file_name = spec.file_name.as_deref().unwrap_or(&spec.name);
+    Upload::new(
+        &spec.name,
+        file_name,
+        spec.content_type
+            .as_deref()
+            .unwrap_or_else(|| type_of(file_name)),
+        &origins,
+        data,
+    )
+    .map_err(describe)
+}
+
+/// The type a browser would give a file of this name, for the common kinds.
+fn type_of(file_name: &str) -> &'static str {
+    let ending = file_name.rsplit('.').next().unwrap_or("");
+    match ending.to_ascii_lowercase().as_str() {
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "txt" => "text/plain",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "json" => "application/json",
+        "zip" => "application/zip",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        _ => "application/octet-stream",
+    }
 }
 
 fn build_profile(spec: &ProfileSpec) -> Result<Profile, String> {
@@ -200,14 +251,19 @@ impl Lane {
         let mut line = Vec::new();
         loop {
             line.clear();
+            let max_line = if self.session.is_some() {
+                self.limits.max_line
+            } else {
+                self.limits.max_init_line
+            };
             // Read at most one byte past the limit so an endless line cannot fill memory.
             let n = (&mut *input)
-                .take(self.limits.max_line as u64 + 1)
+                .take(max_line as u64 + 1)
                 .read_until(b'\n', &mut line)?;
             if n == 0 {
                 return Ok(None);
             }
-            if line.len() > self.limits.max_line {
+            if line.len() > max_line {
                 writeln!(
                     output,
                     "{}",
@@ -340,7 +396,12 @@ fn handle(
     limits: &Limits,
     tape: Option<&TapeFile>,
 ) -> String {
-    if let Op::Init { policy, profiles } = op {
+    if let Op::Init {
+        policy,
+        profiles,
+        files,
+    } = op
+    {
         let scripts = policy.scripts;
         let network_name = policy.network.clone();
         let downloads = policy.downloads;
@@ -394,8 +455,19 @@ fn handle(
                 Err(m) => return err(id, "bad_profile", &m),
             }
         }
+        let given = files.len();
+        for spec in files {
+            if let Err(m) = build_upload(spec).and_then(|f| s.add_upload(f).map_err(describe)) {
+                return err(id, "bad_file", &m);
+            }
+        }
         *session = Some(s);
-        return ok(id, json!({ "profiles": profiles.len() }));
+        let mut done = json!({ "profiles": profiles.len() });
+        // Only a run that was given files hears of them.
+        if given > 0 {
+            done["files"] = json!(given);
+        }
+        return ok(id, done);
     }
     let Some(s) = session.as_mut() else {
         return err(id, "not_initialized", "send init first");
