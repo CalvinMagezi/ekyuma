@@ -193,13 +193,12 @@ impl Lane {
 }
 
 fn why(status: Option<ExitStatus>, fault: Option<Fault>) -> &'static str {
-    // SIGXCPU is 24 wherever this builds, and SIGKILL 9.
+    // SIGKILL is 9 and SIGXCPU 24 wherever this builds. A processor time cap ends with either.
     let signal = status.and_then(|s| s.signal());
     match (fault, signal) {
         (Some(Fault::Memory), _) => "it needed more memory than it could have",
         (Some(Fault::Stack), _) => "it nested deeper than the engine can follow",
-        (None, Some(24)) => "it used up the run's processor time",
-        (None, Some(9)) => "the system stopped it, most often for using too much memory",
+        (None, Some(9 | 24)) => "the system stopped it for using too much processor time or memory",
         _ => "the engine stopped on it",
     }
 }
@@ -344,7 +343,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             .then(|| setup.start())
             .flatten();
         let after = if next.is_some() {
-            "The lane was started again: its page, sign-ins, stored data and log are gone. Open a page again. If the same page does this again, use a lane with scripts off."
+            "The lane was started again: its page, sign-ins, stored data and log are gone. Open a page again. If the same page does this again, try it with scripts off, or without a picture."
         } else {
             "The run has ended: start a new one."
         };
