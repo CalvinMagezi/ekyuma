@@ -130,7 +130,7 @@ pub(crate) fn holds_controls(cx: &Ctx, id: NodeId) -> bool {
 }
 
 /// Add what ARIA says of a control to its line.
-pub(crate) fn states(e: &Element, n: &mut SnapNode) {
+pub(crate) fn states(e: &Element, n: &mut SnapNode, whole: bool) {
     let said = |name: &str| e.attr(name).map(|v| v.trim().to_ascii_lowercase());
     if said("aria-disabled").as_deref() == Some("true") {
         n.disabled = true;
@@ -159,7 +159,7 @@ pub(crate) fn states(e: &Element, n: &mut SnapNode) {
         && matches!(n.role, "slider" | "spinbutton")
         && let Some(v) = e.attr("aria-valuetext").or_else(|| e.attr("aria-valuenow"))
     {
-        n.value = Some(clip(collapse(v)));
+        n.value = Some(clip(whole, collapse(v)));
     }
 }
 

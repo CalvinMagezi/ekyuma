@@ -27,6 +27,9 @@ pub struct Overrides {
     pub styled: Option<Styled>,
     /// What the page's running scripts listen to for a click.
     pub listening: HashSet<NodeId>,
+    /// Keep long names, values and runs of text whole. For asking what a page says: whoever shows
+    /// them blanks secrets first and cuts after.
+    pub whole: bool,
 }
 
 /// What styling the page found. Hidden things are still listed, marked, so that a wrong answer
@@ -79,7 +82,7 @@ pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) ->
         .unwrap_or_else(|| doc.root());
     let mut nodes = Vec::new();
     walk_children(&mut cx, body, "", 0, &mut nodes);
-    merge_text(&mut nodes);
+    merge_text(&mut nodes, overrides.whole);
     drop_breaks(&mut nodes);
     Snapshot {
         url: display_url(url),
@@ -102,8 +105,8 @@ pub(crate) fn collapse(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(crate) fn clip(mut s: String) -> String {
-    if s.chars().count() > MAX_TEXT {
+pub(crate) fn clip(whole: bool, mut s: String) -> String {
+    if !whole && s.chars().count() > MAX_TEXT {
         s = s.chars().take(MAX_TEXT).collect::<String>() + "…";
     }
     s
@@ -187,7 +190,7 @@ fn walk_children(cx: &mut Ctx, parent: NodeId, path: &str, depth: usize, out: &m
             NodeKind::Text(t) => {
                 let t = collapse(t);
                 if !t.is_empty() {
-                    let mut n = SnapNode::new("text", clip(t));
+                    let mut n = SnapNode::new("text", clip(cx.overrides.whole, t));
                     n.hidden = cx.unseen(parent) || cx.folded(parent);
                     out.push(n);
                 }
@@ -354,7 +357,7 @@ fn visit(
                 .attr("href")
                 .and_then(|h| cx.base.join(h.trim()).ok())
                 .map(|u| display_url(&u));
-            widgets::states(e, &mut n);
+            widgets::states(e, &mut n, cx.overrides.whole);
             if n.name.is_empty() {
                 n.hint = names::hint(e);
             }
@@ -415,7 +418,7 @@ fn visit(
             };
             for (i, o) in opts.iter().enumerate() {
                 let oe = cx.doc.element(*o).expect("option is an element");
-                let label = clip(collapse(&cx.doc.text_content(*o)));
+                let label = clip(cx.overrides.whole, collapse(&cx.doc.text_content(*o)));
                 let mut on = SnapNode::new("option", label.clone());
                 on.hidden = n.hidden;
                 on.checked = Some(match chosen {
@@ -502,7 +505,7 @@ fn visit(
                 })
                 .map(|u| display_url(&u));
             walk_children(cx, id, &here, depth + 1, &mut n.children);
-            merge_text(&mut n.children);
+            merge_text(&mut n.children, cx.overrides.whole);
             drop_breaks(&mut n.children);
             out.push(n);
         }
@@ -564,7 +567,12 @@ fn custom(
     let holds = matches!(role, "combobox" | "textbox" | "spinbutton") && given.is_some();
     let name = given
         .or_else(|| (!shown.is_empty() && !holds).then(|| shown.clone()))
-        .unwrap_or_else(|| clip(e.attr("title").map(collapse).unwrap_or_default()));
+        .unwrap_or_else(|| {
+            clip(
+                cx.overrides.whole,
+                e.attr("title").map(collapse).unwrap_or_default(),
+            )
+        });
     let (r, here) = make_ref(cx, id, path, seen, e, &name);
     let mut n = SnapNode::new(role, name);
     n.reference = Some(r);
@@ -572,10 +580,10 @@ fn custom(
     if holds && !shown.is_empty() {
         n.value = Some(shown);
     }
-    widgets::states(e, &mut n);
+    widgets::states(e, &mut n, cx.overrides.whole);
     if inside {
         walk_children(cx, id, &here, depth + 1, &mut n.children);
-        merge_text(&mut n.children);
+        merge_text(&mut n.children, cx.overrides.whole);
         drop_breaks(&mut n.children);
     }
     if n.name.is_empty() && n.value.is_none() {
@@ -624,12 +632,12 @@ fn container(
     n.hidden = cx.unseen(id);
     let here = format!("{path}/{}", e.tag());
     walk_children(cx, id, &here, depth + 1, &mut n.children);
-    merge_text(&mut n.children);
+    merge_text(&mut n.children, cx.overrides.whole);
     drop_breaks(&mut n.children);
     if widgets::pressed(cx, id, e) {
         let (r, _) = make_ref(cx, id, path, seen, e, &n.name);
         n.reference = Some(r);
-        widgets::states(e, &mut n);
+        widgets::states(e, &mut n, cx.overrides.whole);
     }
     // What an alert, a status or a part that is pressed says is the point of it, so it is said on
     // its own line.
@@ -681,7 +689,7 @@ fn control(
         });
     } else if e.is_html("input") && kind == "file" {
         if let Some(Value::Text(names)) = typed {
-            n.value = Some(clip(names.clone()));
+            n.value = Some(clip(cx.overrides.whole, names.clone()));
         }
     } else if e.is_html("textarea")
         || (e.is_html("input")
@@ -700,17 +708,17 @@ fn control(
             Some(Value::Text(t)) if is_password => {
                 (!t.is_empty()).then(|| format!("[secret:{field_name}]"))
             }
-            Some(Value::Text(t)) => Some(clip(t.clone())),
+            Some(Value::Text(t)) => Some(clip(cx.overrides.whole, t.clone())),
             _ => page_value.filter(|v| !v.is_empty()).map(|v| {
                 if is_password {
                     format!("[secret:{field_name}]")
                 } else {
-                    clip(v)
+                    clip(cx.overrides.whole, v)
                 }
             }),
         };
     }
-    widgets::states(e, &mut n);
+    widgets::states(e, &mut n, cx.overrides.whole);
     if n.name.is_empty() {
         n.hint = names::hint(e);
     }
@@ -718,12 +726,15 @@ fn control(
 }
 
 /// Neighbouring text runs become one.
-fn merge_text(nodes: &mut Vec<SnapNode>) {
+fn merge_text(nodes: &mut Vec<SnapNode>, whole: bool) {
     let mut out: Vec<SnapNode> = Vec::with_capacity(nodes.len());
     for n in nodes.drain(..) {
         match out.last_mut() {
             Some(prev) if prev.role == "text" && n.role == "text" && prev.hidden == n.hidden => {
-                prev.name = clip(format!("{} {}", prev.name, n.name));
+                // Added in place: a whole run is not to be copied once for every piece.
+                prev.name.push(' ');
+                prev.name.push_str(&n.name);
+                prev.name = clip(whole, std::mem::take(&mut prev.name));
             }
             _ => out.push(n),
         }

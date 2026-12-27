@@ -17,7 +17,7 @@ pub use cookies::CookieJar;
 pub use ekyuma_dom::LoadError;
 #[cfg(feature = "screenshot")]
 pub use ekyuma_render::{Look, Options as ShotOptions, Shot, compare, pdf::Pdf};
-pub use ekyuma_snapshot::RefError;
+pub use ekyuma_snapshot::{Finding, RefError, SnapNode, Snapshot};
 pub use profile::{Profile, ProfileError};
 pub use session::{
     Account, ActError, Action, Allowance, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo,
