@@ -1,10 +1,12 @@
-# Lane memory cap is Linux and Android only
+# The system caps a lane's memory on Linux and Android only
 
 The worker sets `RLIMIT_CPU` everywhere it is available, `RLIMIT_AS` on Linux and `RLIMIT_DATA` on
-Android. On macOS the
-address-space limit is not reliably enforced, so `--max-memory-mb` is refused there instead of
-pretending. The caller (HQ) must watch the worker's resident size and kill it on macOS.
-Close this when the Mac measurement checkbox in `docs/ROADMAP.md` is done and a real cap is chosen.
+Android. On macOS the address-space limit is not reliably enforced, so `--max-memory-mb` is refused
+there. Instead the process the host started looks at the lane's resident size twice a second while it
+answers, and ends it past `--max-resident-mb` (2048 on macOS unless named, off elsewhere). A page
+that takes memory faster than that gets further than the cap before it is stopped, and memory the
+system has compressed or swapped out is not counted. Close this when the Mac measurement checkbox in
+`docs/ROADMAP.md` is done and the figure is chosen from it.
 
 # A page that ends its lane costs the run its state
 

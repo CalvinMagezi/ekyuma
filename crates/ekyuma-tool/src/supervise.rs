@@ -10,7 +10,7 @@ use std::os::unix::process::{ExitStatusExt, parent_id};
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -27,6 +27,9 @@ const MAX_RESTARTS: u32 = 3;
 const MAX_WAIT_MS: u64 = 30_000;
 const WAIT_MARGIN: Duration = Duration::from_secs(5);
 
+/// How often a lane held to a resident size is looked at.
+const LOOK_EVERY: Duration = Duration::from_millis(500);
+
 /// The most `sign_in` requests a run may have made for a new lane to take another. A lane counts its
 /// tries at a login in memory, so without this a page that ends the lane would buy three more.
 const MAX_SIGN_INS: u32 = 3;
@@ -40,6 +43,9 @@ pub(crate) struct Settings {
     pub max_line: usize,
     /// The same before the run is set up, as the lane has it.
     pub max_init_line: usize,
+    /// The most memory a lane may hold while it answers, looked at from outside. For a system that
+    /// will not enforce a cap itself.
+    pub max_resident_mb: Option<u64>,
 }
 
 /// Whether this process is a lane. If so it is also made to end with the process that started it: a
@@ -94,7 +100,26 @@ struct Lane {
 enum Answer {
     Reply(String),
     Late,
+    /// Over the resident size it may hold.
+    Large,
     Gone,
+}
+
+/// The memory a process holds, in MB, when the system will say.
+fn resident_mb(pid: u32) -> Option<u64> {
+    let kb: u64 = if cfg!(any(target_os = "linux", target_os = "android")) {
+        let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
+        let line = status.lines().find_map(|l| l.strip_prefix("VmRSS:"))?;
+        line.split_whitespace().next()?.parse().ok()?
+    } else {
+        // macOS has no file to read this from, and asking it directly needs `unsafe`.
+        let ps = Command::new("/bin/ps")
+            .args(["-o", "rss=", "-p", &pid.to_string()])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&ps.stdout).trim().parse().ok()?
+    };
+    Some(kb / 1024)
 }
 
 /// This program, with the arguments it was given.
@@ -184,15 +209,27 @@ impl Lane {
         }
     }
 
-    fn ask(&mut self, line: &[u8], wait: Duration) -> Answer {
+    fn ask(&mut self, line: &[u8], wait: Duration, most_mb: Option<u64>) -> Answer {
         // A lane that has gone shows as a closed reply pipe.
         if let Some(stdin) = &mut self.stdin {
             let _ = stdin.write_all(line).and_then(|()| stdin.flush());
         }
-        match self.replies.recv_timeout(wait) {
-            Ok(reply) => Answer::Reply(reply),
-            Err(RecvTimeoutError::Timeout) => Answer::Late,
-            Err(RecvTimeoutError::Disconnected) => Answer::Gone,
+        let until = Instant::now() + wait;
+        loop {
+            let left = until.saturating_duration_since(Instant::now());
+            let step = most_mb.map_or(left, |_| left.min(LOOK_EVERY));
+            match self.replies.recv_timeout(step) {
+                Ok(reply) => return Answer::Reply(reply),
+                Err(RecvTimeoutError::Disconnected) => return Answer::Gone,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            let held = most_mb.zip(resident_mb(self.child.id()));
+            if held.is_some_and(|(most, mb)| mb > most) {
+                return Answer::Large;
+            }
+            if Instant::now() >= until {
+                return Answer::Late;
+            }
         }
     }
 
@@ -279,7 +316,7 @@ impl Setup {
     fn start(&self) -> Option<Lane> {
         let mut lane = Lane::start().ok()?;
         for line in self.init.iter().chain(&self.network) {
-            match lane.ask(line, START_WAIT) {
+            match lane.ask(line, START_WAIT, None) {
                 Answer::Reply(r) if succeeded(&r) => {}
                 _ => {
                     lane.kill();
@@ -365,7 +402,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
         let wait = settings
             .max_request
             .max(Duration::from_millis(asked.wait_ms) + WAIT_MARGIN);
-        let (code, reason) = match lane.ask(&line, wait) {
+        let (code, reason) = match lane.ask(&line, wait, settings.max_resident_mb) {
             Answer::Reply(reply) => {
                 if succeeded(&reply) {
                     if asked.of_the_run("init") {
@@ -382,6 +419,10 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
                     return Some(lane.code());
                 }
                 continue;
+            }
+            Answer::Large => {
+                lane.kill();
+                ("page_crashed", why(None, Some(Fault::Memory)))
             }
             Answer::Late => {
                 lane.kill();
@@ -429,6 +470,11 @@ mod tests {
         let branch = read_request(br#"{"id":1,"op":"close","branch":"b1"}"#);
         assert!(!branch.of_the_run("close"));
         assert!(read_request(br#"{"id":2,"op":"close"}"#).of_the_run("close"));
+    }
+
+    #[test]
+    fn a_running_process_says_what_it_holds() {
+        assert!(resident_mb(std::process::id()).is_some_and(|mb| mb > 0));
     }
 
     #[test]

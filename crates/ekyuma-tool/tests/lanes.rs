@@ -80,6 +80,8 @@ fn site() -> String {
             let request = String::from_utf8_lossy(&request[..n]).into_owned();
             let body = match request.split(' ').nth(1) {
                 Some("/hang") => "<script>/(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
+                // Takes memory and keeps it, long enough to be looked at.
+                Some("/hoard") => "<script>var s = 'x'.repeat(2 ** 28); /(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
                 Some("/memory") => "<script>'x'.repeat(2 ** 31)</script>".to_owned(),
                 Some("/deep") => format!(
                     "<script>var x = {}1{};</script>",
@@ -126,6 +128,17 @@ fn a_page_that_runs_out_of_memory_costs_the_page_and_not_the_run() {
     let mut w = Worker::start(&["--max-memory-mb", "2048"]);
     w.init(&base);
     let r = w.open(&format!("{base}/memory"));
+    assert_refused(&r, "page_crashed", "memory");
+    w.assert_works(&base);
+}
+
+/// For a system that caps nothing itself, the lane is watched from outside.
+#[test]
+fn a_page_that_holds_too_much_memory_is_stopped() {
+    let base = site();
+    let mut w = Worker::start(&["--max-resident-mb", "200"]);
+    w.init(&base);
+    let r = w.open(&format!("{base}/hoard"));
     assert_refused(&r, "page_crashed", "memory");
     w.assert_works(&base);
 }
