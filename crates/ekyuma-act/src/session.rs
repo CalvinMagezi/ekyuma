@@ -181,6 +181,7 @@ impl fmt::Display for ActError {
 
 impl std::error::Error for ActError {}
 
+mod account;
 mod downloads;
 mod history;
 mod picture;
@@ -190,6 +191,7 @@ mod sign_in;
 mod styles;
 mod uploads;
 mod workers;
+pub use account::{Account, Line};
 use downloads::Downloads;
 pub use downloads::{
     DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,
@@ -928,6 +930,7 @@ impl<R: Resolve> Session<R> {
                 headers: vec![("Content-Type".into(), content_type)],
                 body,
                 only_to: carried.only_to.unwrap_or_default(),
+                cache: ekyuma_connect::CacheUse::Default,
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));

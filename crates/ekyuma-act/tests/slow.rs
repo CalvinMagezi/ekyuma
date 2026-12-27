@@ -4,7 +4,8 @@
 mod common;
 
 use common::{Req, app, page, session};
-use ekyuma_act::Session;
+use ekyuma_act::{Action, Session};
+use ekyuma_core::Problems;
 use ekyuma_net::{Network, StaticResolver};
 
 fn at(port: u16, path: &str) -> String {
@@ -137,4 +138,74 @@ fn a_page_that_gives_up_does_so_and_one_that_waits_gets_its_answer() {
         "{text}"
     );
     assert!(s.usage().network_ms > 8_000, "{:?}", s.usage());
+}
+
+/// Sends an order once, and says what it heard.
+const ORDER: &str = r#"<!doctype html><p id=out>ready</p><button id=send>Send order</button><script>
+document.querySelector('#send').addEventListener('click', async () => {
+  try {
+    await fetch('/orders', { method: 'POST', body: 'two bags' });
+    document.querySelector('#out').textContent = 'saved';
+  } catch (e) {
+    document.querySelector('#out').textContent = 'failed, try again';
+  }
+});
+</script>"#;
+
+#[test]
+fn a_lossy_link_gives_the_server_the_order_and_the_page_an_error() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/orders" => file("text/plain", "ok"),
+        "/moved" => {
+            "HTTP/1.1 302 Found\r\nLocation: /missing\r\nContent-Length: 0\r\n\r\n".to_owned()
+        }
+        "/missing" => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".to_owned(),
+        _ => page(ORDER),
+    });
+    let mut s = scripted(port);
+    s.set_network(Network::Lossy).unwrap();
+    s.open(&at(port, "/")).unwrap();
+    let click = |s: &mut Session<StaticResolver>| {
+        let text = look(s);
+        let line = text.lines().find(|l| l.contains("Send order")).unwrap();
+        let reference = line.rsplit('[').next().unwrap().split(']').next().unwrap();
+        s.act(Action::Click {
+            reference: reference.to_owned(),
+        })
+        .unwrap();
+    };
+    // The page is the first request, so the third order is the fourth and its answer is lost.
+    for want in ["saved", "saved", "failed, try again"] {
+        click(&mut s);
+        let text = look(&mut s);
+        assert!(text.contains(want), "{want}: {text}");
+    }
+    let orders = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.path == "/orders")
+        .count();
+    assert_eq!(orders, 3, "the server has the one the page thinks failed");
+
+    s.open(&at(port, "/missing")).unwrap();
+    let broke = Problems::read(s.events().events()).requests;
+    let why: Vec<(&str, Option<u16>, Option<&str>)> = broke
+        .iter()
+        .map(|b| {
+            let path = b.url.rsplit('/').next().unwrap();
+            (path, b.status, b.error.as_deref())
+        })
+        .collect();
+    assert_eq!(
+        why,
+        [
+            ("orders", None, Some("refused: answer_lost")),
+            ("missing", Some(404), None)
+        ]
+    );
+    let account = s.account();
+    assert_eq!(account.requests, 5);
+    assert_eq!(account.heaviest.len(), 3);
+    assert!(account.heaviest[0].bytes > 100, "{account:?}");
 }

@@ -1311,10 +1311,10 @@ class EventTarget {
     N('abort', id);
     return true;
   };
-  function sendRequest(method, url, headers, body, mode, credentials, redirect, done) {
+  function sendRequest(method, url, headers, body, mode, credentials, redirect, done, cache) {
     const flat = [];
     for (const [k, v] of headers) flat.push(String(k), String(v));
-    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials), String(redirect));
+    const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials), String(redirect), String(cache || 'default'));
     inflight.set(id, done);
     return id;
   }
@@ -1345,7 +1345,7 @@ class EventTarget {
         r.type = kind;
         r.redirected = redirected;
         resolve(r);
-      });
+      }, init.cache || (req && req.cache));
       // A request given up before its answer arrives fails now, and the answer is thrown away.
       if (signal && signal.addEventListener) {
         over = () => { if (giveUp(id)) reject(signal.reason); };

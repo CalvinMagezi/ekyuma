@@ -129,6 +129,7 @@ fn follows_redirects_through_the_door_and_turns_a_post_into_a_get() {
         )],
         body: b"a=1&b=2".to_vec(),
         only_to: Vec::new(),
+        cache: Default::default(),
     };
     let (resp, pinned) = Connector::new()
         .unwrap()
@@ -356,6 +357,7 @@ fn request_headers_cannot_smuggle_a_second_request_or_override_ours() {
             headers: vec![(k.into(), v.into())],
             body: vec![],
             only_to: Vec::new(),
+            cache: Default::default(),
         };
         let r = c.request(&mut door, "http://127.0.0.1:1/", req, &clock);
         assert!(matches!(r, Err(FetchError::BadRequest(_))), "{k}: {r:?}");
@@ -365,6 +367,7 @@ fn request_headers_cannot_smuggle_a_second_request_or_override_ours() {
         headers: vec![],
         body: b"x".to_vec(),
         only_to: Vec::new(),
+        cache: Default::default(),
     };
     assert!(matches!(
         c.request(&mut door, "http://127.0.0.1:1/", req, &clock),
@@ -472,6 +475,7 @@ fn a_part_of_a_file_is_asked_for_as_it_is() {
         headers: vec![("Range".into(), "bytes=0-3".into())],
         body: vec![],
         only_to: Vec::new(),
+        cache: Default::default(),
     };
     Connector::new()
         .unwrap()

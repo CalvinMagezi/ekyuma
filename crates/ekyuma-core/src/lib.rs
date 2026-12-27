@@ -169,6 +169,10 @@ pub enum Event {
         url: String,
         status: u16,
     },
+    /// The run's HTTP cache answered, and no server was asked.
+    Cached {
+        url: String,
+    },
     /// The policy door or the connector said no. `url` is log-safe, `code` is `Refusal::code`.
     Refused {
         url: String,
