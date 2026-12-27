@@ -14,6 +14,20 @@
   const CHANGES = { __proto__: null, append: 1, insert: 1, detach: 1, setattr: 1, rmattr: 1, setdata: 1, settext: 1, setinner: 1 };
   const N = (op, ...a) => (watching && CHANGES[op] ? mutate(op, a) : ek(op, ...a));
   const cache = new Map();
+  // Taken before any page script, so a page cannot change what these do.
+  const eachEntry = Function.prototype.call.bind(Map.prototype.forEach);
+  const keysOf = Object.keys;
+  const startsWith = Function.prototype.call.bind(String.prototype.startsWith);
+  const mapGet = Function.prototype.call.bind(Map.prototype.get);
+  const describe = Object.getOwnPropertyDescriptor;
+  const owns = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+  // What an object holds itself, read without running any of the page's code.
+  const plain = (o, k) => { const d = describe(o, k); return d && owns(d, 'value') ? d.value : undefined; };
+  // Past this many, a page is saying nothing by listening.
+  const MAX_PRESSABLE = 20000;
+  // What a person does to press something, and the names React gives the same.
+  const PRESSES = ['click', 'mousedown', 'mouseup', 'pointerdown', 'pointerup'];
+  const REACT_PRESSES = ['onClick', 'onMouseDown', 'onMouseUp', 'onPointerDown', 'onPointerUp'];
   // By target: nodes by number, and anything else held weakly, so a request that is done with can
   // go along with its listeners.
   const byTarget = () => {
@@ -22,7 +36,7 @@
     // Only an object can be held weakly. A node with no number, or no target at all, goes with the
     // numbers.
     const of = (k) => (k !== null && (typeof k === 'object' || typeof k === 'function') ? held : numbered);
-    return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); } };
+    return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); }, eachNumbered: (f) => { eachEntry(numbered, f); } };
   };
   const listeners = byTarget();
   let now = 0;
@@ -1577,9 +1591,19 @@ class EventTarget {
       },
       click(id) {
         const el = wrap(id);
+        // As in a browser, a switched-off control hears nothing.
+        const field = el.closest && el.closest('button, input, select, textarea');
+        if (field && field.hasAttribute('disabled')) return false;
         const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
         ev.isTrusted = true;
         el.dispatchEvent(ev);
+        // A summary opens and shuts its details.
+        const summary = !ev.defaultPrevented && el.closest && el.closest('summary');
+        const details = summary && summary.parentElement;
+        if (details && details.localName === 'details') {
+          if (details.hasAttribute('open')) details.removeAttribute('open'); else details.setAttribute('open', '');
+          details.dispatchEvent(new Event('toggle'));
+        }
         return ev.defaultPrevented;
       },
       // A form sent by its button or by Enter tells the page first, which may cancel it.
@@ -1628,6 +1652,39 @@ class EventTarget {
     const call = api[key];
     api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
   }
+  // Which elements are listened to for a press, as their numbers: by `addEventListener`, by an
+  // `onclick` property, or by what React rendered them with. React listens at the root for all of
+  // its elements, so only its own record says which one is meant. Added last and fixed in place,
+  // so a page cannot answer for the engine.
+  Object.defineProperty(api, 'clickable', {
+    value: () => {
+      let found = '';
+      let count = 0;
+      const add = (id) => { if (count < MAX_PRESSABLE && id >= 0) { count++; found += id + ','; } };
+      listeners.eachNumbered((byType, id) => {
+        try {
+          for (let i = 0; i < PRESSES.length; i++) {
+            const list = mapGet(byType, PRESSES[i]);
+            if (list && list.length) { add(id); return; }
+          }
+        } catch (_e) { /* one element's record is not worth the others' */ }
+      });
+      handlers.eachNumbered((m, id) => {
+        for (let i = 0; i < PRESSES.length; i++) if (plain(m, PRESSES[i])) { add(id); return; }
+      });
+      eachEntry(cache, (w, id) => {
+        try {
+          const keys = keysOf(w);
+          for (let i = 0; i < keys.length; i++) {
+            if (!startsWith(keys[i], '__reactProps') && !startsWith(keys[i], '__reactEventHandlers')) continue;
+            const props = plain(w, keys[i]);
+            for (let j = 0; props && j < REACT_PRESSES.length; j++) if (typeof plain(props, REACT_PRESSES[j]) === 'function') { add(id); return; }
+          }
+        } catch (_e) { /* as above */ }
+      });
+      return found;
+    },
+  });
   Object.defineProperty(g, '__ek', { value: api });
   g.isSecureContext = ek('secure');
   // What the files run straight after this one need from the host. Each takes what it needs, and

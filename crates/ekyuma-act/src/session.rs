@@ -6,7 +6,9 @@ use ekyuma_core::{Event, EventLog, Secret, scrub_all};
 use ekyuma_dom::{LoadError, NodeId, Page, load_request};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
-use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
+use ekyuma_snapshot::{
+    Diff, Overrides, RefError, Snapshot, Value, diff, is_disabled, render, snapshot,
+};
 use url::Url;
 
 use crate::cookies::{Asking, CookieJar, Lane};
@@ -326,6 +328,7 @@ impl<R: Resolve> Session<R> {
         Overrides {
             values: self.typed.clone(),
             styled: None,
+            listening: Default::default(),
         }
     }
 
@@ -334,9 +337,11 @@ impl<R: Resolve> Session<R> {
         let styled = self.styled();
         #[cfg(not(feature = "screenshot"))]
         let styled = None;
+        let listening = self.listening();
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let overrides = Overrides {
             styled,
+            listening,
             ..self.overrides()
         };
         Ok(snapshot(&page.document, &page.url, self.epoch, &overrides))
@@ -464,7 +469,7 @@ impl<R: Resolve> Session<R> {
                 if doc.tag(id) != Some("select") {
                     return Err(ActError::NotApplicable("only a select has options"));
                 }
-                if doc.attr(id, "disabled").is_some() {
+                if is_disabled(doc, id) {
                     return Err(ActError::Disabled);
                 }
                 let value = doc
@@ -577,7 +582,7 @@ impl<R: Resolve> Session<R> {
         if !ok {
             return Err(ActError::NotApplicable("not a text field"));
         }
-        if e.has_attr("disabled") || e.has_attr("readonly") {
+        if is_disabled(doc, id) || e.has_attr("readonly") {
             return Err(ActError::Disabled);
         }
         Ok(())
@@ -595,7 +600,7 @@ impl<R: Resolve> Session<R> {
         if !e.is_html("input") || !matches!(ty.as_str(), "checkbox" | "radio") {
             return Err(ActError::NotApplicable("not a checkbox or radio"));
         }
-        if e.has_attr("disabled") {
+        if is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
         if ty == "radio" {
@@ -633,7 +638,7 @@ impl<R: Resolve> Session<R> {
         let e = doc
             .element(id)
             .ok_or(ActError::NotApplicable("not an element"))?;
-        if e.has_attr("disabled") {
+        if e.has_attr("disabled") || is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
         let ty = e
@@ -695,6 +700,21 @@ impl<R: Resolve> Session<R> {
             }
             // With scripts on, the listeners already ran; there is no default action to add.
             _ if self.runtime.is_some() => Ok(self.outcome(false)),
+            "summary" => {
+                let details = doc
+                    .parent(id)
+                    .filter(|p| doc.tag(*p) == Some("details"))
+                    .ok_or(ActError::NotApplicable("nothing to click here"))?;
+                let open = doc.attr(details, "open").is_some();
+                if let Some(page) = self.page.as_mut() {
+                    if open {
+                        page.document.remove_attr(details, "open");
+                    } else {
+                        page.document.set_attr(details, "open", "");
+                    }
+                }
+                Ok(self.outcome(false))
+            }
             "button" => Err(ActError::Unsupported("a button that runs page scripts")),
             _ => Err(ActError::NotApplicable("nothing to click here")),
         }

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use ekyuma_dom::{Document, NodeId};
-use ekyuma_snapshot::Value;
+use ekyuma_snapshot::{Value, is_disabled};
 
 /// A field's value. A secret is a place to look it up, not the value.
 #[derive(Debug, Clone, PartialEq)]
@@ -87,7 +87,7 @@ pub(crate) fn collect(
     for c in controls(doc, form) {
         let e = doc.element(c).expect("a control is an element");
         let name = e.attr("name").unwrap_or("");
-        if name.is_empty() || e.has_attr("disabled") {
+        if name.is_empty() || e.has_attr("disabled") || is_disabled(doc, c) {
             continue;
         }
         let ty = e

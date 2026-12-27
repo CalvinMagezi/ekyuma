@@ -13,7 +13,7 @@ use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
     Config, FetchRequest, FetchResponse, Net, PageCall, PageEvent, Report, ScriptRuntime, WsEvent,
 };
-use ekyuma_snapshot::Value;
+use ekyuma_snapshot::{Value, is_disabled};
 use url::Url;
 
 use super::workers::Workers;
@@ -654,6 +654,14 @@ impl<R: Resolve> Session<R> {
         Some(out)
     }
 
+    /// What the open page's scripts listen to for a click, so a snapshot can offer it.
+    pub(super) fn listening(&mut self) -> HashSet<NodeId> {
+        self.runtime
+            .as_mut()
+            .map(|rt| rt.clickable().into_iter().collect())
+            .unwrap_or_default()
+    }
+
     /// Let pages run their scripts. Off by default: a lane that never asks sees exactly what it saw
     /// before scripts existed.
     pub fn enable_scripts(&mut self) {
@@ -907,6 +915,12 @@ impl<R: Resolve> Session<R> {
 
     /// A click from the agent: the page's listeners first, then the default action unless one cancelled it.
     pub(super) fn click(&mut self, id: NodeId) -> Result<Outcome, ActError> {
+        // A browser tells a disabled control nothing: its listeners must not run.
+        if let Some(page) = &self.page
+            && is_disabled(&page.document, id)
+        {
+            return Err(ActError::Disabled);
+        }
         if self.runtime.is_none() {
             return self.click_default(id);
         }
