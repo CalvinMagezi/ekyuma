@@ -4,16 +4,16 @@
 use std::collections::HashSet;
 
 use ekyuma_connect::{
-    Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
-    WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
+    Asker, CacheUse, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request,
+    Tainting, WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
-use ekyuma_core::{Event, EventLog};
+use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
     Config, FetchRequest, FetchResponse, Net, PageCall, PageEvent, Report, ScriptRuntime, WsEvent,
 };
-use ekyuma_snapshot::Value;
+use ekyuma_snapshot::{Value, is_disabled};
 use url::Url;
 
 use super::workers::Workers;
@@ -463,7 +463,14 @@ impl<R: Resolve> SessionNet<'_, R> {
             headers,
             body,
             only_to: carried.only_to.unwrap_or_default(),
+            cache: match req.cache {
+                "no-store" => CacheUse::Skip,
+                _ if mode == Mode::Navigate => CacheUse::Document,
+                "no-cache" => CacheUse::Revalidate,
+                _ => CacheUse::Default,
+            },
         };
+        self.connector.set_site(&origin_string(&asker_origin));
         // A worker passing a page load on asks as whoever started the load did.
         let asking = match (mode, &self.initiator) {
             (Mode::Navigate, Some(from)) => Asking::page_load(from.clone()),
@@ -498,6 +505,12 @@ impl<R: Resolve> SessionNet<'_, R> {
             self.passwords_sent.push(status);
         }
         for st in &steps {
+            if st.cached {
+                self.log.push(Event::Cached {
+                    url: st.url.clone(),
+                });
+                continue;
+            }
             self.log.push(Event::Request {
                 method: st.method.to_owned(),
                 url: st.url.clone(),
@@ -641,6 +654,9 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
 /// The most storage one run holds for all the origins it visits, in bytes.
 const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
 
+/// The shortest a console line the runtime has cut can be.
+const LONG_LINE: usize = 200;
+
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
 
@@ -729,6 +745,14 @@ impl<R: Resolve> Session<R> {
         };
         self.runtime = Some(rt);
         Some(out)
+    }
+
+    /// What the open page's scripts listen to for a click, so a snapshot can offer it.
+    pub(super) fn listening(&mut self) -> HashSet<NodeId> {
+        self.runtime
+            .as_mut()
+            .map(|rt| rt.clickable().into_iter().collect())
+            .unwrap_or_default()
     }
 
     /// Let pages run their scripts. Off by default: a lane that never asks sees exactly what it saw
@@ -859,7 +883,13 @@ impl<R: Resolve> Session<R> {
     }
 
     pub(super) fn console(&mut self, level: &str, text: &str) {
-        let text = self.scrub(text);
+        // The script runtime cuts a long line before it gets here, through anything in it.
+        let cut = text.chars().count() >= LONG_LINE;
+        let mut text = self.scrub(text);
+        if cut {
+            let secrets: Vec<_> = self.profiles.values().flat_map(Profile::secrets).collect();
+            text = scrub_cut(&secrets, &text, true);
+        }
         self.log.push(Event::Console {
             level: level.to_owned(),
             text,
@@ -1011,6 +1041,12 @@ impl<R: Resolve> Session<R> {
 
     /// A click from the agent: the page's listeners first, then the default action unless one cancelled it.
     pub(super) fn click(&mut self, id: NodeId) -> Result<Outcome, ActError> {
+        // A browser tells a disabled control nothing: its listeners must not run.
+        if let Some(page) = &self.page
+            && is_disabled(&page.document, id)
+        {
+            return Err(ActError::Disabled);
+        }
         if self.runtime.is_none() {
             return self.click_default(id);
         }

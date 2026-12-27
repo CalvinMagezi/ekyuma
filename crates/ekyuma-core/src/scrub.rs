@@ -1,7 +1,7 @@
 //! Taking secrets out of text and bytes. Every secret of a run is looked for in one pass, so that one
 //! inside another, or two that overlap, leave nothing of either behind.
 
-use crate::Secret;
+use crate::{Secret, one_line};
 use std::borrow::Cow;
 
 /// `data` with every secret replaced by its label, however it is written: as it is, in base64, or
@@ -18,6 +18,8 @@ pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
             let coded = coded.trim_end_matches('=');
             [
                 secret.expose().as_bytes().to_vec(),
+                // As page text is put on a line, before it gets here.
+                one_line(secret.expose()).into_bytes(),
                 coded.as_bytes().to_vec(),
                 coded.replace('+', "-").replace('/', "_").into_bytes(),
                 secret.redacted().into_bytes(),
@@ -47,6 +49,50 @@ pub fn scrub_all(secrets: &[&Secret], data: &[u8]) -> Vec<u8> {
         }
     }
     replace(data, found)
+}
+
+/// Page text is often cut to a length before it is scrubbed, and a cut through a value leaves its
+/// start, which matches nothing. This replaces a start of four characters or more that ends where
+/// text was cut: before each `…`, and at the very end if `end_is_cut`.
+pub fn scrub_cut(secrets: &[&Secret], text: &str, end_is_cut: bool) -> String {
+    let mut out = text.to_owned();
+    let mut cuts: Vec<usize> = text.match_indices('…').map(|(at, _)| at).collect();
+    if end_is_cut {
+        cuts.push(text.len());
+    }
+    // From the back, so that the earlier places stay where they are. A cut inside what was just
+    // replaced is gone with it.
+    let mut kept = out.len();
+    for cut in cuts.into_iter().rev() {
+        if cut > kept {
+            continue;
+        }
+        let before = &out[..cut];
+        let start = secrets
+            .iter()
+            .flat_map(|secret| {
+                // As it is, and as a snapshot quotes it.
+                let value = secret.expose();
+                let quoted = value.replace('\\', "\\\\").replace('"', "\\\"");
+                [value.to_owned(), quoted, one_line(value)]
+                    .into_iter()
+                    .filter_map(|spelling| {
+                        spelling
+                            .char_indices()
+                            .map(|(at, _)| at)
+                            .skip(4)
+                            .filter(|at| before.ends_with(&spelling[..*at]))
+                            .last()
+                            .map(|length| (length, *secret))
+                    })
+            })
+            .max_by_key(|(length, _)| *length);
+        if let Some((length, secret)) = start {
+            out.replace_range(cut - length..cut, &secret.redacted());
+            kept = cut - length;
+        }
+    }
+    out
 }
 
 type Find<'a> = (usize, usize, &'a Secret);
@@ -362,6 +408,33 @@ mod tests {
             assert_eq!(clean(&order, "sam-hunter2-9999!"), "[secret:pass]!");
             assert_eq!(clean(&order, "sam"), "[secret:user]");
         }
+    }
+
+    #[test]
+    fn the_start_of_a_value_left_by_a_cut_is_taken_out_too() {
+        let s = Secret::new("p", "Tr0ub4\"dor");
+        for (cut, end, want) in [
+            ("say Tr0ub4… more", false, "say [secret:p]… more"),
+            (
+                "say Tr0ub4\\\"do… and Tr0u…",
+                false,
+                "say [secret:p]… and [secret:p]…",
+            ),
+            ("log Tr0ub4", true, "log [secret:p]"),
+            // Too short to tell from chance, or not where a cut was.
+            ("say Tr0…", false, "say Tr0…"),
+            ("say Tr0ub4", false, "say Tr0ub4"),
+        ] {
+            assert_eq!(scrub_cut(&[&s], cut, end), want, "{cut}");
+        }
+        // A value with the mark of a cut in it.
+        let odd = Secret::new("o", "abcdefghij\u{2026}klmn");
+        assert_eq!(
+            scrub_cut(&[&odd], "abcdefghij\u{2026}klm\u{2026}", false),
+            "[secret:o]\u{2026}"
+        );
+        let spaced = Secret::new("s", "open\u{a0}sesame");
+        assert_eq!(clean(&[&spaced], "say open sesame"), "say [secret:s]");
     }
 
     #[test]

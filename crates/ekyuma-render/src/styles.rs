@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use blitz_html::HtmlDocument;
 use ekyuma_dom::{Document, ElementBox, NodeId};
 use style::computed_values::visibility::T as Visibility;
+use style::values::specified::ui::CursorKind;
 use style_traits::ToCss as _;
 use url::Url;
 
@@ -27,6 +28,9 @@ const MAX_INLINE: u32 = 2_000;
 pub struct Unseen {
     /// Under `display: none`, or `visibility: hidden`.
     pub hidden: HashSet<NodeId>,
+    /// Where the pointer turns into a hand: the outermost element that does it. A page says this of
+    /// what it means to be clicked, whatever tag it is.
+    pub pointer: HashSet<NodeId>,
     /// Stylesheets the page names that could not be had.
     pub missing: u32,
 }
@@ -40,8 +44,10 @@ pub fn unseen_by_style(
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Option<Unseen>, RenderError> {
     laid_out(document, base_url, fetch, None, |doc, ids, missing| {
+        let (hidden, pointer) = collect(doc, ids);
         Unseen {
-            hidden: collect(doc, ids),
+            hidden,
+            pointer,
             missing,
         }
     })
@@ -352,10 +358,10 @@ fn imports(css: &str, base: &Url) -> Vec<String> {
         .collect()
 }
 
-fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> HashSet<NodeId> {
-    let mut hidden = HashSet::new();
-    let mut stack = vec![(doc.root_element().id, false)];
-    while let Some((id, mut gone)) = stack.pop() {
+fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> (HashSet<NodeId>, HashSet<NodeId>) {
+    let (mut hidden, mut pointer) = (HashSet::new(), HashSet::new());
+    let mut stack = vec![(doc.root_element().id, false, false)];
+    while let Some((id, mut gone, mut hand)) = stack.pop() {
         let Some(node) = doc.get_node(id) else {
             continue;
         };
@@ -367,19 +373,28 @@ fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> HashSet<NodeId> {
             let invisible = styles
                 .as_ref()
                 .is_some_and(|s| s.get_inherited_box().visibility != Visibility::Visible);
-            if (gone || invisible)
-                && let Some(ours) = element
-                    .attrs()
-                    .iter()
-                    .find(|a| &*a.name.local == TAG)
-                    .and_then(|a| ids.get(a.value.parse::<usize>().ok()?))
-            {
-                hidden.insert(*ours);
+            let pointing = styles
+                .as_ref()
+                .is_some_and(|s| s.get_inherited_ui().cursor.keyword == CursorKind::Pointer);
+            let starts = pointing && !hand;
+            hand = pointing;
+            let ours = element
+                .attrs()
+                .iter()
+                .find(|a| &*a.name.local == TAG)
+                .and_then(|a| ids.get(a.value.parse::<usize>().ok()?));
+            if let Some(ours) = ours {
+                if gone || invisible {
+                    hidden.insert(*ours);
+                }
+                if starts {
+                    pointer.insert(*ours);
+                }
             }
         }
-        stack.extend(node.children.iter().map(|c| (*c, gone)));
+        stack.extend(node.children.iter().map(|c| (*c, gone, hand)));
     }
-    hidden
+    (hidden, pointer)
 }
 
 /// Every tagged element's box. The root element answers for the window, as it does in a browser.

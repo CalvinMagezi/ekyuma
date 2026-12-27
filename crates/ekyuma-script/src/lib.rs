@@ -759,6 +759,7 @@ impl ScriptRuntime {
                     mode,
                     credentials,
                     redirect: "follow",
+                    cache: "default",
                     method: "GET".to_owned(),
                     url: u.to_string(),
                     headers: Vec::new(),
@@ -854,6 +855,7 @@ impl ScriptRuntime {
                 mode: "cors",
                 credentials,
                 redirect: "follow",
+                cache: "default",
                 method: "GET".to_owned(),
                 url: u.to_string(),
                 headers: Vec::new(),
@@ -1051,6 +1053,28 @@ impl ScriptRuntime {
 
     pub(crate) fn array(&mut self, items: Vec<JsValue>) -> JsValue {
         boa_engine::object::builtins::JsArray::from_iter(items, &mut self.ctx).into()
+    }
+
+    /// Elements the page listens to for a click or a press, however it asked. Only a hint: what it
+    /// names came from the page.
+    pub fn clickable(&mut self) -> Vec<NodeId> {
+        let list = self
+            .ctx
+            .eval(Source::from_bytes("__ek.clickable()"))
+            .ok()
+            .and_then(|v| v.as_string())
+            .map(|s| s.to_std_string_escaped())
+            .unwrap_or_default();
+        STATE.with(|s| {
+            let state = s.borrow();
+            let Some(state) = state.as_ref() else {
+                return Vec::new();
+            };
+            list.split(',')
+                .filter_map(|n| n.parse().ok().map(NodeId))
+                .filter(|n| (n.0 as usize) < state.doc.len() && state.doc.element(*n).is_some())
+                .collect()
+        })
     }
 }
 

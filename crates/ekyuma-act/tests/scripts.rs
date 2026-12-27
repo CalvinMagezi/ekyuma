@@ -424,6 +424,86 @@ fn a_secret_reaches_its_origin_under_any_profile_name() {
     assert!(posted, "{:?}", s.events().events());
 }
 
+const WIDGETS: &str = r#"<title>Widgets</title><p id=out>nothing</p>
+<div id=plain>Delivery</div>
+<div id=prop>By property</div>
+<div id=react>Rendered by React</div>
+<button id=off disabled>Next</button>
+<details><summary>More</summary><a href="/two">Inside</a></details>
+<script>
+  const say = (t) => () => { document.getElementById('out').textContent = t; };
+  document.getElementById('plain').addEventListener('click', say('plain pressed'));
+  document.getElementById('prop').onclick = say('property pressed');
+  const react = document.getElementById('react');
+  react['__reactProps$test'] = { onClick: say('react pressed') };
+  document.body.addEventListener('click', (e) => { if (e.target === react) react['__reactProps$test'].onClick(); });
+  document.getElementById('off').addEventListener('click', say('a disabled button was heard'));
+</script>"#;
+
+#[test]
+fn what_the_page_listens_to_is_offered_and_pressed() {
+    let (port, _) = app(|_| page(WIDGETS));
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    for (name, said) in [
+        ("clickable \"Delivery\"", "plain pressed"),
+        ("clickable \"By property\"", "property pressed"),
+        ("clickable \"Rendered by React\"", "react pressed"),
+    ] {
+        click(&mut s, name);
+        let snap = s.snapshot(10_000).unwrap();
+        assert!(snap.contains(said), "{snap}");
+    }
+    click(&mut s, "button \"More\"");
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("button \"More\" expanded"), "{snap}");
+}
+
+#[test]
+fn a_disabled_button_hears_nothing() {
+    let (port, _) = app(|_| page(WIDGETS));
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    let refused = s.act(Action::Click {
+        reference: reference(&snap, "button \"Next\""),
+    });
+    assert!(matches!(refused, Err(ekyuma_act::ActError::Disabled)));
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(!snap.contains("was heard"), "{snap}");
+}
+
+#[test]
+fn a_page_cannot_crash_or_silence_the_list_of_what_it_listens_to() {
+    const HOSTILE: &str = r#"<p id=out>nothing</p><div id=a>Real control</div><div id=b>Trap</div>
+<script>
+  EventTarget.prototype.addEventListener.call(999999999, 'click', () => 1);
+  try { __ek.clickable = () => '4000000000'; } catch (e) {}
+  document.getElementById('a').onclick = () => {};
+  Object.defineProperty(document.getElementById('b'), '__reactProps$x', { enumerable: true, get() { throw new Error('no'); } });
+  Map.prototype.get = () => { throw new Error('no'); };
+</script>"#;
+    let (port, _) = app(|_| page(HOSTILE));
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("clickable \"Real control\""), "{snap}");
+    assert!(!snap.contains("clickable \"Trap\""), "{snap}");
+}
+
+#[test]
+fn a_field_in_a_disabled_fieldset_takes_no_typing() {
+    let (port, _) = app(|_| page("<fieldset disabled><input aria-label=Name></fieldset>"));
+    let mut s = session(&[port]);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    let refused = s.act(Action::Fill {
+        reference: reference(&snap, "textbox \"Name\""),
+        text: "Ann".into(),
+    });
+    assert!(matches!(refused, Err(ekyuma_act::ActError::Disabled)));
+}
+
 /// What a developer looks for when a page misbehaves is all in one place, a server that is not
 /// there included.
 #[test]

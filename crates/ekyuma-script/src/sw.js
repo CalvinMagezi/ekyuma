@@ -89,7 +89,7 @@
     dispatch(ev);
     Promise.all(ev.__waits).then(() => finish(id, 'ok'), (e) => finish(id, 'failed', why(e)));
   };
-  api.swFetch = (id, url, method, flat, body, mode, destination, credentials, redirect) => {
+  api.swFetch = (id, url, method, flat, body, mode, destination, credentials, redirect, cache) => {
     const headers = new Headers();
     for (let i = 0; i + 1 < flat.length; i += 2) headers.append(flat[i], flat[i + 1]);
     const request = new Request(url, { method, headers, body: body === null ? undefined : body });
@@ -99,6 +99,7 @@
     // (its `redirect` is `manual`), so the page is loaded at the address it was sent to.
     request.redirect = redirect;
     request.destination = destination;
+    request.cache = cache;
     const navigating = mode === 'navigate';
     const ev = new FetchEvent('fetch', { request, clientId: navigating ? '' : client.id, resultingClientId: navigating ? client.id : '', cancelable: true });
     dispatch(ev);

@@ -308,6 +308,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 mode: "same-origin",
                 credentials: "same-origin",
                 redirect: "error",
+                cache: "no-cache",
                 method: "GET".to_owned(),
                 url: script.to_owned(),
                 headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
@@ -598,6 +599,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 credentials: req.credentials,
                 redirect: req.redirect,
                 destination: req.destination,
+                cache: req.cache,
             };
             let answer = self
                 .ask(&scope, &request, Some(&client), &page)
@@ -728,6 +730,7 @@ impl<R: Resolve> Session<R> {
                             credentials: "include",
                             redirect: "manual",
                             destination: "document",
+                            cache: "default",
                         },
                         None,
                         &at,
@@ -816,6 +819,7 @@ impl<R: Resolve> Session<R> {
                     credentials: "include",
                     redirect: "follow",
                     destination,
+                    cache: "default",
                 },
                 Some(&client),
                 &page,
