@@ -364,6 +364,8 @@ impl CookieJar {
     fn keep(&mut self, url: &Url, set_cookie: &[&str], asking: &Asking, now_ms: u64) {
         // Another site's answer to a part of a page sets, or takes away, only what it may get back.
         let whole = asking.load || asking.same_site(url);
+        self.cookies
+            .retain(|o| o.expires_ms.is_none_or(|e| e > now_ms));
         for h in set_cookie {
             let Some((c, delete)) = parse(url, h, now_ms) else {
                 continue;
@@ -397,36 +399,49 @@ impl CookieJar {
             if delete {
                 continue;
             }
-            self.make_room(&c);
-            self.cookies.push(c);
+            if self.make_room(&c) {
+                self.cookies.push(c);
+            }
         }
     }
 
     /// Drop the oldest of `new`'s own site when it has its share, and when the jar is full the
     /// oldest of whichever site holds the most, so that one site cannot push the others out.
-    fn make_room(&mut self, new: &Cookie) {
+    /// Drop the oldest cookie of a full site or jar, one without `Secure` for choice: many junk
+    /// cookies sent over plain HTTP must not push out a `Secure` one and take its name. Returns
+    /// whether there is room for `new`.
+    fn make_room(&mut self, new: &Cookie) -> bool {
         let site = registrable(&new.domain);
         let mine = |o: &Cookie| registrable(&o.domain) == site;
-        if self.cookies.iter().filter(|o| mine(o)).count() >= MAX_PER_SITE
-            && let Some(i) = self.cookies.iter().position(mine)
-        {
+        if self.cookies.iter().filter(|o| mine(o)).count() >= MAX_PER_SITE {
+            let weakest = self
+                .cookies
+                .iter()
+                .position(|o| mine(o) && !o.secure)
+                .or_else(|| new.secure.then(|| self.cookies.iter().position(mine))?);
+            let Some(i) = weakest else {
+                return false;
+            };
             self.cookies.remove(i);
         }
         if self.cookies.len() < MAX_COOKIES {
-            return;
+            return true;
         }
         let mut held: HashMap<&str, usize> = HashMap::new();
         for o in &self.cookies {
             *held.entry(registrable(&o.domain)).or_default() += 1;
         }
         let most = held.values().copied().max().unwrap_or(0);
+        let biggest = |o: &Cookie| held[registrable(&o.domain)] == most;
         if let Some(i) = self
             .cookies
             .iter()
-            .position(|o| held[registrable(&o.domain)] == most)
+            .position(|o| biggest(o) && !o.secure)
+            .or_else(|| self.cookies.iter().position(biggest))
         {
             self.cookies.remove(i);
         }
+        true
     }
 }
 
@@ -471,6 +486,32 @@ mod tests {
         j.store(&u("http://a.example.com/"), &["theme=dark"], 0);
         j.store(&safe, &["sid=; Max-Age=0; Path=/"], 0);
         assert_eq!(j.cookie_header(&safe, 0).as_deref(), Some("theme=dark"));
+    }
+
+    #[test]
+    fn junk_over_http_does_not_push_a_secure_cookie_out() {
+        let mut j = CookieJar::new();
+        let safe = u("https://a.example.com/");
+        j.store(&safe, &["sid=real; Secure; Path=/"], 0);
+        let junk: Vec<String> = (0..MAX_PER_SITE + 10).map(|i| format!("j{i}=1")).collect();
+        let junk: Vec<&str> = junk.iter().map(String::as_str).collect();
+        j.store(&u("http://a.example.com/"), &junk, 0);
+        j.store(&u("http://a.example.com/"), &["sid=theirs; Path=/"], 0);
+        assert!(j.cookie_header(&safe, 0).unwrap().contains("sid=real"));
+        assert_eq!(j.len(), MAX_PER_SITE);
+    }
+
+    #[test]
+    fn a_secure_cookie_that_has_run_out_holds_nothing() {
+        let mut j = CookieJar::new();
+        j.store(
+            &u("https://a.example.com/"),
+            &["sid=old; Secure; Max-Age=1; Path=/"],
+            0,
+        );
+        let http = u("http://a.example.com/");
+        j.store(&http, &["sid=new; Path=/"], 5_000);
+        assert_eq!(j.cookie_header(&http, 5_000).as_deref(), Some("sid=new"));
     }
 
     #[test]

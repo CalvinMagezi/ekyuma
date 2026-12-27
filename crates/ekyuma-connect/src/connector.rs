@@ -441,8 +441,12 @@ impl Connector {
             if turns_to_get {
                 req.method = Method::Get;
                 req.body.clear();
-                req.headers
-                    .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+                // A browser sends no `Origin` when a form's answer sends a navigation on.
+                let navigation = asker.is_none();
+                req.headers.retain(|(k, _)| {
+                    !(k.eq_ignore_ascii_case("content-type")
+                        || navigation && k.eq_ignore_ascii_case("origin"))
+                });
             }
             if !req.only_to.is_empty()
                 && !Origin::of(pinned.url()).is_ok_and(|o| req.only_to.contains(&o))
