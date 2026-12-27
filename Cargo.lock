@@ -820,7 +820,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "ekyuma-act"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ekyuma-connect",
  "ekyuma-core",
@@ -836,7 +836,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-connect"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ekyuma-net",
  "flate2",
@@ -849,7 +849,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-core"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "serde",
  "serde_json",
@@ -857,7 +857,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-dom"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ekyuma-connect",
  "ekyuma-core",
@@ -869,21 +869,21 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-fixtures"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ekyuma-connect",
 ]
 
 [[package]]
 name = "ekyuma-net"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "url",
 ]
 
 [[package]]
 name = "ekyuma-render"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "anyrender",
  "anyrender_vello_cpu",
@@ -903,7 +903,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-script"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "boa_engine",
  "ekyuma-dom",
@@ -912,7 +912,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-snapshot"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "ekyuma-dom",
  "ekyuma-net",
@@ -921,7 +921,7 @@ dependencies = [
 
 [[package]]
 name = "ekyuma-tool"
-version = "0.1.11"
+version = "0.1.12"
 dependencies = [
  "base64 0.22.1",
  "ekyuma-act",
