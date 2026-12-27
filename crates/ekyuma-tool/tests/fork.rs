@@ -125,6 +125,11 @@ impl Worker {
     /// The processes that are branches of this worker.
     fn branch_pids(&self) -> Vec<u32> {
         let id = self.child.id();
+        // The engine keeps to one thread, which is also what makes it copyable.
+        let threads = std::fs::read_dir(format!("/proc/{id}/task"))
+            .unwrap()
+            .count();
+        assert_eq!(threads, 1, "the worker has more than one thread");
         std::fs::read_to_string(format!("/proc/{id}/task/{id}/children"))
             .unwrap_or_default()
             .split_whitespace()
