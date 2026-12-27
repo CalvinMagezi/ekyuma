@@ -16,6 +16,8 @@ Security:
 
 Pages and agents:
 
+- Next.js, MUI and Radix pages load, styles added by scripts are honoured, and pages can read their own cookies and use shadow DOM.
+- A run can be branched with `fork`: try several paths from one half-filled form or signed-in page without starting over. Branches cannot affect each other. Linux and Android only.
 - A new `pdf` op keeps the whole page as a PDF, as pictures on A4 sheets, for a receipt or a confirmation. It does not read PDFs.
 - A recorded run and its replay now show pages the same times, so an app that puts the time in a request replays.
 - On a Mac, a page that holds more than 2 GB is now stopped and reported, instead of filling the machine.
