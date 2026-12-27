@@ -3,7 +3,7 @@ use ekyuma_snapshot::{Finding, audit};
 
 fn found(body: &str) -> Vec<Finding> {
     let html = format!("<!doctype html><html lang=en><title>t</title><body>{body}");
-    audit(&parse_html(&html).unwrap(), None)
+    audit(&parse_html(&html).unwrap(), None, &str::to_owned)
 }
 
 fn rules(body: &str) -> Vec<&'static str> {
@@ -35,6 +35,11 @@ fn what_is_named_in_any_of_the_usual_ways_is_let_pass() {
         "<img src=p.gif width=1 height=1>",
         "<div onclick=go()><a href=/x>Open</a></div>",
         "<div role=button tabindex=0 onclick=go()>Open</div>",
+        "<div role=toolbar><div role=button tabindex=-1 onclick=go()>B</div></div>",
+        "<div role=tab tabindex=-1 onclick=go()>Two</div>",
+        "<div role=presentation onclick=close()></div>",
+        "<a href=/x><span title=Home></span></a>",
+        "<button><svg aria-labelledby=t1></svg></button><p id=t1>Close</p>",
         "<div hidden><button></button><img src=a.png></div>",
         "<button style='display:none'></button>",
     ];
@@ -61,6 +66,16 @@ fn what_cannot_be_made_out_or_reached_is_found() {
         ("<div role=textbox>typed already</div>", &["no-name"]),
         ("<img src=a.png>", &["img-alt"]),
         ("<div onclick=go()>Open</div>", &["not-a-control"]),
+        (
+            "<div role=button onclick=go()>Open</div>",
+            &["not-a-control"],
+        ),
+        (
+            "<div tabindex=-1 onclick=go()>Open</div>",
+            &["not-a-control"],
+        ),
+        // A label names only the first control in it.
+        ("<label>Name <input><input></label>", &["no-name"]),
         ("<label for=gone>Name</label>", &["broken-reference"]),
         (
             "<button aria-labelledby=gone>x</button>",
@@ -79,7 +94,10 @@ fn what_cannot_be_made_out_or_reached_is_found() {
 #[test]
 fn a_page_with_no_title_or_language_says_so() {
     let doc = parse_html("<p>Hello").unwrap();
-    let rules: Vec<&str> = audit(&doc, None).iter().map(|f| f.rule).collect();
+    let rules: Vec<&str> = audit(&doc, None, &str::to_owned)
+        .iter()
+        .map(|f| f.rule)
+        .collect();
     assert_eq!(rules, ["page-title", "page-lang"]);
 }
 
@@ -98,4 +116,24 @@ fn an_element_is_told_apart_without_what_hides_in_its_addresses() {
             "<img class=\"thumb\" src=\"/a.png\"> in <form id=\"buy\">",
         ]
     );
+}
+
+#[test]
+fn what_is_secret_is_blanked_before_an_address_is_cut() {
+    let doc =
+        parse_html("<html lang=en><title>t</title><a href='/t/Zebra#Canary' id=x></a>").unwrap();
+    let found = audit(&doc, None, &|v| v.replace("Zebra#Canary", "[secret]"));
+    assert_eq!(found[0].element, "<a id=\"x\" href=\"/t/[secret]\">");
+}
+
+#[test]
+fn a_huge_page_is_judged_without_going_over_it_once_for_every_element() {
+    let inputs = "<input>".repeat(5_000);
+    let named = "<button aria-labelledby=big></button>".repeat(5_000);
+    let words = "<i>word </i>".repeat(20_000);
+    let body = format!("<label>{inputs}</label>{named}<div id=big>{words}</div>");
+    let began = std::time::Instant::now();
+    // The first box is in a label too big to look through, so it is taken to be named.
+    assert_eq!(found(&body).len(), 4_999);
+    assert!(began.elapsed().as_secs() < 60, "{:?}", began.elapsed());
 }

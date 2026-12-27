@@ -236,16 +236,10 @@ impl View {
         }
     }
 
-    /// Whether the words are in view: in the page's text across the pieces it splits them into,
-    /// or in what names a control or a picture. What a field holds is not the page saying it.
+    /// Whether the words are in view, across the pieces the page splits them into. What a field
+    /// holds is not the page saying it.
     pub fn says(&self, text: &str) -> bool {
-        let wanted = words(text);
-        self.text.contains(&wanted)
-            || self
-                .nodes
-                .iter()
-                .filter(|n| !n.hidden && n.role != "option")
-                .any(|n| n.name.contains(&wanted))
+        self.text.contains(&words(text))
     }
 }
 

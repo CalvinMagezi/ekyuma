@@ -173,6 +173,19 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             "",
         ),
         ("POST", "/api/sync") => page("503 Service Unavailable", "busy", ""),
+        // Words split over elements, words kept from view, and strings past where a snapshot cuts.
+        ("GET", "/split") => page(
+            "200 OK",
+            &format!(
+                r#"<title>Split</title><h1>Cart <span hidden>Payment failed</span></h1>
+            <p>2 item<span>s</span> left</p><p>Hel<b>lo</b> world</p>
+            <a href=/x>{long} STILL HERE</a><textarea aria-label=Long>{long}end</textarea>
+            <input aria-label=Key value="{pad}{PASSWORD}">"#,
+                long = "w".repeat(400),
+                pad = "-".repeat(190),
+            ),
+            "",
+        ),
         // Faults an audit finds, one carrying the account name in an attribute.
         ("GET", "/faulty") => page(
             "200 OK",

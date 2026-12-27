@@ -44,9 +44,13 @@ There are no CSS selectors: what a check can find, a person can find.
 | `nth` | which one, from 1, when several match |
 | `within` | look only inside this, itself named the same way |
 
-A step that acts needs exactly one match. Every step that looks waits up to `timeout_ms` (5,000) for
-what it wants, and gives up sooner when the page has nothing left to do. Set `timeout_ms` for the file
-or for one step.
+A step that acts needs exactly one match. A step that expects something of the page waits up to
+`timeout_ms` (5,000) for it, and gives up sooner when the page has nothing left to do. Set `timeout_ms`
+for the file or for one step. `expect_no_problems` and `expect_accessible` do not wait: they judge what
+there is at that moment.
+
+`expect_text` reads the page as it is written, so words split over several elements still match. It also
+reads an image's `alt`, an `aria-label`, a button's value and the hint in an empty field.
 
 ### Steps
 

@@ -145,7 +145,7 @@ pub fn run(
 }
 
 fn failure(s: &mut Live, missing: Missing, screenshot: Option<&std::path::Path>) -> Failure {
-    let url = address(s, false);
+    let url = address(s, false).1;
     let title = s.tree().ok().and_then(|t| t.title).unwrap_or_default();
     let mut failure = Failure {
         why: missing.why,
@@ -184,23 +184,28 @@ fn picture(_: &mut Live, _: &std::path::Path) -> Result<(), String> {
 }
 
 fn view(s: &mut Live) -> Result<View, String> {
-    let tree = s.tree().map_err(|e| e.to_string())?;
-    let text = s.shown_text().map_err(|e| e.to_string())?;
+    let tree = s.tree().map_err(|e| s.scrub(&e.to_string()))?;
+    let text = s.shown_text().map_err(|e| s.scrub(&e.to_string()))?;
     Ok(View::of(s, &tree, &text))
 }
 
-/// The address as it is matched and shown. A hash router's screen is in the fragment, which is
-/// left out unless it is what is asked about.
-fn address(s: &Live, fragment: bool) -> String {
+/// The address, to match and to show. A hash router's screen is in the fragment, which is left
+/// out unless it is what is asked about.
+fn address(s: &Live, fragment: bool) -> (String, String) {
     let Some(page) = s.page() else {
-        return String::new();
+        return Default::default();
     };
     let mut url = display_url(&page.url);
     if fragment && let Some(f) = page.url.fragment() {
         url.push('#');
         url.push_str(f);
     }
-    s.scrub(&url)
+    (s.scrub_for_matching(&url), s.scrub(&url))
+}
+
+/// Why the browser could not do something. Its words can quote what a server sent.
+fn refused(s: &Live, error: impl std::fmt::Display) -> Missing {
+    Missing::from(s.scrub(&error.to_string()))
 }
 
 /// Look until the page gives what is asked, the time is up, or nothing more can happen to it.
@@ -221,7 +226,7 @@ fn until<T>(
             format!("waited {} ms", wait.as_millis())
         } else {
             let look = left.as_millis().min(u128::from(LOOK_MS)) as u32;
-            let waited = s.wait(look).map_err(|e| Missing::from(e.to_string()))?;
+            let waited = s.wait(look).map_err(|e| refused(s, e))?;
             // A wait that changed nothing and came back early had nothing to wait for.
             if waited.changed || waited.waited_ms + 5 >= look {
                 continue;
@@ -234,11 +239,7 @@ fn until<T>(
 }
 
 fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Missing> {
-    let act = |s: &mut Live, action: Action| {
-        s.act(action)
-            .map(|_| ())
-            .map_err(|e| Missing::from(e.to_string()))
-    };
+    let act = |s: &mut Live, action: Action| s.act(action).map(|_| ()).map_err(|e| refused(s, e));
     let reference = |s: &mut Live, target: &super::spec::Target| {
         until(s, wait, |_, view| {
             let node = view.one(target)?;
@@ -255,9 +256,7 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
             let url = base
                 .join(url)
                 .map_err(|_| Missing::from("that is not an address".to_owned()))?;
-            let out = s
-                .open(url.as_str())
-                .map_err(|e| Missing::from(e.to_string()))?;
+            let out = s.open(url.as_str()).map_err(|e| refused(s, e))?;
             let got = out.status.unwrap_or_default();
             match status {
                 Some(want) if *want != got => Err(Missing::from(format!(
@@ -316,7 +315,7 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
                 .map_err(|_| Missing::from("that is not an address".to_owned()))?;
             let done = s
                 .sign_in(Some(login), url.as_ref().map(Url::as_str))
-                .map_err(|e| Missing::from(e.to_string()))?;
+                .map_err(|e| refused(s, e))?;
             match done.outcome {
                 SignInOutcome::SignedIn => Ok(()),
                 other => Err(Missing::from(format!(
@@ -327,8 +326,7 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
         }
         Step::Network(name) => {
             let network = network(name).map_err(Missing::from)?;
-            s.set_network(network)
-                .map_err(|e| Missing::from(e.to_string()))
+            s.set_network(network).map_err(|e| refused(s, e))
         }
         Step::Expect(t, state) => until(s, wait, |_, view| expect(view, t, state)),
         Step::ExpectGone(t) => until(s, wait, |_, view| match view.find(t).len() {
@@ -346,10 +344,10 @@ fn take(s: &mut Live, base: &Url, step: &Step, wait: Duration) -> Result<(), Mis
                 .ok_or_else(|| Missing::from(format!("the page still says \"{text}\"")))
         }),
         Step::ExpectUrl(part) => until(s, wait, |s, _| {
-            address(s, part.contains('#'))
-                .contains(part.as_str())
+            let (url, shown) = address(s, part.contains('#'));
+            url.contains(part.as_str())
                 .then_some(())
-                .ok_or_else(|| Missing::from(format!("the address is {}", address(s, false))))
+                .ok_or_else(|| Missing::from(format!("the address is {shown}")))
         }),
         Step::ExpectAccessible { ignore } => accessible(s, ignore),
         Step::ExpectNoProblems { ignore } => {
@@ -390,7 +388,7 @@ const MAX_FAULTS: usize = 10;
 
 /// The page as it is now, judged once: put the step after one that waits for the page.
 fn accessible(s: &mut Live, ignore: &[String]) -> Result<(), Missing> {
-    let mut found = s.audit().map_err(|e| Missing::from(e.to_string()))?;
+    let mut found = s.audit().map_err(|e| refused(s, e))?;
     found.retain(|f| {
         !ignore
             .iter()

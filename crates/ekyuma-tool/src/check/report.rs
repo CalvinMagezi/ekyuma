@@ -111,6 +111,7 @@ impl Report {
         if !f.closest.is_empty() {
             // Names that come near, on one line; faults, which are long, one to a line.
             if f.closest.iter().any(|c| c.chars().count() > 60) {
+                let _ = writeln!(out, "What was found:");
                 for c in &f.closest {
                     let _ = writeln!(out, "  {}", safe(c));
                 }

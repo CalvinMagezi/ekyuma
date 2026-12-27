@@ -296,3 +296,56 @@ fn an_accessibility_step_names_each_fault_and_blanks_what_is_secret() {
     let out = ekyuma(&[path.to_str().unwrap()], &[]);
     assert_eq!(out.status.code(), Some(0), "{}", said(&out));
 }
+
+#[test]
+fn words_are_read_as_the_page_shows_them_and_no_part_of_a_secret_is_left_by_a_cut() {
+    let base = base();
+    let path = file(
+        "split",
+        &json!({ "base": base, "timeout_ms": 500, "steps": [
+            {"open": "/login"},
+            {"fill_secret": {"role": "textbox", "name": "Email"}, "login": "t", "secret": "user"},
+            {"open": "/split"},
+            {"expect_text": "2 items left"},
+            {"expect_text": "Hello world"},
+            {"expect_no_text": "Payment failed"},
+            {"expect": {"role": "link", "name_has": "STILL HERE"}},
+            {"expect": {"role": "textbox", "name": "Long"}, "value": format!("{}end", "w".repeat(400))},
+            {"expect_text": "not on this page"},
+        ]}),
+    );
+    let login = [
+        ("EKYUMA_LOGIN_T_ORIGINS", base.as_str()),
+        ("EKYUMA_LOGIN_T_USER", ekyuma_fixtures::USER),
+        ("EKYUMA_LOGIN_T_PASS", ekyuma_fixtures::PASSWORD),
+    ];
+    let out = ekyuma(&["--json", path.to_str().unwrap()], &login);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let check = &report["checks"][0];
+    assert_eq!(check["steps"].as_array().unwrap().len(), 9, "{check}");
+    assert_eq!(check["steps"][7]["ok"], true, "{check}");
+    let page = check["failure"]["page"].to_string();
+    assert!(page.contains("Key"), "{page}");
+    assert!(!said(&out).contains("fixture-p"), "{}", said(&out));
+}
+
+#[test]
+fn an_account_name_in_the_address_can_still_be_expected() {
+    let base = base();
+    let path = file(
+        "name-in-address",
+        &json!({ "base": base, "timeout_ms": 500, "steps": [
+            {"open": "/login"},
+            {"fill_secret": {"role": "textbox", "name": "Email"}, "login": "t", "secret": "user"},
+            {"open": "/todo"},
+            {"expect_url": "/todo"},
+        ]}),
+    );
+    let login = [
+        ("EKYUMA_LOGIN_T_ORIGINS", base.as_str()),
+        ("EKYUMA_LOGIN_T_USER", "todo"),
+        ("EKYUMA_LOGIN_T_PASS", ekyuma_fixtures::PASSWORD),
+    ];
+    let out = ekyuma(&[path.to_str().unwrap()], &login);
+    assert_eq!(out.status.code(), Some(0), "{}", said(&out));
+}

@@ -1,6 +1,7 @@
 //! What on a page someone with a screen reader or only a keyboard could not make out or reach,
 //! which is also what an agent cannot name. A few checks that are seldom wrong, not a standard.
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 
 use ekyuma_dom::{Document, Element, Namespace, NodeId, NodeKind};
@@ -8,13 +9,13 @@ use ekyuma_net::display_url;
 use url::Url;
 
 use crate::Styled;
-use crate::build::is_shown;
+use crate::build::{hidden, is_shown, skipped_tag};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     pub rule: &'static str,
     /// The element, as `<input type="text" name="q">`. Its attributes are the page's own words,
-    /// whole: blank secrets before cutting or showing them.
+    /// each passed through the caller's `clean` before it was shortened.
     pub element: String,
     pub why: &'static str,
 }
@@ -27,6 +28,38 @@ const MISSING_TARGET: &str = "it names an element by an id the page does not hav
 const DUPLICATE_ID: &str = "more than one element has the id that a label or aria attribute names";
 const NOT_A_CONTROL: &str =
     "it acts on a click but a keyboard cannot reach it: use a button or a link";
+
+/// The most elements looked through for the words inside one. Past it the element is taken to be
+/// named, so that a huge one costs a missed fault and not minutes.
+const MAX_SEARCH: usize = 2_000;
+
+/// Elements a `<label>` can name.
+const LABELABLE: &[&str] = &[
+    "button", "input", "meter", "output", "progress", "select", "textarea",
+];
+
+/// Parts of a widget a keyboard moves through with the arrow keys, so one of them has the tab
+/// stop and the others say `tabindex="-1"`.
+const PARTS: &[&str] = &[
+    "tab",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "option",
+    "radio",
+    "gridcell",
+    "treeitem",
+];
+const WIDGETS: &[&str] = &[
+    "toolbar",
+    "tablist",
+    "menu",
+    "menubar",
+    "listbox",
+    "grid",
+    "radiogroup",
+    "tree",
+];
 
 /// Roles that do nothing for someone who cannot tell which one it is.
 const NAMED_ROLES: &[&str] = &[
@@ -56,15 +89,28 @@ struct Page<'a> {
     ids: HashMap<&'a str, Vec<NodeId>>,
     /// The labels that name each id with `for`.
     labels: HashMap<&'a str, Vec<NodeId>>,
+    clean: &'a dyn Fn(&str) -> String,
+    /// What has been looked up once: whether an element holds any text, and which control each
+    /// label is around.
+    texts: RefCell<HashMap<NodeId, bool>>,
+    first_control: RefCell<HashMap<NodeId, Option<NodeId>>>,
 }
 
-/// Every finding, in the order of the page. Only what is in view is judged.
-pub fn audit(doc: &Document, styled: Option<&Styled>) -> Vec<Finding> {
+/// Every finding, in the order of the page. Only what is in view is judged. `clean` blanks what
+/// must not be shown in an attribute's value.
+pub fn audit(
+    doc: &Document,
+    styled: Option<&Styled>,
+    clean: &dyn Fn(&str) -> String,
+) -> Vec<Finding> {
     let mut page = Page {
         doc,
         styled,
         ids: HashMap::new(),
         labels: HashMap::new(),
+        clean,
+        texts: RefCell::default(),
+        first_control: RefCell::default(),
     };
     let all: Vec<(NodeId, &Element)> = doc
         .descendants(doc.root())
@@ -192,8 +238,16 @@ impl Page<'_> {
             || e.attr("aria-labelledby").is_some_and(|v| {
                 v.split_whitespace()
                     .filter_map(|i| self.ids.get(i).and_then(|n| n.first()))
-                    .any(|&n| !self.doc.text_content(n).trim().is_empty())
+                    .any(|&n| self.has_text(n))
             })
+    }
+
+    fn has_text(&self, id: NodeId) -> bool {
+        *self
+            .texts
+            .borrow_mut()
+            .entry(id)
+            .or_insert_with(|| !self.doc.text_content(id).trim().is_empty())
     }
 
     fn named(&self, id: NodeId, e: &Element, role: Option<&str>) -> bool {
@@ -216,30 +270,56 @@ impl Page<'_> {
         }
     }
 
-    /// A `<label>` with words of its own, around the element or pointing at it.
+    /// A `<label>` with words of its own, pointing at the element or around it. One around it
+    /// that says nothing with `for` names only the first control inside.
     fn labelled(&self, id: NodeId, e: &Element) -> bool {
         let pointing = e
             .attr("id")
             .and_then(|i| self.labels.get(i))
-            .is_some_and(|l| l.iter().any(|&l| self.says_something(l, Some(id))));
+            .is_some_and(|l| l.iter().take(10).any(|&l| self.says_something(l, Some(id))));
         if pointing {
             return true;
         }
+        if !LABELABLE.contains(&e.tag()) {
+            return false;
+        }
         let mut up = self.doc.parent(id);
         while let Some(n) = up {
-            if self.doc.element(n).is_some_and(|x| x.is_html("label")) {
-                return self.says_something(n, Some(id));
+            if let Some(label) = self.doc.element(n).filter(|x| x.is_html("label")) {
+                return label.attr("for").is_none()
+                    && self.first_control(n) == Some(id)
+                    && self.says_something(n, Some(id));
             }
             up = self.doc.parent(n);
         }
         false
     }
 
+    fn first_control(&self, label: NodeId) -> Option<NodeId> {
+        *self
+            .first_control
+            .borrow_mut()
+            .entry(label)
+            .or_insert_with(|| {
+                self.doc.descendants(label).into_iter().find(|&n| {
+                    self.doc.element(n).is_some_and(|x| {
+                        LABELABLE.contains(&x.tag())
+                            && !(x.tag() == "input" && kind(x).eq_ignore_ascii_case("hidden"))
+                    })
+                })
+            })
+    }
+
     /// Whether there are words inside, leaving `skip` out: text, a picture's `alt`, an
-    /// `aria-label`, the title of an svg.
+    /// `aria-label` or `title`, what `aria-labelledby` names, the title of an svg.
     fn says_something(&self, id: NodeId, skip: Option<NodeId>) -> bool {
         let mut left: Vec<NodeId> = self.doc.children(id).collect();
+        let mut seen = 0;
         while let Some(n) = left.pop() {
+            seen += 1;
+            if seen > MAX_SEARCH {
+                return true;
+            }
             if Some(n) == skip {
                 continue;
             }
@@ -247,14 +327,19 @@ impl Page<'_> {
                 NodeKind::Text(t) if !t.trim().is_empty() => return true,
                 NodeKind::Element(e) => {
                     let svg_title = e.tag() == "title" && e.namespace() == Namespace::Svg;
-                    if svg_title && !self.doc.text_content(n).trim().is_empty() {
+                    if svg_title && self.has_text(n) {
                         return true;
                     }
-                    if !self.in_view(n) {
+                    // Its parent is in view, so only the element itself is left to ask about.
+                    let unseen = hidden(e)
+                        || skipped_tag(e.tag())
+                        || self.styled.is_some_and(|s| s.hidden.contains(&n));
+                    if unseen {
                         continue;
                     }
-                    let said = |a: &str| e.attr(a).is_some_and(|v| !v.trim().is_empty());
-                    if said("aria-label") || (e.is_html("img") && said("alt")) {
+                    if self.aria_named(e)
+                        || (e.is_html("img") && e.attr("alt").is_some_and(|v| !v.trim().is_empty()))
+                    {
                         return true;
                     }
                     left.extend(self.doc.children(n));
@@ -267,34 +352,56 @@ impl Page<'_> {
 
     /// An `onclick` on something a keyboard passes by, with no control inside to reach instead.
     fn clicks_only(&self, id: NodeId, e: &Element, role: Option<&str>) -> bool {
-        let reachable = |e: &Element| {
-            matches!(
-                e.tag(),
-                "button" | "input" | "select" | "textarea" | "summary"
-            ) || (e.tag() == "a" && e.has_attr("href"))
-                || e.has_attr("tabindex")
-        };
-        e.has_attr("onclick")
-            && role.is_none()
-            && !reachable(e)
-            && !matches!(
+        if !e.has_attr("onclick")
+            || matches!(role, Some("presentation" | "none"))
+            || matches!(
                 e.tag(),
                 "label" | "details" | "option" | "body" | "html" | "form" | "dialog"
             )
-            && !self
+            || reachable(e)
+        {
+            return false;
+        }
+        if e.has_attr("tabindex")
+            && role.is_some_and(|r| PARTS.contains(&r) || self.inside_widget(id))
+        {
+            return false;
+        }
+        let mut left: Vec<NodeId> = self.doc.children(id).collect();
+        let mut seen = 0;
+        while let Some(n) = left.pop() {
+            seen += 1;
+            if seen > MAX_SEARCH || self.doc.element(n).is_some_and(reachable) {
+                return false;
+            }
+            left.extend(self.doc.children(n));
+        }
+        true
+    }
+
+    fn inside_widget(&self, id: NodeId) -> bool {
+        let mut up = self.doc.parent(id);
+        while let Some(n) = up {
+            if self
                 .doc
-                .descendants(id)
-                .into_iter()
-                .any(|n| self.doc.element(n).is_some_and(reachable))
+                .attr(n, "role")
+                .is_some_and(|r| WIDGETS.contains(&r))
+            {
+                return true;
+            }
+            up = self.doc.parent(n);
+        }
+        false
     }
 
     fn describe(&self, id: NodeId, e: &Element) -> String {
         let mut out = format!("<{}", e.tag());
         for a in ["id", "name", "type", "class", "role", "for", "href", "src"] {
             if let Some(v) = e.attr(a) {
+                let v = (self.clean)(v);
                 let v = match a {
-                    "href" | "src" => address(v),
-                    _ => v.to_owned(),
+                    "href" | "src" => address(&v),
+                    _ => v,
                 };
                 out.push_str(&format!(" {a}=\"{v}\""));
             }
@@ -307,13 +414,29 @@ impl Page<'_> {
                 if let Some(x) = self.doc.element(n)
                     && let Some(i) = x.attr("id")
                 {
-                    out.push_str(&format!(" in <{} id=\"{i}\">", x.tag()));
+                    out.push_str(&format!(" in <{} id=\"{}\">", x.tag(), (self.clean)(i)));
                     break;
                 }
                 up = self.doc.parent(n);
             }
         }
         out
+    }
+}
+
+/// Whether the keyboard's tab key stops on it.
+fn reachable(e: &Element) -> bool {
+    match e
+        .attr("tabindex")
+        .and_then(|v| v.trim().parse::<i64>().ok())
+    {
+        Some(n) => n >= 0,
+        None => {
+            matches!(
+                e.tag(),
+                "button" | "input" | "select" | "textarea" | "summary"
+            ) || (e.tag() == "a" && e.has_attr("href"))
+        }
     }
 }
 

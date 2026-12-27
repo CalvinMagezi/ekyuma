@@ -312,7 +312,7 @@ impl<R: Resolve> Session<R> {
     /// pass them through [`Session::scrub`] before comparing them or showing them.
     pub fn tree(&mut self) -> Result<Snapshot, ActError> {
         self.drain_sockets()?;
-        self.build()
+        self.build(true)
     }
 
     /// Every word in view, uncut. The page's own words: scrub them like those of [`Session::tree`].
@@ -334,13 +334,13 @@ impl<R: Resolve> Session<R> {
         #[cfg(not(feature = "screenshot"))]
         let styled = None;
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
-        let mut found = ekyuma_snapshot::audit(&page.document, styled.as_ref());
+        let mut found = ekyuma_snapshot::audit(&page.document, styled.as_ref(), &|t| self.scrub(t));
         for f in &mut found {
-            let clean = self.scrub(&f.element);
-            f.element = match clean.char_indices().nth(MAX_ELEMENT) {
-                Some((at, _)) => format!("{}…", &clean[..at]),
-                None => clean,
-            };
+            // Its values were blanked one by one, before any was shortened.
+            if let Some((at, _)) = f.element.char_indices().nth(MAX_ELEMENT) {
+                f.element.truncate(at);
+                f.element.push('…');
+            }
         }
         Ok(found)
     }
@@ -361,7 +361,7 @@ impl<R: Resolve> Session<R> {
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
         self.drain_sockets()?;
-        let snap = self.build()?;
+        let snap = self.build(false)?;
         let text = self.scrub(&render(&snap, max_chars));
         self.previous = Some(snap);
         Ok(text)
@@ -370,7 +370,7 @@ impl<R: Resolve> Session<R> {
     /// What changed since the last snapshot of this page, or the full snapshot after a navigation.
     pub fn snapshot_diff(&mut self, max_chars: usize) -> Result<String, ActError> {
         self.drain_sockets()?;
-        let snap = self.build()?;
+        let snap = self.build(false)?;
         let out = match &self.previous {
             Some(prev) if prev.epoch == snap.epoch => {
                 let d: Diff = diff(prev, &snap);
@@ -405,10 +405,11 @@ impl<R: Resolve> Session<R> {
         Overrides {
             values: self.typed.clone(),
             styled: None,
+            whole: false,
         }
     }
 
-    fn build(&mut self) -> Result<Snapshot, ActError> {
+    fn build(&mut self, whole: bool) -> Result<Snapshot, ActError> {
         #[cfg(feature = "screenshot")]
         let styled = self.styled();
         #[cfg(not(feature = "screenshot"))]
@@ -416,6 +417,7 @@ impl<R: Resolve> Session<R> {
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let overrides = Overrides {
             styled,
+            whole,
             ..self.overrides()
         };
         Ok(snapshot(&page.document, &page.url, self.epoch, &overrides))
@@ -640,7 +642,7 @@ impl<R: Resolve> Session<R> {
     }
 
     fn resolve(&mut self, reference: &str) -> Result<NodeId, ActError> {
-        self.build()?.resolve(reference).map_err(ActError::Ref)
+        self.build(false)?.resolve(reference).map_err(ActError::Ref)
     }
 
     fn require_text_field(&self, id: NodeId) -> Result<(), ActError> {
