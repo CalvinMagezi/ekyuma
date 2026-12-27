@@ -664,6 +664,10 @@ fn control(
             Some(Value::Checked(b)) => *b,
             _ => e.has_attr("checked"),
         });
+    } else if e.is_html("input") && kind == "file" {
+        if let Some(Value::Text(names)) = typed {
+            n.value = Some(clip(names.clone()));
+        }
     } else if e.is_html("textarea")
         || (e.is_html("input")
             && !matches!(

@@ -27,6 +27,50 @@ pub fn redact_url(url: &Url) -> String {
     out
 }
 
+/// `text` with every place in a script, `address:line:column` as a stack names it, made log safe:
+/// a module is known by its whole address, and a page's by its own. The query, the fragment and
+/// token-like path segments go. An address that names no line is left as the page wrote it.
+pub fn redact_places(text: &str) -> String {
+    if !text.contains("://") {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = ["http://", "https://"]
+        .iter()
+        .filter_map(|scheme| rest.find(scheme))
+        .min()
+    {
+        out.push_str(&rest[..at]);
+        let run = &rest[at..];
+        let run = &run[..run.find(char::is_whitespace).unwrap_or(run.len())];
+        out.push_str(&redact_place(run));
+        rest = &rest[at + run.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn redact_place(run: &str) -> String {
+    let number = |s: &str| s.bytes().take_while(u8::is_ascii_digit).count();
+    let place = run.rmatch_indices(':').map(|(i, _)| i).find(|&i| {
+        let line = number(&run[i + 1..]);
+        let after = &run[i + 1 + line..];
+        line > 0 && after.starts_with(':') && number(&after[1..]) > 0
+    });
+    let Some(place) = place else {
+        return run.to_owned();
+    };
+    let Ok(url) = Url::parse(&run[..place]) else {
+        return format!("[address]{}", &run[place..]);
+    };
+    let mut shown = redact_url(&url);
+    if let Some(query) = shown.find("?[query]") {
+        shown.truncate(query);
+    }
+    shown + &run[place..]
+}
+
 /// Query parameter names whose values are shown as `[redacted]` even in a display URL.
 const SENSITIVE: &[&str] = &[
     "token",
@@ -115,6 +159,20 @@ fn is_uuid(seg: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn places_in_a_stack_lose_what_an_address_can_hide() {
+        let part = "a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6"; // gitleaks:allow (made up)
+        let stack = format!(
+            "at f (http://example.test/reset/{part}:1:9) / at g (http://example.test/cb(1).js?code=QQ#t=FF#inline-module-3:12:35)"
+        );
+        assert_eq!(
+            redact_places(&stack),
+            "at f (http://example.test/reset/:token:1:9) / at g (http://example.test/cb(1).js:12:35)"
+        );
+        let said = "see http://example.test:8080/a?page=2";
+        assert_eq!(redact_places(said), said);
+    }
 
     fn r(s: &str) -> String {
         redact_url(&Url::parse(s).unwrap())

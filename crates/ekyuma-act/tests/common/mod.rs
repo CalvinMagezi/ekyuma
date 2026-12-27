@@ -69,6 +69,12 @@ pub fn app(handler: impl Fn(&Req) -> String + Send + 'static) -> (u16, Log) {
     (port, log)
 }
 
+/// A port that was free a moment ago, so nothing listens on it.
+pub fn unused_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
 pub fn page(body: &str) -> String {
     format!(
         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
