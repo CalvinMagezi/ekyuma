@@ -38,6 +38,8 @@ pub(crate) struct Settings {
     /// Off for a run that records or plays a recording, which a second lane would not continue.
     pub restart: bool,
     pub max_line: usize,
+    /// The same before the run is set up, as the lane has it.
+    pub max_init_line: usize,
 }
 
 /// Whether this process is a lane. If so it is also made to end with the process that started it: a
@@ -57,7 +59,8 @@ pub(crate) fn is_lane() -> bool {
 /// that was gone before the asking.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn end_with(parent: u32) {
-    let asked = nix::sys::prctl::set_pdeathsig(nix::sys::signal::Signal::SIGKILL);
+    let signal = Some(rustix::process::Signal::KILL);
+    let asked = rustix::process::set_parent_process_death_signal(signal);
     if asked.is_err() || parent_id() != parent {
         std::process::exit(1);
     }
@@ -313,9 +316,14 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
     let mut line = Vec::new();
     loop {
         line.clear();
+        let max_line = if setup.init.is_some() {
+            settings.max_line
+        } else {
+            settings.max_init_line
+        };
         // One byte past the limit, which the lane refuses.
         let read = (&mut input)
-            .take(settings.max_line as u64 + 1)
+            .take(max_line as u64 + 1)
             .read_until(b'\n', &mut line);
         match read {
             Ok(0) => return Some(lane.code()),
@@ -325,7 +333,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
                 return Some(1);
             }
         }
-        let too_long = line.len() > settings.max_line;
+        let too_long = line.len() > max_line;
         let asked = read_request(&line);
         // Input that ended without a newline still ends the request.
         if !line.ends_with(b"\n") && !too_long {

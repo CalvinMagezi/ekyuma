@@ -33,7 +33,7 @@ serde_json = "1"
 rlimit = "0.10"
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+rustix = { version = "1", default-features = false, features = ["std", "process"] }
 
 [dev-dependencies]
 ekyuma-fixtures = { path = "../ekyuma-fixtures" }

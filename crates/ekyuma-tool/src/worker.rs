@@ -150,6 +150,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
             max_request: Duration::from_secs(request),
             restart: tape.is_none(),
             max_line: Limits::default().max_line,
+            max_init_line: Limits::default().max_init_line,
         };
         if let Some(code) = supervise(settings) {
             return code;

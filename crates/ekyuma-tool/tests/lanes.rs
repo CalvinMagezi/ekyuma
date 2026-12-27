@@ -196,6 +196,23 @@ fn lanes_of(worker: &Child) -> Vec<u32> {
         .collect()
 }
 
+/// The first line carries the files a run may upload, so it may be far longer than the rest.
+#[test]
+fn a_long_first_line_reaches_the_lane() {
+    let mut w = Worker::start(&[]);
+    let stdin = w.child.stdin.as_mut().unwrap();
+    let space = " ".repeat(3 << 20);
+    writeln!(
+        stdin,
+        "{{\"id\":0,\"op\":\"init\",{space}\"policy\":{{\"scope\":\"listed\"}}}}"
+    )
+    .unwrap();
+    let r: Value = serde_json::from_str(&w.read()).unwrap();
+    assert_eq!(r["ok"], true, "{r}");
+    let r = w.call(json!({"id": 1, "op": "log"}));
+    assert_eq!(r["ok"], true, "{r}");
+}
+
 /// A host that kills the worker must not leave the lane running behind it.
 #[test]
 #[cfg(target_os = "linux")]
