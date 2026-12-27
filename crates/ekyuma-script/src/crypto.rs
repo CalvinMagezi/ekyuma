@@ -11,13 +11,34 @@ use boa_engine::object::builtins::JsArrayBuffer;
 use boa_engine::{Context, JsNativeError, JsResult, JsValue};
 use ring::{digest, hmac, pbkdf2, signature};
 
+use crate::STATE;
+
 /// The most bytes one call may hand over.
 const MAX_INPUT: usize = 16 * 1024 * 1024;
 /// The most PBKDF2 work one call may ask for, in rounds times blocks of output.
 const MAX_ROUNDS: u64 = 2_000_000;
+/// The most work one page may ask for in all, counted in bytes hashed. This is native code, which
+/// the loop limit does not see. A few seconds on an ordinary machine.
+const MAX_WORK: u64 = 1 << 30;
+/// What one derivation round and one signature check count as.
+const ROUND: u64 = 256;
+const SIGNATURE: u64 = 1 << 18;
 
 fn fail(message: &str) -> boa_engine::JsError {
     JsNativeError::typ().with_message(message.to_owned()).into()
+}
+
+/// Count work about to be done, and refuse it once the page has had its share.
+fn charge(work: u64) -> JsResult<()> {
+    STATE.with(|s| {
+        let mut state = s.borrow_mut();
+        let state = state.as_mut().ok_or_else(|| fail("no page"))?;
+        state.hashed = state.hashed.saturating_add(work.max(1024));
+        if state.hashed > MAX_WORK {
+            return Err(fail("this page has asked for too much cryptography"));
+        }
+        Ok(())
+    })
 }
 
 fn text(args: &[JsValue], i: usize) -> String {
@@ -94,16 +115,20 @@ pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 _ => return Err(fail("no such hash")),
             };
             let data = bytes(args, 3)?;
+            charge(data.len() as u64)?;
             buffer(digest::digest(algorithm, &data).as_ref(), ctx)
         }
         "sign" => {
-            let key = hmac::Key::new(hmac_of(&how)?, &bytes(args, 3)?);
-            buffer(hmac::sign(&key, &bytes(args, 4)?).as_ref(), ctx)
+            let (key, data) = (bytes(args, 3)?, bytes(args, 4)?);
+            charge((key.len() + data.len()) as u64)?;
+            let key = hmac::Key::new(hmac_of(&how)?, &key);
+            buffer(hmac::sign(&key, &data).as_ref(), ctx)
         }
         "verify" => {
-            let key = hmac::Key::new(hmac_of(&how)?, &bytes(args, 3)?);
-            let ok = hmac::verify(&key, &bytes(args, 4)?, &bytes(args, 5)?).is_ok();
-            Ok(ok.into())
+            let (key, data) = (bytes(args, 3)?, bytes(args, 4)?);
+            charge((key.len() + data.len()) as u64)?;
+            let key = hmac::Key::new(hmac_of(&how)?, &key);
+            Ok(hmac::verify(&key, &data, &bytes(args, 5)?).is_ok().into())
         }
         "pbkdf2" => {
             let (algorithm, block) = pbkdf2_of(&how)?;
@@ -120,6 +145,9 @@ pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 .ok()
                 .and_then(NonZeroU32::new)
                 .ok_or_else(|| fail("iterations must be at least 1"))?;
+            // The salt is hashed again for every block of output.
+            let each = u64::from(rounds.get()) * ROUND + (password.len() + salt.len()) as u64;
+            charge(blocks.saturating_mul(each))?;
             let mut out = vec![0; length];
             pbkdf2::derive(algorithm, rounds, &salt, &password, &mut out);
             buffer(&out, ctx)
@@ -127,6 +155,7 @@ pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         "rsa" => {
             let (n, e) = (bytes(args, 3)?, bytes(args, 4)?);
             let (sig, data) = (bytes(args, 5)?, bytes(args, 6)?);
+            charge(SIGNATURE + data.len() as u64)?;
             let key = signature::RsaPublicKeyComponents { n, e };
             Ok(key.verify(rsa_of(&how)?, &data, &sig).is_ok().into())
         }
@@ -138,6 +167,7 @@ pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             };
             let point = bytes(args, 3)?;
             let (sig, data) = (bytes(args, 4)?, bytes(args, 5)?);
+            charge(SIGNATURE + data.len() as u64)?;
             let key = signature::UnparsedPublicKey::new(algorithm, point);
             Ok(key.verify(&data, &sig).is_ok().into())
         }

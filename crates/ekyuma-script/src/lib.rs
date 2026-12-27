@@ -406,6 +406,8 @@ pub(crate) struct State {
     pub boxes_of: Option<(u64, u64, u64)>,
     /// Nodes laid out so far, against [`MAX_LAID`].
     pub laid: usize,
+    /// Work `crypto.subtle` has done for this page (`crypto.rs`).
+    pub hashed: u64,
 }
 
 /// The most layout one page may ask for, counted in nodes laid out. A layout costs something however
@@ -582,6 +584,7 @@ impl ScriptRuntime {
                 boxes: HashMap::new(),
                 boxes_of: None,
                 laid: 0,
+                hashed: 0,
             });
         });
         let modules = std::rc::Rc::new(modules::PageModules::default());

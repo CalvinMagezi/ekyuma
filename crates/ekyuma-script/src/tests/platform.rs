@@ -47,7 +47,7 @@ fn a_password_is_stretched_and_a_json_web_key_goes_round() {
     );
     assert_eq!(
         said,
-        "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43;oct HS256 86;TypeError;NotSupportedError;"
+        "ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43;oct HS256 86;OperationError;NotSupportedError;"
     );
 }
 
@@ -67,10 +67,10 @@ fn another_channel_of_the_same_name_hears_a_message() {
     let said = says(
         "const a = new BroadcastChannel('auth'), b = new BroadcastChannel('auth'), c = new BroadcastChannel('other');\
          a.onmessage = () => say('itself'); c.onmessage = () => say('wrong name');\
-         b.addEventListener('message', (e) => say(e.data.event, self.origin));\
+         b.addEventListener('message', (e) => say(e.data.event, self.origin, e instanceof MessageEvent, e.target === b));\
          const sent = {event: 'SIGNED_IN'}; a.postMessage(sent); sent.event = 'changed'; say('posted');",
     );
-    assert_eq!(said, "posted;SIGNED_IN https://app.example.com;");
+    assert_eq!(said, "posted;SIGNED_IN https://app.example.com true true;");
 }
 
 #[test]
@@ -91,4 +91,29 @@ fn a_lock_is_held_by_one_at_a_time() {
 fn a_signed_token_is_checked_against_a_public_key() {
     let said = says(include_str!("platform_signed.js"));
     assert_eq!(said, "true false;true false;");
+}
+
+#[test]
+fn a_page_cannot_ask_for_work_without_end() {
+    let said = says(
+        "const p = await crypto.subtle.importKey('raw', utf('pw'), 'PBKDF2', false, ['deriveBits']);\
+         let done = 0;\
+         try { for (; done < 100; done++) await crypto.subtle.deriveBits({name:'PBKDF2', hash:'SHA-256', salt: new Uint8Array(1 << 20), iterations: 1}, p, 8192); }\
+         catch (e) { say(e.name, done < 40) }\
+         await crypto.subtle.digest('SHA-256', utf('x')).catch((e) => say(e.name));",
+    );
+    assert_eq!(said, "OperationError true;OperationError;");
+}
+
+#[test]
+fn a_key_stays_what_it_was_made_and_cannot_be_copied() {
+    let said = says(
+        "const raw = utf('secret'); const key = await crypto.subtle.importKey('raw', raw, {name:'HMAC', hash:'SHA-256'}, false, ['verify']);\
+         key.usages.push('sign'); await crypto.subtle.sign('HMAC', key, raw).catch((e) => say(e.name));\
+         let seen = 0; const get = WeakMap.prototype.get; WeakMap.prototype.get = function (k) { seen++; return get.call(this, k); };\
+         await crypto.subtle.verify('HMAC', key, raw, raw); WeakMap.prototype.get = get; say(seen);\
+         try { structuredClone(key) } catch (e) { say(e.name) }\
+         try { new BroadcastChannel('x').postMessage(() => 1) } catch (e) { say(e.name) }",
+    );
+    assert_eq!(said, "InvalidAccessError;0;DataCloneError;DataCloneError;");
 }

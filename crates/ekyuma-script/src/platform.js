@@ -3,8 +3,11 @@
 // the arithmetic is in `crypto.rs`. Random bytes come from the run's seed, so a run repeats.
 (function (g) {
   'use strict';
-  const native = g.__cryptoBridge;
+  const bridge = g.__cryptoBridge;
   delete g.__cryptoBridge;
+  const native = (...a) => { try { return bridge(...a); } catch (e) { throw new g.DOMException(e.message, 'OperationError'); } };
+  // The run's own seeded numbers, whatever the page later puts in their place.
+  const rand = Math.random;
   const global = (name, value) => Object.defineProperty(g, name, { value, writable: true, configurable: true });
   const error = (name, message) => new g.DOMException(message, name);
   const unsupported = (what) => error('NotSupportedError', what + ' is not offered by this engine');
@@ -17,7 +20,7 @@
 
   // ---- random values
   const INTEGERS = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, BigInt64Array, BigUint64Array];
-  const random = (length) => { const out = new Uint8Array(length); for (let i = 0; i < length; i++) out[i] = Math.floor(Math.random() * 256); return out; };
+  const random = (length) => { const out = new Uint8Array(length); for (let i = 0; i < length; i++) out[i] = Math.floor(rand() * 256); return out; };
   class Crypto {
     getRandomValues(a) {
       if (!INTEGERS.some((type) => a instanceof type)) throw error('TypeMismatchError', 'Only whole-number arrays can be filled');
@@ -38,15 +41,21 @@
   global('crypto', crypto);
 
   // ---- keys
-  // What a key holds is kept beside it, where the page cannot reach unless the key allows export.
+  // What a key holds, and what it may be used for, is kept beside it. The checks read this copy, so
+  // writing to a key's own properties changes nothing. The map's methods are taken now, so that a
+  // page which replaces them later is not handed what is inside.
   const material = new WeakMap();
+  const call = Function.prototype.call;
+  const look = call.bind(WeakMap.prototype.get);
+  const put = call.bind(WeakMap.prototype.set);
+  const isKey = call.bind(WeakMap.prototype.has, material);
   class CryptoKey {
     constructor() { throw new TypeError('Illegal constructor'); }
   }
   const makeKey = (type, extractable, algorithm, usages, data) => {
     const key = Object.create(CryptoKey.prototype);
     for (const [name, value] of [['type', type], ['extractable', !!extractable], ['algorithm', algorithm], ['usages', usages]]) Object.defineProperty(key, name, { value, enumerable: true });
-    material.set(key, data);
+    put(material, key, { data, type, extractable: !!extractable, name: algorithm.name, hash: algorithm.hash && algorithm.hash.name, curve: algorithm.namedCurve, usages: Array.from(usages) });
     return key;
   };
 
@@ -83,14 +92,15 @@
     return list;
   };
   const use = (key, algorithm, usage) => {
-    if (!material.has(key)) throw new TypeError('that is not a CryptoKey');
-    if (key.algorithm.name !== algorithm.name) throw error('InvalidAccessError', 'The key is for another algorithm');
-    if (!key.usages.includes(usage)) throw error('InvalidAccessError', 'The key cannot be used to ' + usage);
-    return material.get(key);
+    if (!isKey(key)) throw new TypeError('that is not a CryptoKey');
+    const held = look(material, key);
+    if (held.name !== algorithm.name) throw error('InvalidAccessError', 'The key is for another algorithm');
+    if (!held.usages.includes(usage)) throw error('InvalidAccessError', 'The key cannot be used to ' + usage);
+    return held;
   };
-  const scheme = (key, algorithm) => {
-    const hash = key.algorithm.hash.name;
-    if (key.algorithm.name === 'RSA-PSS') {
+  const scheme = (held, algorithm) => {
+    const hash = held.hash;
+    if (held.name === 'RSA-PSS') {
       if (algorithm.saltLength !== Number(hash.slice(4)) / 8) throw unsupported('A salt that is not as long as the hash');
       return 'PSS ' + hash;
     }
@@ -100,6 +110,7 @@
   const importHmac = (data, algorithm, extractable, usages) => {
     const hash = hashOf(algorithm.hash);
     if (!data.byteLength) throw error('DataError', 'An HMAC key cannot be empty');
+    if (!usages || !Array.from(usages).length) throw error('SyntaxError', 'A secret key needs a usage');
     return makeKey('secret', extractable, { name: 'HMAC', hash: { name: hash }, length: data.byteLength * 8 }, allow(usages, ['sign', 'verify']), data);
   };
   const importPoint = (point, algorithm, extractable, usages) => {
@@ -157,17 +168,17 @@
     }
     exportKey(format, key) {
       return later(() => {
-        if (!material.has(key)) throw new TypeError('that is not a CryptoKey');
-        if (!key.extractable) throw error('InvalidAccessError', 'The key is not extractable');
-        const data = material.get(key);
-        const name = key.algorithm.name;
+        if (!isKey(key)) throw new TypeError('that is not a CryptoKey');
+        const held = look(material, key);
+        if (!held.extractable) throw error('InvalidAccessError', 'The key is not extractable');
+        const { data, name } = held;
         if (format === 'raw' && (name === 'HMAC' || name === 'ECDSA')) return data.slice(0);
         if (format !== 'jwk') throw unsupported('The key format ' + format);
-        const base = { ext: true, key_ops: Array.from(key.usages) };
-        if (name === 'HMAC') return Object.assign(base, { kty: 'oct', k: toBase64Url(data), alg: 'HS' + (key.algorithm.hash.name === 'SHA-1' ? '1' : key.algorithm.hash.name.slice(4)) });
+        const base = { ext: true, key_ops: held.usages.slice() };
+        if (name === 'HMAC') return Object.assign(base, { kty: 'oct', k: toBase64Url(data), alg: 'HS' + (held.hash === 'SHA-1' ? '1' : held.hash.slice(4)) });
         if (name === 'ECDSA') {
           const half = (data.byteLength - 1) / 2;
-          return Object.assign(base, { kty: 'EC', crv: key.algorithm.namedCurve, x: toBase64Url(data.slice(1, 1 + half)), y: toBase64Url(data.slice(1 + half)) });
+          return Object.assign(base, { kty: 'EC', crv: held.curve, x: toBase64Url(data.slice(1, 1 + half)), y: toBase64Url(data.slice(1 + half)) });
         }
         return Object.assign(base, { kty: 'RSA', n: toBase64Url(data.n), e: toBase64Url(data.e) });
       });
@@ -179,7 +190,6 @@
         const hash = hashOf(a.hash);
         const bits = a.length === undefined ? BLOCK[hash] : Number(a.length);
         if (!(bits > 0) || bits % 8 || bits > 8192) throw unsupported('A key of that length');
-        if (!usages || !Array.from(usages).length) throw error('SyntaxError', 'A secret key needs a usage');
         return importHmac(random(bits / 8).buffer, a, extractable, usages);
       });
     }
@@ -187,7 +197,8 @@
       return later(() => {
         const a = named(algorithm);
         if (a.name !== 'HMAC') throw unsupported('Signing with ' + a.name);
-        return native('sign', key && key.algorithm && key.algorithm.hash && key.algorithm.hash.name, use(key, a, 'sign'), bytes(data));
+        const held = use(key, a, 'sign');
+        return native('sign', held.hash, held.data, bytes(data));
       });
     }
     verify(algorithm, key, signature, data) {
@@ -195,9 +206,9 @@
         const a = named(algorithm);
         const held = use(key, a, 'verify');
         const sig = bytes(signature);
-        if (a.name === 'HMAC') return native('verify', key.algorithm.hash.name, held, bytes(data), sig);
-        if (a.name === 'ECDSA') return native('ecdsa', key.algorithm.namedCurve + ' ' + hashOf(a.hash), held, sig, bytes(data));
-        return native('rsa', scheme(key, a), held.n, held.e, sig, bytes(data));
+        if (a.name === 'HMAC') return native('verify', held.hash, held.data, bytes(data), sig);
+        if (a.name === 'ECDSA') return native('ecdsa', held.curve + ' ' + hashOf(a.hash), held.data, sig, bytes(data));
+        return native('rsa', scheme(held, a), held.data.n, held.data.e, sig, bytes(data));
       });
     }
     deriveBits(algorithm, key, length) {
@@ -220,45 +231,60 @@
   const derive = (algorithm, key, length, usage) => {
     const a = named(algorithm);
     if (a.name !== 'PBKDF2') throw unsupported('Deriving with ' + a.name);
-    const password = use(key, a, usage);
-    if (!(length >= 0) || length % 8) throw error('OperationError', 'The length must be a whole number of bytes');
+    const password = use(key, a, usage).data;
+    if (typeof length !== 'number' || !(length >= 0) || length % 8) throw error('OperationError', 'The length must be a whole number of bytes');
     const rounds = Number(a.iterations);
     if (!(rounds >= 1)) throw error('OperationError', 'iterations must be at least 1');
     return native('pbkdf2', hashOf(a.hash), password, bytes(a.salt), rounds, length / 8);
   };
   global('CryptoKey', CryptoKey);
   global('SubtleCrypto', SubtleCrypto);
-  // As in a browser, only a secure page is given `subtle`.
+  // As in a browser, only a secure page is given `subtle` and the locks.
   const at = g.location;
-  if (at.protocol === 'https:' || (at.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(at.hostname))) {
+  const secure = at.protocol === 'https:' || (at.protocol === 'http:' && (['localhost', '127.0.0.1', '[::1]'].includes(at.hostname) || at.hostname.endsWith('.localhost')));
+  if (secure) {
     Object.defineProperty(crypto, 'subtle', { value: new SubtleCrypto(), enumerable: true });
   }
 
   // ---- broadcast channels: the other channels of the same name in this page hear a message.
+  class MessageEvent extends g.Event {
+    constructor(type, init) {
+      super(type, init);
+      const given = init || {};
+      for (const [name, usual] of [['data', null], ['origin', ''], ['lastEventId', ''], ['source', null], ['ports', []]]) this[name] = given[name] === undefined ? usual : given[name];
+    }
+  }
+  global('MessageEvent', MessageEvent);
   const channels = new Map();
   global('BroadcastChannel', class BroadcastChannel extends g.EventTarget {
     #closed = false;
+    #handler = null;
+    #listener = (e) => { if (typeof this.#handler === 'function') this.#handler.call(this, e); };
     constructor(name) {
       super();
       if (name === undefined) throw new TypeError('a channel needs a name');
       Object.defineProperty(this, 'name', { value: String(name), enumerable: true });
-      this.onmessage = this.onmessageerror = null;
+      this.onmessageerror = null;
       if (!channels.has(this.name)) channels.set(this.name, new Set());
       channels.get(this.name).add(this);
     }
+    get onmessage() { return this.#handler; }
+    // Takes its place among the listeners when first set, as in a browser.
+    set onmessage(handler) {
+      if (this.#handler === null) this.addEventListener('message', this.#listener);
+      this.#handler = typeof handler === 'function' ? handler : null;
+      if (this.#handler === null) this.removeEventListener('message', this.#listener);
+    }
     postMessage(data) {
       if (this.#closed) throw error('InvalidStateError', 'The channel is closed');
+      // Refused even when nobody is listening, and copied now so that a later change is not seen.
+      const first = g.structuredClone(data);
       const others = Array.from(channels.get(this.name)).filter((c) => c !== this);
-      // Copied now, so that a later change to `data` is not seen, and once for each listener.
-      const copies = others.map(() => g.structuredClone(data));
+      const copies = others.map((_, i) => (i ? g.structuredClone(first) : first));
       others.forEach((other, i) => g.setTimeout(() => other.__hear(copies[i]), 0));
     }
     __hear(data) {
-      if (this.#closed) return;
-      const e = new g.Event('message');
-      e.data = data; e.origin = g.location.origin; e.lastEventId = ''; e.source = null; e.ports = [];
-      if (typeof this.onmessage === 'function') { try { this.onmessage.call(this, e); } catch (x) { g.reportError(x); } }
-      this.dispatchEvent(e);
+      if (!this.#closed) this.dispatchEvent(new MessageEvent('message', { data, origin: g.location.origin }));
     }
     close() {
       this.#closed = true;
@@ -267,33 +293,38 @@
     }
   });
 
-  // ---- web locks, within this page
-  const held = [];
-  const waiting = [];
-  const free = (request) => held.every((h) => h.name !== request.name || (h.mode === 'shared' && request.mode === 'shared'));
+  // ---- web locks, within this page: for each name, those holding it and those in line.
+  const names = new Map();
+  const lockOf = (name) => {
+    if (!names.has(name)) names.set(name, { held: new Set(), waiting: [], at: 0 });
+    return names.get(name);
+  };
+  const free = (lock, mode) => !lock.held.size || (mode === 'shared' && lock.held.values().next().value.mode === 'shared');
+  const queued = (lock) => lock.waiting.length - lock.at;
   const grant = (request) => {
-    held.push(request);
+    lockOf(request.name).held.add(request);
     g.queueMicrotask(() => {
       let result;
       try { result = Promise.resolve(request.callback(Object.freeze({ name: request.name, mode: request.mode }))); } catch (e) { result = Promise.reject(e); }
       result.then((v) => { release(request); request.resolve(v); }, (e) => { release(request); request.reject(e); });
     });
   };
-  // Those first in line for a name go first: nothing passes one that is still waiting.
-  const serve = () => {
-    const blocked = new Set();
-    for (let i = 0; i < waiting.length; i++) {
-      const request = waiting[i];
-      if (blocked.has(request.name) || !free(request)) { blocked.add(request.name); continue; }
-      waiting.splice(i--, 1);
+  // Those first in line go first: nothing passes one that is still waiting. The line is read from
+  // `at`, and cut when most of it has been read, so that a long one stays quick.
+  const serve = (name) => {
+    const lock = names.get(name);
+    if (!lock) return;
+    while (queued(lock) && free(lock, lock.waiting[lock.at].mode)) {
+      const request = lock.waiting[lock.at++];
       request.settle();
       grant(request);
     }
+    if (lock.at > 64 && lock.at * 2 > lock.waiting.length) { lock.waiting.splice(0, lock.at); lock.at = 0; }
+    if (!lock.held.size && !queued(lock)) names.delete(name);
   };
   const release = (request) => {
-    const i = held.indexOf(request);
-    if (i >= 0) held.splice(i, 1);
-    serve();
+    const lock = names.get(request.name);
+    if (lock && lock.held.delete(request)) serve(request.name);
   };
   class LockManager {
     request(name, options, callback) {
@@ -310,34 +341,39 @@
           const signal = options.signal;
           if (signal.aborted) throw signal.reason;
           const over = () => {
-            const i = waiting.indexOf(request);
+            const lock = names.get(name);
+            const i = lock ? lock.waiting.indexOf(request, lock.at) : -1;
             if (i < 0) return;
-            waiting.splice(i, 1);
+            lock.waiting.splice(i, 1);
             reject(signal.reason);
-            serve();
+            serve(name);
           };
           signal.addEventListener('abort', over, { once: true });
           request.settle = () => signal.removeEventListener('abort', over);
         }
         if (options.steal) {
-          for (let i = held.length - 1; i >= 0; i--) if (held[i].name === name) held.splice(i, 1)[0].reject(error('AbortError', 'The lock was taken'));
+          const lock = lockOf(name);
+          for (const other of lock.held) other.reject(error('AbortError', 'The lock was taken'));
+          lock.held.clear();
           grant(request);
           return;
         }
-        if (options.ifAvailable && (!free(request) || waiting.some((w) => w.name === name))) {
+        const lock = lockOf(name);
+        if (options.ifAvailable && (!free(lock, mode) || queued(lock))) {
           g.queueMicrotask(() => { try { resolve(callback(null)); } catch (e) { reject(e); } });
           return;
         }
-        waiting.push(request);
-        serve();
+        lock.waiting.push(request);
+        serve(name);
       });
     }
     query() {
       const told = (list) => list.map((l) => ({ name: l.name, mode: l.mode, clientId: 'ekyuma' }));
-      return Promise.resolve({ held: told(held), pending: told(waiting) });
+      const all = Array.from(names.values());
+      return Promise.resolve({ held: told(all.flatMap((l) => Array.from(l.held))), pending: told(all.flatMap((l) => l.waiting.slice(l.at))) });
     }
   }
   global('LockManager', LockManager);
   // A service worker's world has no navigator of the page's kind, or has one.
-  if (g.navigator) g.navigator.locks = new LockManager();
+  if (g.navigator && secure) g.navigator.locks = new LockManager();
 })(globalThis);
