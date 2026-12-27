@@ -31,9 +31,14 @@ pub enum FormPart {
 impl FormPart {
     fn text_len(&self) -> usize {
         match self {
-            FormPart::Text { value, .. } => value.len(),
-            FormPart::Blob { text, .. } => text.len(),
-            FormPart::Held { .. } => 0,
+            FormPart::Text { name, value } => name.len() + value.len(),
+            FormPart::Blob {
+                name,
+                file_name,
+                content_type,
+                text,
+            } => name.len() + file_name.len() + content_type.len() + text.len(),
+            FormPart::Held { name, label } => name.len() + label.len(),
         }
     }
 }

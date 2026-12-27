@@ -596,11 +596,15 @@ class EventTarget {
   const held = new WeakMap();
   const unreadable = () => new DOMException('The host holds this file: a script can send it in a form but not read it.', 'NotReadableError');
   class Blob {
-    constructor(parts, o) { this.__t = (parts || []).map((p) => { if (held.has(p)) throw unreadable(); return typeof p === 'string' ? p : p && p.__t !== undefined ? p.__t : String(p); }).join(''); this.type = (o && o.type) || ''; }
+    constructor(parts, o) {
+      // Blobs here are text. One made from bytes is marked, so that it is never sent as if it held them.
+      this.__t = (parts || []).map((p) => { if (held.has(p)) throw unreadable(); if (p instanceof ArrayBuffer || ArrayBuffer.isView(p) || (p && p.__binary)) this.__binary = true; return typeof p === 'string' ? p : p && p.__t !== undefined ? p.__t : String(p); }).join('');
+      this.type = (o && o.type) || '';
+    }
     get size() { return this.__t.length; }
     text() { return Promise.resolve(this.__t); }
     arrayBuffer() { return Promise.resolve(new g.TextEncoder().encode(this.__t).buffer); }
-    slice(a, b, t) { const x = new Blob([this.__t.slice(a, b)], { type: t || '' }); return x; }
+    slice(a, b, t) { const x = new Blob([this.__t.slice(a, b)], { type: t || '' }); if (this.__binary) x.__binary = true; return x; }
   }
   class File extends Blob {
     constructor(parts, name, o) { super(parts, o); this.name = String(name); this.lastModified = (o && o.lastModified) || 0; }
@@ -648,6 +652,7 @@ class EventTarget {
       const flat = [];
       for (const [k, v, fileName] of this.__e) {
         if (held.has(v)) flat.push('f', k, held.get(v), '', '');
+        else if (v instanceof Blob && v.__binary) throw new TypeError('bytes cannot be uploaded from a script: only text, and the files the host holds');
         else if (v instanceof Blob) flat.push('b', k, fileName !== undefined ? fileName : v instanceof File ? v.name : 'blob', v.type || 'application/octet-stream', v.__t);
         else flat.push('t', k, String(v), '', '');
       }
@@ -1209,6 +1214,7 @@ class EventTarget {
     constructor(body, init) {
       init = init || {};
       // Bytes are read back as the text they came from: bodies here are text.
+      if (held.has(body)) throw unreadable();
       this.__body = body == null ? '' : body && body.__t !== undefined ? body.__t
         : body instanceof ArrayBuffer || ArrayBuffer.isView(body) ? new g.TextDecoder().decode(body) : String(body);
       this.status = init.status === undefined ? 200 : init.status;
@@ -1300,6 +1306,9 @@ class EventTarget {
     toJSON() { return this.href; }
   }
   g.Headers = Headers; g.Response = Response; g.URLSearchParams = URLSearchParams; g.URL = URL;
+  // A widget that previews a chosen file gets an address that loads nothing, and goes on to send it.
+  URL.createObjectURL = (b) => { if (!held.has(b)) throw new TypeError('object addresses are not available'); return 'blob:ekyuma/held'; };
+  URL.revokeObjectURL = () => {};
   g.Request = class Request {
     constructor(input, init) {
       init = init || {};
@@ -1457,6 +1466,7 @@ class EventTarget {
       if (this.readyState !== 1) return;
       if (typeof data !== 'string') {
         if (data && typeof data === 'object' && !(data instanceof g.Blob) && 'byteLength' in data) throw new TypeError('binary WebSocket messages are not supported by this engine');
+        if (held.has(data)) throw unreadable();
         data = data instanceof g.Blob ? data.__t : String(data);
       }
       N('wssend', this.__id, data);

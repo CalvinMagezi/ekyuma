@@ -107,9 +107,10 @@ impl<R: Resolve> SessionNet<'_, R> {
                     data: text.as_bytes(),
                 },
                 FormPart::Held { name, label } => {
-                    // Only what was put in a box of this page, whatever label a script names.
+                    // Only what was put in a box of this page, whatever label a script names. A
+                    // service worker has no file boxes, and runs while the page before it is open.
                     let file = Some(label)
-                        .filter(|l| self.handed.contains(*l))
+                        .filter(|l| !self.workers.busy && self.handed.contains(*l))
                         .and_then(|l| self.uploads.get(l))
                         .ok_or("the page was not given that file")?;
                     if !file.allows(&page) || !file.allows(target) {

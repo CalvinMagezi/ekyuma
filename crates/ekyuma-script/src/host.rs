@@ -319,13 +319,17 @@ fn form_parts(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Option<Vec<For
     }
     let mut out = Vec::new();
     let mut i = 0;
+    // Counted before each string is copied: one large string may be named by every entry.
+    let mut total = 0;
     while i + WIDTH <= len {
         let mut s: [String; 5] = Default::default();
         for (k, slot) in s.iter_mut().enumerate() {
-            *slot = arr
-                .get(i + k as u64, ctx)?
-                .to_string(ctx)?
-                .to_std_string_escaped();
+            let text = arr.get(i + k as u64, ctx)?.to_string(ctx)?;
+            total += text.len();
+            if total > crate::net::MAX_BODY {
+                return Err(throw("the request body is larger than 1 MB"));
+            }
+            *slot = text.to_std_string_escaped();
         }
         let [kind, name, a, b, c] = s;
         out.push(match kind.as_str() {
