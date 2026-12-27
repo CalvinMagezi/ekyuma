@@ -239,7 +239,7 @@ impl<R: Resolve> SessionNet<'_, R> {
     }
 
     fn now_ms(&self) -> i64 {
-        EPOCH_BASE_MS + self.clock.now_ms() as i64
+        EPOCH_BASE_MS + self.clock.page_ms() as i64
     }
 
     /// Take what a worker said while it ran. Returns whether it took the page over just now.

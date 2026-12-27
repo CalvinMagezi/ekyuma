@@ -8,6 +8,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -205,4 +206,73 @@ fn a_recorded_run_plays_again_without_the_app_and_holds_no_login() {
         .unwrap();
     assert_eq!(status.code(), Some(2));
     std::fs::remove_file(&file).unwrap();
+}
+
+/// A page that shows the time, and puts it in an address it asks for after a while.
+const TIMED: &str = r#"<p id="loaded"></p><p id="later">waiting</p><script>
+document.getElementById('loaded').textContent = 'loaded at ' + Date.now();
+setTimeout(async () => {
+  const answer = await fetch('/data?t=' + Date.now());
+  document.getElementById('later').textContent =
+    'got ' + await answer.text() + ' at ' + Date.now() + ' after ' + performance.now();
+}, 3000);
+</script>"#;
+
+fn timed_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let (kind, body) = if head.starts_with(b"GET /data") {
+                ("text/plain", "news")
+            } else {
+                ("text/html", TIMED)
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+/// Open the timed page, wait for its timer and read it, taking `pause` between the steps.
+fn timed_journey(args: &[&str], port: u16, pause: Duration) -> (Value, String) {
+    let origin = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(args);
+    let init = w.ask(json!({"id":1,"op":"init",
+        "policy":{"scope":"listed","allow_private":[origin],"scripts":true}}));
+    assert!(init.get("error").is_none(), "{init}");
+    thread::sleep(pause);
+    let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+    assert!(open.get("error").is_none(), "{open}");
+    thread::sleep(pause);
+    let waited = w.ask(json!({"id":3,"op":"wait","ms":10000}));
+    (waited, w.snapshot())
+}
+
+#[test]
+fn a_replay_tells_the_page_the_times_the_recording_did() {
+    let port = timed_app();
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-clock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    let recorded = timed_journey(&["--record", file], port, Duration::from_millis(250));
+    assert!(recorded.1.contains("got news at "), "{}", recorded.1);
+    for pause in [0, 600] {
+        let replayed = timed_journey(&["--replay", file], port, Duration::from_millis(pause));
+        assert_eq!(replayed, recorded);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

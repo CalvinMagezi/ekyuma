@@ -2,7 +2,7 @@ use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
 
 use ekyuma_act::{ActError, Outcome, Profile, Session};
-use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
+use ekyuma_connect::{Clock, Connector, FetchError, MonotonicClock, SteppedClock, SystemResolver};
 use ekyuma_core::Secret;
 use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
@@ -254,8 +254,12 @@ fn handle(
                     .collect(),
             );
         }
-        let clock = MonotonicClock::new();
-        let mut s = Session::new(connector, Door::new(policy, names, 0), Box::new(clock));
+        // A recorded run keeps its own time, so that its replay can keep the same.
+        let clock: Box<dyn Clock> = match tape {
+            Some(_) => Box::new(SteppedClock::new()),
+            None => Box::new(MonotonicClock::new()),
+        };
+        let mut s = Session::new(connector, Door::new(policy, names, 0), clock);
         if scripts {
             s.enable_scripts();
         }

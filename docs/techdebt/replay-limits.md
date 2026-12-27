@@ -15,6 +15,12 @@ found.
 - WebSockets are not recorded, and a replayed run cannot open one.
 - A request that failed when recording (refused, dropped, no such host) is not in the file. A replay
   says the recording has no answer to it, or gives the answer a later try of the same address got.
-- The clock is the machine's. A page that shows the time, or acts on it, can differ between runs.
-  `Math.random` is already the same from run to run.
+- A recorded run and its replay keep their own time: it starts at the same instant and moves only by
+  what the run does (timers, `wait`, `sign_in`), so `Date.now()`, cookie expiry and addresses with
+  the time in them come out the same. `Math.random` is also the same from run to run. So in these
+  runs a cookie does not expire just because the machine was slow, and a `wait` with timers and no
+  socket does not take real time. The run's time budget is still real time, so a run near that
+  limit can stop on one machine and not another.
+- A recording made by 0.1.12 or before was not made this way: a page that puts the time in an
+  address may not find its answer.
 - A cookie a page's own script reads has the value `recorded`.

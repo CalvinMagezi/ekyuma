@@ -306,14 +306,14 @@ impl<R: Resolve> Session<R> {
 
     /// Let a page with scripts run on until `done` or nothing more can happen.
     fn wait_until(&mut self, done: impl Fn(&Document) -> bool) -> Result<bool, ActError> {
-        let started = self.clock.now_ms();
+        let started = self.clock.page_ms();
         for _ in 0..MAX_LOOKS {
             if done(self.document()?) {
                 return Ok(true);
             }
             let step = self.wait(STEP_MS)?;
             let quiet = !step.changed && step.waited_ms < 50;
-            if quiet || self.clock.now_ms().saturating_sub(started) > FORM_WAIT_MS {
+            if quiet || self.clock.page_ms().saturating_sub(started) > FORM_WAIT_MS {
                 break;
             }
         }
@@ -526,7 +526,7 @@ impl<R: Resolve> Session<R> {
         epoch: u32,
         mark: usize,
     ) -> Result<SignInOutcome, ActError> {
-        let sent = self.clock.now_ms();
+        let sent = self.clock.page_ms();
         let mut looks = 0;
         loop {
             let doc = self.document()?;
@@ -554,7 +554,7 @@ impl<R: Resolve> Session<R> {
             let step = self.wait(STEP_MS)?;
             looks += 1;
             let quiet = !step.changed && step.waited_ms < 50;
-            let late = self.clock.now_ms().saturating_sub(sent) > SETTLED_MS || looks >= MAX_LOOKS;
+            let late = self.clock.page_ms().saturating_sub(sent) > SETTLED_MS || looks >= MAX_LOOKS;
             if quiet || late {
                 let doc = self.document()?;
                 let asks = !passwords(doc).is_empty()

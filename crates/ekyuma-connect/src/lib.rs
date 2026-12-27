@@ -17,7 +17,7 @@ mod tls;
 mod unpack;
 mod ws;
 
-pub use clock::{Clock, FixedClock, MonotonicClock};
+pub use clock::{Clock, FixedClock, MonotonicClock, SteppedClock};
 pub use connector::{Connector, CookieStore, FetchError, Method, Request, Response, Step};
 pub use cors::{Asker, Blocked, Credentials, Mode, Tainting, forbidden_header};
 pub use system_resolver::SystemResolver;

@@ -987,6 +987,11 @@ impl ScriptRuntime {
         }
     }
 
+    /// What `Date.now()` answers in the page now.
+    pub fn date_now_ms(&self) -> i64 {
+        VirtualClock.system_time_millis()
+    }
+
     /// Move the virtual clock forward and run the timers that come due.
     pub fn advance(&mut self, ms: u32, net: &mut dyn Net) -> Report {
         STATE.with(|s| s.borrow_mut().as_mut().expect("state").now_ms += i64::from(ms));
