@@ -1275,3 +1275,47 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
+
+#[test]
+fn a_second_failure_like_the_first_is_still_told() {
+    let mut rt = start(
+        "<body><script>
+         setTimeout(function a() { throw new Error('boom') }, 1);
+         setTimeout(function c() { Promise.reject(new Error('boom')) }, 2);
+         </script></body>",
+    );
+    let mut net = no_net();
+    let mut r = rt.run_page_scripts(&mut net);
+    r.merge(rt.settle(100, &mut net));
+    assert_eq!(
+        r.errors.iter().filter(|e| e.contains("boom")).count(),
+        2,
+        "{:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn a_stack_shows_no_token_from_the_address() {
+    let mut rt = start(
+        "<body><script type=module src='/m.js?sig=MODSECRET'></script>
+         <script type=module>setTimeout(function later() { null.x }, 1)</script></body>",
+    );
+    let mut net = Canned::with(&[(
+        "https://app.example.com/m.js?sig=MODSECRET",
+        200,
+        "setTimeout(function inner() { null.x }, 1)",
+    )]);
+    let mut r = rt.run_page_scripts(&mut net);
+    r.merge(rt.settle(100, &mut net));
+    let all = r.errors.join("\n");
+    assert!(
+        all.contains("at inner (https://app.example.com/m.js:1:"),
+        "{all}"
+    );
+    assert!(
+        all.contains("at later (https://app.example.com/a/b:1:"),
+        "{all}"
+    );
+    assert!(!all.contains("MODSECRET") && !all.contains("q=1"), "{all}");
+}

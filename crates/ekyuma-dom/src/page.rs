@@ -125,7 +125,7 @@ pub fn load_request<R: Resolve>(
                     url: shown,
                     code: code.to_owned(),
                 });
-            } else if let Some(reason) = e.unanswered() {
+            } else if let Some(reason) = e.unanswered(&steps) {
                 log.push(Event::Failed {
                     method,
                     url: shown,
@@ -236,7 +236,7 @@ pub fn fetch_bytes<R: Resolve>(
                     url: shown,
                     code: code.to_owned(),
                 });
-            } else if let Some(reason) = e.unanswered() {
+            } else if let Some(reason) = e.unanswered(&steps) {
                 log.push(Event::Failed {
                     method,
                     url: shown,

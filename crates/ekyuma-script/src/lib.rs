@@ -30,6 +30,7 @@ use std::path::Path;
 use boa_engine::context::time::{Clock, JsInstant};
 use boa_engine::{Context, JsResult, JsValue, NativeFunction, Source, js_string};
 use ekyuma_dom::{Document, ElementBox, NodeId};
+use ekyuma_net::redact_places;
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
@@ -432,12 +433,13 @@ pub struct ScriptRuntime {
     tasks_run: usize,
 }
 
+// The addresses in a stack are masked before the cut, so that half an address cannot slip through.
 fn clip(s: &str) -> String {
-    s.chars().take(MAX_TEXT).collect()
+    redact_places(s).chars().take(MAX_TEXT).collect()
 }
 
 fn clip_error(s: &str) -> String {
-    s.chars().take(MAX_ERROR_TEXT).collect()
+    redact_places(s).chars().take(MAX_ERROR_TEXT).collect()
 }
 
 impl ScriptRuntime {
@@ -595,11 +597,11 @@ impl ScriptRuntime {
     fn collect_rejections(&mut self) {
         for text in self.hooks.drain(&mut self.ctx) {
             // A failure the host already reported (a module that did not load) is not repeated.
-            let head = text.split(" | ").next().unwrap_or(&text).to_owned();
+            let head = clip_error(text.split(" | ").next().unwrap_or(&text));
             let seen = STATE.with(|s| {
                 s.borrow()
                     .as_ref()
-                    .is_some_and(|b| b.report.errors.iter().any(|e| e.contains(&head)))
+                    .is_some_and(|b| b.report.errors.iter().any(|e| *e == head))
             });
             if !seen {
                 self.note_error(&format!("unhandled rejection: {}", clip_error(&text)));

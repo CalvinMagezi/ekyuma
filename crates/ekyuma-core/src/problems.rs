@@ -41,7 +41,7 @@ pub struct Problems {
     pub unsupported: Vec<Said>,
     /// Answers of 400 and above, requests that got none, and requests that were refused.
     pub requests: Vec<Broken>,
-    /// Different problems past the limit, which are not listed.
+    /// How many more were seen after a list was full, repeats counted.
     pub left_out: usize,
 }
 

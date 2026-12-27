@@ -492,7 +492,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                         url: shown.clone(),
                         code: code.to_owned(),
                     });
-                } else if let Some(reason) = e.unanswered() {
+                } else if let Some(reason) = e.unanswered(&steps) {
                     self.log.push(Event::Failed {
                         method: req.method.clone(),
                         url: shown.clone(),
@@ -615,7 +615,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                         url: shown,
                         code: code.to_owned(),
                     });
-                } else if let Some(reason) = e.unanswered() {
+                } else if let Some(reason) = e.unanswered(&[]) {
                     self.log.push(Event::Failed {
                         method: "GET".to_owned(),
                         url: shown,

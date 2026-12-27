@@ -164,7 +164,8 @@ pub enum FetchError {
 impl FetchError {
     /// Why a request that was let through got no answer, for the log. `None` for one that was
     /// refused or held back, which the log records as that.
-    pub fn unanswered(&self) -> Option<String> {
+    pub fn unanswered(&self, steps: &[Step]) -> Option<String> {
+        let moved = steps.iter().any(|s| (300..400).contains(&s.status));
         matches!(
             self,
             FetchError::Connect(_)
@@ -173,7 +174,11 @@ impl FetchError {
                 | FetchError::Protocol(_)
                 | FetchError::BadRequest(_)
         )
-        .then(|| self.to_string())
+        .then(|| match moved {
+            // The address that failed is not the one asked for, which did answer.
+            true => format!("after a redirect: {self}"),
+            false => self.to_string(),
+        })
     }
 }
 

@@ -907,6 +907,7 @@ version = "0.1.12"
 dependencies = [
  "boa_engine",
  "ekyuma-dom",
+ "ekyuma-net",
  "url",
 ]
 
