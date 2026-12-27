@@ -20,6 +20,9 @@ pub fn hello_line() -> String {
 pub struct Request {
     #[serde(default)]
     pub id: serde_json::Value,
+    /// The branch this request is for, as named by `fork`. Left out, it is for the trunk.
+    #[serde(default)]
+    pub branch: Option<String>,
     #[serde(flatten)]
     pub op: Op,
 }
@@ -94,6 +97,16 @@ pub enum Op {
     Network {
         network: String,
     },
+    /// Make `count` (default 1) branches of the lane as it is now. Each starts with the page, what
+    /// was typed into it, its scripts, cookies and storage, and nothing one then does reaches
+    /// another. Answers with their names, to be sent as `branch` on later requests. What the trunk
+    /// has not spent of its request and byte budgets is shared equally among the trunk and the new
+    /// branches; `close` on a branch gives back what it did not use. Sites are not copied: whatever
+    /// a branch sends, it sends for real.
+    Fork {
+        #[serde(default)]
+        count: Option<u32>,
+    },
     /// What the run has spent: data, requests, cache reuses and the heaviest addresses. What
     /// broke is `problems`.
     Usage,
@@ -108,7 +121,11 @@ pub enum Op {
         #[serde(default)]
         since: usize,
     },
-    Close,
+    /// End the branch named, or with no `branch`, the whole run. A branch answers with what it did
+    /// since it was made (`events`, as `log` gives them) and the allowance it did not use
+    /// (`returned`).
+    // With braces so that an unknown field is refused: a misspelt `branch` must not end the run.
+    Close {},
 }
 
 #[derive(Debug, Deserialize)]

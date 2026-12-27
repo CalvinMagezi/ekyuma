@@ -146,6 +146,11 @@ impl TapeFile {
         });
     }
 
+    /// Leave the file to the process this one was copied from. Playing goes on as before.
+    pub(crate) fn stop_writing(&mut self) {
+        self.out = None;
+    }
+
     /// Write what has been recorded since the last time. A file that cannot be written is given
     /// up, and the run goes on as it would have.
     pub(crate) fn write(&mut self) {

@@ -42,8 +42,8 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   prototype chain unchangeable itself; here the functions that could change it are replaced and
   check the window afterwards, so a new way to set a prototype in the JavaScript engine would have
   to be covered too. Responses arrive with no network delay
-  in virtual time. Binary bodies, streaming reads (`ReadableStream` and friends throw when
-  constructed) and `FormData` file parts are not there; `FormData`, `Blob` and `File` exist for text.
+  in virtual time. Binary bodies and `FormData` file parts are not there, and a response body
+  arrives whole, so a stream over it gives one piece; `FormData`, `Blob` and `File` exist for text.
 - **Script files go through the door, but are GET only, no `integrity`, no `defer`/`async` ordering:**
   every script runs in document order as it is found. A script
   that a timer inserts after an earlier inserted one has run may never be fetched.
@@ -62,7 +62,20 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   transforms the value first (`btoa("user:" + pw)` for Basic auth, hashing, length-based tricks)
   sends garbage, never the secret; use a form post or a plain JSON field. Console and snapshot text
   show a copied placeholder as `[secret]`.
-- **`document.cookie` is empty and ignores writes.** The jar belongs to the session.
+- **`document.cookie` is the lane's jar without the `HttpOnly` cookies**, which a page can neither
+  read nor replace. `Expires` is read against the run's clock, which starts at 2026-01-01, so a date
+  after that and already past by the real calendar still counts as to come. `Max-Age` is exact.
+- **The CSS object model writes, and barely reads.** `insertRule`, constructed and adopted sheets
+  style the page. A linked sheet's `cssRules` are empty to scripts, a rule's text is kept as written
+  and not put into a browser's normal form, an invalid selector is taken and not refused, and
+  `CSS.supports` answers no.
+- **Selectors** know the pseudo-classes about fields and places, `:is`, `:not` and `:has`. `:hover`,
+  `:focus`, `:target` and `:visited` match nothing, since no one points at the page. One not known is
+  refused with an error.
+- A script past 8 MB, or a module past 16 MB, is not run.
+- **Shadow trees** are folded into the page for whatever shows it or acts on it, so a sheet written
+  inside one styles the whole page, `:host` and `::slotted` match nothing, and events are not
+  retargeted to the host.
 - **No layout.** `getBoundingClientRect`, `offsetWidth` and friends return zeros; `getComputedStyle`
   returns empty values. `ResizeObserver` is inert, and `IntersectionObserver`
   reports every target as fully in view once (there is nothing to scroll into view). Scroll

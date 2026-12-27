@@ -135,6 +135,11 @@ impl<R: Resolve> Door<R> {
         &self.link
     }
 
+    /// For sharing the allowance with a branch of the run. See [`Budget::take`].
+    pub fn budget_mut(&mut self) -> &mut Budget {
+        &mut self.budget
+    }
+
     pub fn link_mut(&mut self) -> &mut Link {
         &mut self.link
     }
