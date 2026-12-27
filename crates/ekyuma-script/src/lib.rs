@@ -601,7 +601,7 @@ impl ScriptRuntime {
             let seen = STATE.with(|s| {
                 s.borrow()
                     .as_ref()
-                    .is_some_and(|b| b.report.errors.iter().any(|e| *e == head))
+                    .is_some_and(|b| b.report.errors.contains(&head))
             });
             if !seen {
                 self.note_error(&format!("unhandled rejection: {}", clip_error(&text)));
