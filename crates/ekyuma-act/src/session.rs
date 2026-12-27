@@ -3,7 +3,7 @@ use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
 use ekyuma_core::{Event, EventLog, Secret, scrub_all};
-use ekyuma_dom::{LoadError, NodeId, Page, load_request};
+use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
 use ekyuma_snapshot::{Diff, Overrides, RefError, Snapshot, Value, diff, render, snapshot};
@@ -78,6 +78,9 @@ pub enum ActError {
     BadSize,
     /// The drawing engine could not draw this page.
     RenderFailed,
+    /// A field holds the label a server's answer got in place of a password. Sending it would send
+    /// the label as the password.
+    SecretEchoed,
     /// A secret would have been put in an address, where servers and histories keep it.
     SecretInAddress,
     /// The page asks for more than one password, so it is not a plain sign-in form.
@@ -95,6 +98,13 @@ pub enum ActError {
     /// The page's service worker failed the navigation. What it said is page text, so it is in
     /// the log's console lines and not here.
     Worker,
+    /// A file would take the run past the bytes it may hold.
+    DownloadTooLarge,
+    /// The run already holds as many files as it may.
+    TooManyDownloads,
+    /// A link saved to a file was answered with an error.
+    DownloadFailed(u16),
+    NoDownload,
 }
 
 impl fmt::Display for ActError {
@@ -118,6 +128,10 @@ impl fmt::Display for ActError {
             }
             ActError::BadSize => f.write_str("the width or height is outside the limits"),
             ActError::RenderFailed => f.write_str("this page could not be drawn"),
+            ActError::SecretEchoed => f.write_str(
+                "the form holds a password that a server said back and that was taken out of the \
+                 page, so it is not sent; open the form again and fill it",
+            ),
             ActError::SecretInAddress => {
                 f.write_str("the form would put a secret in the address, so it is not sent")
             }
@@ -138,12 +152,21 @@ impl fmt::Display for ActError {
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
+            ActError::DownloadTooLarge => {
+                f.write_str("the file is larger than what this run may still keep")
+            }
+            ActError::TooManyDownloads => {
+                f.write_str("this run already holds as many files as it may")
+            }
+            ActError::DownloadFailed(s) => write!(f, "the file was not sent: status {s}"),
+            ActError::NoDownload => f.write_str("there is no kept file with that number"),
         }
     }
 }
 
 impl std::error::Error for ActError {}
 
+mod downloads;
 mod history;
 mod picture;
 mod scripts;
@@ -151,6 +174,10 @@ mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod workers;
+use downloads::Downloads;
+pub use downloads::{
+    DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,
+};
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
@@ -197,6 +224,7 @@ pub struct Session<R: Resolve> {
     /// The last request the connection lost, until a sign-in asks.
     lost: Option<LinkDown>,
     workers: workers::Workers,
+    downloads: Downloads,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
     /// The stylesheets of the open page.
@@ -242,6 +270,7 @@ impl<R: Resolve> Session<R> {
             storage: Vec::new(),
             lost: None,
             workers: workers::Workers::default(),
+            downloads: Downloads::default(),
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
@@ -371,21 +400,35 @@ impl<R: Resolve> Session<R> {
     ) -> Result<Outcome, ActError> {
         let get = req.method == Method::Get && req.body.is_empty();
         self.initiator = Some(from.clone());
+        // The answer to a login is never kept as a file: it says whether the login worked.
+        let keeps_files = req.only_to.is_empty();
         let asked_by = from.clone();
         let served = self.served_by_worker(url, get);
         self.initiator = None;
         let page = match served {
             workers::Served::Page(page) => page?,
-            workers::Served::Network(url) => load_request(
-                &self.connector,
-                &mut self.door,
-                &url,
-                req,
-                &*self.clock,
-                &mut self.log,
-                Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
-            )
-            .map_err(ActError::Load)?,
+            workers::Served::Network(url) => {
+                let reply = load_reply(
+                    &self.connector,
+                    &mut self.door,
+                    &url,
+                    req,
+                    &*self.clock,
+                    &mut self.log,
+                    Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
+                )
+                .map_err(ActError::Load)?;
+                let file = !is_html(reply.header("content-type")) || reply.is_attachment();
+                // A file does not replace the page: the one that was open stays.
+                if file && keeps_files && self.downloads.takes(reply.status) {
+                    let status = reply.status;
+                    self.keep_download(reply, None)?;
+                    let mut done = self.outcome(false);
+                    done.status = Some(status);
+                    return Ok(done);
+                }
+                page_of(reply).map_err(ActError::Load)?
+            }
         };
         // Only now is the page replaced: a load that failed left the old one and its worker.
         self.workers.control(&page.url);
@@ -681,8 +724,17 @@ impl<R: Resolve> Session<R> {
                     }
                     return Ok(self.outcome(false));
                 }
-                let req = self.with_referer(Request::get(), &target);
                 let from = self.page_origin();
+                // As in a browser, `download` is honoured only for a file of the same origin.
+                if let Some(name) = e.attr("download")
+                    && self.downloads.on()
+                    && from.is_some()
+                    && Origin::of(&target).ok() == from
+                {
+                    let name = name.to_owned();
+                    return self.save_link(target, &name);
+                }
+                let req = self.with_referer(Request::get(), &target);
                 self.navigate(target.as_str(), req, Arrival::New, from)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
@@ -774,6 +826,14 @@ impl<R: Resolve> Session<R> {
         let target_origin = Origin::of(&target).map_err(|_| ActError::SecretOrigin)?;
         let page_url = page.url.clone();
 
+        let echoed = |f: &form::Field| match &f.value {
+            FieldValue::Text(t) => self.door.holds_label(t),
+            FieldValue::Secret { .. } => false,
+        };
+        if fields.iter().any(echoed) {
+            return Err(ActError::SecretEchoed);
+        }
+
         // The only place a secret's value is read: after both the page and the destination are
         // checked against the profile's origins, straight into the encoder.
         let mut ser = url::form_urlencoded::Serializer::new(String::new());
@@ -817,6 +877,9 @@ impl<R: Resolve> Session<R> {
             req.headers.push(("Referer".into(), r));
         }
         let url = target.to_string();
+        for secret in carried.secrets {
+            self.door.hide_from_answers(secret);
+        }
         let before = self.door.link().sent_bytes();
         let answer = self.navigate(&url, req, Arrival::New, Some(page_origin));
         let left = self.door.link().sent_bytes() > before;
@@ -841,6 +904,8 @@ struct Carried {
     /// The origins every profile whose secret is in the request allows.
     only_to: Option<Vec<Origin>>,
     password: bool,
+    /// What the door is to take out of the answers.
+    secrets: Vec<std::sync::Arc<Secret>>,
 }
 
 impl Carried {
@@ -850,6 +915,7 @@ impl Carried {
             None => self.only_to = Some(p.origins().to_vec()),
         }
         self.password |= label == "pass";
+        self.secrets.extend(p.to_hide(label));
     }
 }
 

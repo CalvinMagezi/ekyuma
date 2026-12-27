@@ -542,16 +542,34 @@ fn query_selector_works_and_bad_selectors_throw() {
 
 #[test]
 fn console_is_counted_and_clipped() {
-    let long = "x".repeat(500);
+    let long = "x".repeat(1000);
     let (_rt, r) = run(&format!(
-        "<body><script>console.log('hello', {{a: 1}}); console.error('{long}'); for (let i = 0; i < 400; i++) console.warn(i);</script></body>"
+        "<body><script>console.log('hello', {{a: 1}}); console.error('{long}'); console.log('{long}'); for (let i = 0; i < 400; i++) console.warn(i); console.error('late');</script></body>"
     ));
-    assert_eq!(r.console.len(), 200);
+    // Errors are still heard once the rest has filled the report.
+    assert_eq!(r.console.len(), 201);
+    assert_eq!(r.console[200], ("error".to_owned(), "late".to_owned()));
     assert_eq!(
         r.console[0],
         ("log".to_owned(), "hello {\"a\":1}".to_owned())
     );
-    assert_eq!(r.console[1].1.len(), 200);
+    assert_eq!(r.console[1].1.len(), 800);
+    assert_eq!(r.console[2].1.len(), 200);
+}
+
+#[test]
+fn an_error_nothing_caught_says_its_kind_and_where() {
+    let (_rt, r) = run("<body><button id=b></button><script>
+         function load() { null.x }
+         document.getElementById('b').addEventListener('click', load);
+         setTimeout(function later() { load() }, 0);
+         document.getElementById('b').click();
+         </script></body>");
+    assert!(!r.errors.is_empty());
+    for e in &r.errors {
+        assert!(e.starts_with("TypeError: "), "{e}");
+        assert!(e.contains("at load ("), "{e}");
+    }
 }
 
 #[test]
@@ -1259,3 +1277,47 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
     assert_eq!(text_of(&rt, "a"), "*1,*2 * * base 2 4 made true *");
 }
 mod elements;
+
+#[test]
+fn a_second_failure_like_the_first_is_still_told() {
+    let mut rt = start(
+        "<body><script>
+         setTimeout(function a() { throw new Error('boom') }, 1);
+         setTimeout(function c() { Promise.reject(new Error('boom')) }, 2);
+         </script></body>",
+    );
+    let mut net = no_net();
+    let mut r = rt.run_page_scripts(&mut net);
+    r.merge(rt.settle(100, &mut net));
+    assert_eq!(
+        r.errors.iter().filter(|e| e.contains("boom")).count(),
+        2,
+        "{:?}",
+        r.errors
+    );
+}
+
+#[test]
+fn a_stack_shows_no_token_from_the_address() {
+    let mut rt = start(
+        "<body><script type=module src='/m.js?sig=MODSECRET'></script>
+         <script type=module>setTimeout(function later() { null.x }, 1)</script></body>",
+    );
+    let mut net = Canned::with(&[(
+        "https://app.example.com/m.js?sig=MODSECRET",
+        200,
+        "setTimeout(function inner() { null.x }, 1)",
+    )]);
+    let mut r = rt.run_page_scripts(&mut net);
+    r.merge(rt.settle(100, &mut net));
+    let all = r.errors.join("\n");
+    assert!(
+        all.contains("at inner (https://app.example.com/m.js:1:"),
+        "{all}"
+    );
+    assert!(
+        all.contains("at later (https://app.example.com/a/b:1:"),
+        "{all}"
+    );
+    assert!(!all.contains("MODSECRET") && !all.contains("q=1"), "{all}");
+}

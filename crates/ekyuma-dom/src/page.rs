@@ -1,13 +1,12 @@
 use std::fmt;
 
-use ekyuma_connect::{Clock, Connector, CookieStore, FetchError, Request};
+use ekyuma_connect::{Clock, Connector, CookieStore, FetchError, Request, decode};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_net::{Door, Resolve, redact_url};
 use url::Url;
 
 use crate::dom::Document;
 use crate::parse::{ParseError, parse_html};
-use crate::text::decode;
 
 /// A loaded page: where it ended up, what the server said, and the parsed document.
 #[derive(Debug, Clone)]
@@ -48,6 +47,32 @@ impl fmt::Display for LoadError {
 }
 
 impl std::error::Error for LoadError {}
+
+/// An answer as it arrived, after redirects and unpacking.
+pub struct Reply {
+    pub url: Url,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl Reply {
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+
+    /// Whether the server asks for this to be saved as a file instead of shown.
+    pub fn is_attachment(&self) -> bool {
+        self.header("content-disposition").is_some_and(|v| {
+            v.split(';')
+                .next()
+                .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("attachment"))
+        })
+    }
+}
 
 impl From<FetchError> for LoadError {
     fn from(e: FetchError) -> Self {
@@ -94,12 +119,45 @@ pub fn load_request<R: Resolve>(
     log: &mut EventLog,
     jar: Option<&mut dyn CookieStore>,
 ) -> Result<Page, LoadError> {
+    page_of(load_reply(connector, door, url, request, clock, log, jar)?)
+}
+
+/// An answer read as a page, or `NotHtml`.
+pub fn page_of(reply: Reply) -> Result<Page, LoadError> {
+    let content_type = reply.header("content-type").map(str::to_owned);
+    if !is_html(content_type.as_deref()) {
+        return Err(LoadError::NotHtml {
+            status: reply.status,
+            content_type: content_type.unwrap_or_default(),
+        });
+    }
+    let text = decode(&reply.body, content_type.as_deref());
+    Ok(Page {
+        url: reply.url,
+        status: reply.status,
+        content_type,
+        headers: reply.headers,
+        document: parse_html(&text).map_err(LoadError::Parse)?,
+    })
+}
+
+/// [`load_request`] before the answer is read as a page: what may be saved to a file instead.
+pub fn load_reply<R: Resolve>(
+    connector: &Connector,
+    door: &mut Door<R>,
+    url: &str,
+    request: Request,
+    clock: &dyn Clock,
+    log: &mut EventLog,
+    jar: Option<&mut dyn CookieStore>,
+) -> Result<Reply, LoadError> {
     let shown = Url::parse(url)
         .map(|u| redact_url(&u))
         .unwrap_or_else(|_| "[invalid url]".to_owned());
     log.push(Event::Navigate { url: shown.clone() });
 
     let mut steps = Vec::new();
+    let method = request.method.as_str().to_owned();
     let result = connector.request_with(door, url, request, clock, &mut steps, jar);
     for s in &steps {
         log.push(Event::Request {
@@ -124,25 +182,22 @@ pub fn load_request<R: Resolve>(
                     url: shown,
                     code: code.to_owned(),
                 });
+            } else if let Some(reason) = e.unanswered(&steps) {
+                log.push(Event::Failed {
+                    method,
+                    url: shown,
+                    reason,
+                });
             }
             return Err(e.into());
         }
     };
 
-    let content_type = resp.header("content-type").map(str::to_owned);
-    if !is_html(content_type.as_deref()) {
-        return Err(LoadError::NotHtml {
-            status: resp.status,
-            content_type: content_type.unwrap_or_default(),
-        });
-    }
-    let text = decode(&resp.body, content_type.as_deref());
-    Ok(Page {
+    Ok(Reply {
         url: pinned.url().clone(),
         status: resp.status,
-        content_type,
         headers: resp.headers,
-        document: parse_html(&text).map_err(LoadError::Parse)?,
+        body: resp.body,
     })
 }
 
@@ -204,6 +259,7 @@ pub fn fetch_bytes<R: Resolve>(
         .map(|u| redact_url(&u))
         .unwrap_or_else(|_| "[invalid url]".to_owned());
     let mut steps = Vec::new();
+    let method = "GET".to_owned();
     let result = connector.request_with(door, url, Request::get(), clock, &mut steps, jar);
     for s in &steps {
         log.push(Event::Request {
@@ -227,6 +283,12 @@ pub fn fetch_bytes<R: Resolve>(
                 log.push(Event::Refused {
                     url: shown,
                     code: code.to_owned(),
+                });
+            } else if let Some(reason) = e.unanswered(&steps) {
+                log.push(Event::Failed {
+                    method,
+                    url: shown,
+                    reason,
                 });
             }
             return Err(TextError::Fetch(e));

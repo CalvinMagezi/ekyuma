@@ -285,7 +285,11 @@ impl<R: Resolve> Session<R> {
         }
         match url {
             Some(url) => {
-                self.open(url)?;
+                // An address that answers with a file leaves the old page up, which is not where
+                // the caller asked to sign in.
+                if !self.open(url)?.navigated {
+                    return Err(ActError::NoForm);
+                }
             }
             None if self.page.is_none() => {
                 let first = p.origins().first().map(origin_string);

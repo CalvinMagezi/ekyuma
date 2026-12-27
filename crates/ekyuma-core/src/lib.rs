@@ -11,7 +11,9 @@
 use serde::{Serialize, Serializer};
 use std::fmt;
 
+mod problems;
 mod scrub;
+pub use problems::{Broken, Problems, Said};
 pub use scrub::scrub_all;
 
 /// A labelled secret. The value is reachable only through [`Secret::expose`], whose name makes
@@ -52,6 +54,26 @@ impl Secret {
     pub fn shows_through(&self, text: &str) -> bool {
         let value = closed_up(&self.value);
         value.chars().count() >= 6 && closed_up(text).contains(&value)
+    }
+
+    /// Whether the value can be taken out of a server's answer without breaking the page that
+    /// answer is: six characters or more, and neither one plain word nor only digits, unless it is
+    /// sixteen or more. `password` or `123456` is also part of ordinary markup and scripts, so
+    /// replacing it there would leave nothing that works.
+    pub fn stands_out(&self) -> bool {
+        let length = self.value.chars().count();
+        let word = |c: char| c.is_ascii_alphabetic() || c == '-' || c == '_';
+        let plain = self.value.chars().all(word) || self.value.chars().all(|c| c.is_ascii_digit());
+        length >= 6 && (!plain || length >= 16)
+    }
+
+    /// Whether `text` holds the value, taking upper and lower case as the same: for a header's
+    /// name, which may be written in either.
+    pub fn is_in_any_case(&self, text: &str) -> bool {
+        !self.value.is_empty()
+            && text
+                .to_ascii_lowercase()
+                .contains(&self.value.to_ascii_lowercase())
     }
 
     /// The text every outside surface shows instead of the value.
@@ -111,6 +133,12 @@ pub enum Event {
         url: String,
         code: String,
     },
+    /// A request got no answer: nothing listened, the connection broke, or the reply was not HTTP.
+    Failed {
+        method: String,
+        url: String,
+        reason: String,
+    },
     Action {
         verb: String,
         target: String,
@@ -162,6 +190,30 @@ mod tests {
             "plain [secret:login], encoded [secret:login], b64 [secret:login], end"
         );
         assert_eq!(Secret::new("e", "").scrub("abc"), "abc");
+    }
+
+    #[test]
+    fn only_a_value_that_is_no_ordinary_word_stands_out() {
+        for value in [
+            "hunter2",
+            "Tr0ub4dor&3",
+            "correct horse",
+            "correcthorsebattery",
+        ] {
+            assert!(Secret::new("p", value).stands_out(), "{value}");
+        }
+        for value in [
+            "password",
+            "Password",
+            "admin",
+            "123456",
+            "current-password",
+        ] {
+            assert!(
+                !Secret::new("p", value).stands_out() || value.len() >= 16,
+                "{value}"
+            );
+        }
     }
 
     #[test]

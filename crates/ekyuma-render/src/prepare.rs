@@ -3,8 +3,56 @@
 
 use ekyuma_dom::Document;
 
-/// Grey, like a browser's field hint.
-const HINT_STYLE: &str = "color:#757575";
+use crate::stand_ins::{self, HINT_STYLE, add_style};
+
+/// A character none of the compiled-in fonts can draw: the scripts of South and East Asia and of
+/// Ethiopia, and newer emoji. The serif face has an empty shape for what it lacks, which would
+/// leave such text out of the picture altogether, so each one is drawn as a box.
+fn has_no_glyph(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x0900..=0x0DFF
+            | 0x0E01..=0x0E7F
+            | 0x1000..=0x109F
+            | 0x1100..=0x11FF
+            | 0x1200..=0x139F
+            | 0x1780..=0x17FF
+            | 0x2E80..=0x2FDF
+            | 0x3040..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xAC00..=0xD7AF
+            | 0xF900..=0xFAFF
+            | 0x1F300..=0x1F5FF
+            | 0x1F680..=0x1F6FF
+            | 0x1F900..=0x1FAFF
+            | 0x20000..=0x3FFFF
+    )
+}
+
+const BOX: char = '\u{25a1}';
+
+/// Put a box where a character has no glyph.
+fn box_the_unknown(doc: &mut Document) {
+    for id in doc.descendants(doc.root()) {
+        let Some(text) = doc.data(id) else {
+            continue;
+        };
+        if text.contains(has_no_glyph) {
+            let boxed: String = text
+                .chars()
+                .map(|c| if has_no_glyph(c) { BOX } else { c })
+                .collect();
+            doc.set_data(id, &boxed);
+        }
+    }
+}
+
+/// Whether [`readable`] would say any of a sheet differently.
+pub(crate) fn needs_rewording(css: &str) -> bool {
+    ["@container", ":defined", "-webkit-line-clamp"]
+        .iter()
+        .any(|word| css.contains(word))
+}
 
 /// A stylesheet as the engine can follow it. It answers no container query and calls no element
 /// defined, so a page that lays itself out by the first, or hides custom elements until they are
@@ -13,7 +61,10 @@ const HINT_STYLE: &str = "color:#757575";
 /// A container is taken to be as wide as the window, which is so for the one that holds an app, and
 /// every element is taken to be defined.
 pub(crate) fn readable(css: &str) -> String {
-    let css = css.replace(":defined", ":not(ek-undefined)");
+    let css = css
+        .replace(":defined", ":not(ek-undefined)")
+        // The engine knows line clamping only by its unprefixed name.
+        .replace("-webkit-line-clamp", "line-clamp");
     let mut parts = css.split("@container");
     let mut out = parts.next().unwrap_or_default().to_owned();
     for part in parts {
@@ -123,7 +174,17 @@ pub(crate) fn html(document: &Document) -> String {
         }
     }
 
+    for id in doc.descendants(doc.root()) {
+        if let Some(style) = doc.attr(id, "style")
+            && style.contains("-webkit-line-clamp")
+        {
+            let said = readable(style);
+            doc.set_attr(id, "style", &said);
+        }
+    }
+
     close_selects(&mut doc);
+    box_the_unknown(&mut doc);
 
     // An empty field shows its hint.
     for input in doc.elements_by_tag("input") {
@@ -140,15 +201,13 @@ pub(crate) fn html(document: &Document) -> String {
         if !textual || doc.attr(input, "value").is_some_and(|v| !v.is_empty()) {
             continue;
         }
-        let style = match doc.attr(input, "style") {
-            Some(s) => format!("{s};{HINT_STYLE}"),
-            None => HINT_STYLE.to_owned(),
-        };
         // A password field would draw the hint as dots.
         doc.set_attr(input, "type", "text");
         doc.set_attr(input, "value", &hint);
-        doc.set_attr(input, "style", &style);
+        add_style(&mut doc, input, HINT_STYLE);
     }
+
+    stand_ins::apply(&mut doc);
 
     doc.outer_html(doc.root())
 }
@@ -173,6 +232,7 @@ mod tests {
                 "@media not (min-width: 1px){a{}}",
             ),
             ("p:defined{}", "p:not(ek-undefined){}"),
+            ("p{-webkit-line-clamp:2}", "p{line-clamp:2}"),
             (
                 "@container not\n(min-width: 1px){a{}}",
                 "@media not\n(min-width: 1px){a{}}",
