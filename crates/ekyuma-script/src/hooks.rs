@@ -16,6 +16,11 @@ pub(crate) struct RejectionTracker {
 }
 
 impl HostHooks for RejectionTracker {
+    /// Pages are in UTC on every machine: the machine's time zone is not an input of the run.
+    fn local_timezone_offset_seconds(&self, _unix_time_seconds: i64) -> i32 {
+        0
+    }
+
     fn promise_rejection_tracker(
         &self,
         promise: &JsObject<Promise>,

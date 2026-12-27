@@ -21,7 +21,7 @@ mod tls;
 mod unpack;
 mod ws;
 
-pub use clock::{Clock, FixedClock, MonotonicClock};
+pub use clock::{Clock, FixedClock, MonotonicClock, SteppedClock};
 pub use connector::{
     CacheUse, Connector, CookieStore, FetchError, Method, Request, Response, Step,
 };

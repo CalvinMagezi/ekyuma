@@ -478,7 +478,7 @@ impl Connector {
                     .headers
                     .iter()
                     .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
-                && let Some(h) = j.cookie_header(pinned.url(), hop.method, clock.now_ms())
+                && let Some(h) = j.cookie_header(pinned.url(), hop.method, clock.page_ms())
             {
                 hop.headers.push(("Cookie".into(), h));
             }
@@ -486,7 +486,7 @@ impl Connector {
             if cookies && let Some(j) = jar.as_deref_mut() {
                 let set: Vec<&str> = resp.header_all("set-cookie").collect();
                 if !set.is_empty() {
-                    j.store(pinned.url(), &set, clock.now_ms());
+                    j.store(pinned.url(), &set, clock.page_ms());
                 }
             }
             steps.push(Step {
@@ -511,7 +511,12 @@ impl Connector {
                     "a redirect wrote a password into its address",
                 ));
             }
+            let left = pinned.url().clone();
             pinned = door.redirect(&pinned, &location, clock.now_ms())?;
+            // A page's own fetch has these worked out by its `Asker`. A navigation does not.
+            if asker.is_none() {
+                redirected_headers(&mut req.headers, &left, pinned.url());
+            }
             // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
             let turns_to_get = match resp.status {
                 301 | 302 => req.method == Method::Post,
@@ -521,8 +526,12 @@ impl Connector {
             if turns_to_get {
                 req.method = Method::Get;
                 req.body.clear();
-                req.headers
-                    .retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
+                // A browser sends no `Origin` when a form's answer sends a navigation on.
+                let navigation = asker.is_none();
+                req.headers.retain(|(k, _)| {
+                    !(k.eq_ignore_ascii_case("content-type")
+                        || navigation && k.eq_ignore_ascii_case("origin"))
+                });
             }
             if !req.only_to.is_empty()
                 && !Origin::of(pinned.url()).is_ok_and(|o| req.only_to.contains(&o))
@@ -675,6 +684,26 @@ impl Connector {
                     (None, HttpError::Bad(m)) => FetchError::Protocol(m),
                 })
             }
+        }
+    }
+}
+
+/// What a redirect of a navigation does to the headers that say where it came from. A browser
+/// works them out again at each hop: another origin is told no more than the origin, so that a
+/// token in a page's address does not follow a redirect off the site, and a form sent on by a third
+/// party says `Origin: null`.
+fn redirected_headers(headers: &mut [(String, String)], left: &Url, to: &Url) {
+    for (name, value) in headers {
+        let Ok(said) = Url::parse(value) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("referer") && said.origin() != to.origin() {
+            *value = format!("{}/", said.origin().ascii_serialization());
+        } else if name.eq_ignore_ascii_case("origin")
+            && left.origin() != to.origin()
+            && left.origin() != said.origin()
+        {
+            "null".clone_into(value);
         }
     }
 }

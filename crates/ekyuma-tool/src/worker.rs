@@ -1,21 +1,28 @@
 //! The worker's entry point, shared by the `ekyuma` binary and by a host that runs the worker as a
 //! subcommand of its own binary (so there is nothing separate to install).
 
+use crate::supervise::{Settings, is_lane, supervise};
 use crate::{Limits, TapeFile, serve_taped};
 use std::io::{BufReader, Write, stderr, stdin, stdout};
 use std::path::Path;
+use std::time::Duration;
+
+/// A host that gives a request 60 seconds still hears why this one failed.
+const MAX_REQUEST_SECS: u64 = 50;
 
 enum Parsed {
     Run {
         cpu: Option<u64>,
         mem: Option<u64>,
         tape: Option<(bool, String)>,
+        request: u64,
     },
     Version,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> {
     let (mut cpu, mut mem, mut tape) = (None, None, None);
+    let mut request = MAX_REQUEST_SECS;
     while let Some(a) = args.next() {
         if a == "--record" || a == "--replay" {
             let path = args.next().ok_or_else(|| format!("{a} needs a file"))?;
@@ -32,11 +39,17 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Parsed, String> 
         match a.as_str() {
             "--max-cpu-secs" => cpu = Some(number()?),
             "--max-memory-mb" => mem = Some(number()?),
+            "--max-request-secs" => request = number()?,
             "--version" => return Ok(Parsed::Version),
             _ => return Err(format!("unknown argument {a}")),
         }
     }
-    Ok(Parsed::Run { cpu, mem, tape })
+    Ok(Parsed::Run {
+        cpu,
+        mem,
+        tape,
+        request,
+    })
 }
 
 /// Caps the process itself, so a lane that goes wrong stops instead of taking the machine with it.
@@ -106,16 +119,23 @@ fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8 + Sync) -> u8 {
 }
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
-/// `[--max-cpu-secs N] [--max-memory-mb N] [--record FILE | --replay FILE]` or `--version`. Exit code 2 means bad arguments or a
+/// `[--max-cpu-secs N] [--max-memory-mb N] [--max-request-secs N] [--record FILE | --replay FILE]`
+/// or `--version`. The pages are read in a second process of this program, started with the same
+/// arguments, so a host must call this whenever the program is started that way. Exit code 2 means bad arguments or a
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
 /// code instead of exiting, so a host decides how to leave its own process.
 pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
-    let (cpu, mem, tape) = match parse_args(args) {
+    let (cpu, mem, tape, request) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
             return 0;
         }
-        Ok(Parsed::Run { cpu, mem, tape }) => (cpu, mem, tape),
+        Ok(Parsed::Run {
+            cpu,
+            mem,
+            tape,
+            request,
+        }) => (cpu, mem, tape, request),
         Err(m) => {
             eprintln!("ekyuma: {m}");
             return 2;
@@ -124,6 +144,18 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
     if let Err(m) = apply_limits(cpu, mem) {
         eprintln!("ekyuma: {m}");
         return 2;
+    }
+    if !is_lane() {
+        let settings = Settings {
+            max_request: Duration::from_secs(request),
+            restart: tape.is_none(),
+            max_line: Limits::default().max_line,
+            max_init_line: Limits::default().max_init_line,
+        };
+        if let Some(code) = supervise(settings) {
+            return code;
+        }
+        // A second process could not be had, so this one is the lane.
     }
     // A panic's message can quote what it was working on, which may be a page's text.
     let before = std::panic::take_hook();
