@@ -206,24 +206,34 @@ impl fmt::Display for ActError {
 impl std::error::Error for ActError {}
 
 mod downloads;
-/// A list of changes cut at a line within the budget.
+/// A list of changes cut at a line within the budget. What changed in place comes first then,
+/// since a fresh look would not say that it had changed.
 fn cut(text: &str, max_chars: usize) -> String {
     if text.len() <= max_chars {
         return text.to_owned();
     }
+    let mut lines: Vec<&str> = text.lines().collect();
+    lines.sort_by_key(|l| match l.as_bytes().first() {
+        Some(b'~') => 0,
+        Some(b'-') => 1,
+        _ => 2,
+    });
     let mut out = String::new();
-    let mut lines = text.lines();
-    for l in lines.by_ref() {
-        if out.len() + l.len() + 1 > max_chars && !out.is_empty() {
+    let mut shown = 0;
+    for l in &lines {
+        if out.len() + l.len() + 1 > max_chars && shown > 0 {
             break;
         }
         out.push_str(l);
         out.push('\n');
+        shown += 1;
     }
-    out.push_str(&format!(
-        "… {} more changes not shown; take a snapshot, with find=text for one thing\n",
-        lines.count() + 1
-    ));
+    if shown < lines.len() {
+        out.push_str(&format!(
+            "… {} more changes not shown; take a snapshot, with find=text for one thing\n",
+            lines.len() - shown
+        ));
+    }
     out
 }
 

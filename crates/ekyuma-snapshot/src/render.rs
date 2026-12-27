@@ -71,9 +71,13 @@ pub fn view(text: &str, v: &View) -> String {
         // At least one line is always given, so that asking again moves on.
         if out.len() + l.len() + 1 > v.max_chars && i > from {
             out.push_str(&format!(
-                "… {} more lines not shown (budget {} characters); ask again with from={i}, or with find=text\n",
+                "… {} more lines not shown (budget {} characters); {}\n",
                 wanted.len() - i,
-                v.max_chars
+                v.max_chars,
+                match v.find {
+                    Some(_) => format!("ask for a snapshot with the same find and from={i}"),
+                    None => format!("ask for a snapshot with from={i}, or with find=text"),
+                }
             ));
             return out;
         }
@@ -87,41 +91,59 @@ fn depth(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
+/// A row or list item longer than this is not brought along whole: a page laid out in one table
+/// would otherwise answer a search with its own start.
+const ITEM: usize = 30;
+
 /// The lines holding `needle`, each with the lines it sits under. A match inside a table row or a
-/// list item brings the whole of it, so the button beside a name comes with the name.
+/// list item brings the whole of a short one, so the button beside a name comes with the name.
 fn search<'a>(body: &[&'a str], needle: &str) -> (usize, Vec<&'a str>) {
     let needle = needle.to_lowercase();
-    let mut keep = vec![false; body.len()];
+    // For each line: its depth, the line past what it holds, and the row or item it is in.
+    let depths: Vec<usize> = body.iter().map(|l| depth(l)).collect();
+    let mut end = vec![body.len(); body.len()];
+    let mut item = vec![None; body.len()];
+    let mut parent = vec![None; body.len()];
     let mut above: Vec<usize> = Vec::new();
-    let mut matched = 0;
-    // The row or item already taken, up to which line.
-    let mut taken = 0;
     for (i, l) in body.iter().enumerate() {
-        while above.last().is_some_and(|&a| depth(body[a]) >= depth(l)) {
+        while let Some(&a) = above.last()
+            && depths[a] >= depths[i]
+        {
+            end[a] = i;
             above.pop();
         }
+        parent[i] = above.last().copied();
+        let t = l.trim_start();
+        item[i] = if t.starts_with("- row") || t.starts_with("- listitem") {
+            Some(i)
+        } else {
+            parent[i].and_then(|p| item[p])
+        };
         above.push(i);
+    }
+    let mut keep = vec![false; body.len()];
+    let mut under_kept = vec![false; body.len()];
+    let mut matched = 0;
+    for (i, l) in body.iter().enumerate() {
         let plain = l.replace("\\\"", "\"").replace("\\\\", "\\");
         if !plain.to_lowercase().contains(&needle) {
             continue;
         }
         matched += 1;
-        for &a in &above {
-            keep[a] = true;
-        }
-        let item = above.iter().rev().find(|&&a| {
-            let t = body[a].trim_start();
-            t.starts_with("- row") || t.starts_with("- listitem")
-        });
-        if let Some(&top) = item
-            && i >= taken
+        keep[i] = true;
+        // Up to the first line another match already brought, whose own are all here.
+        let mut at = parent[i];
+        while let Some(a) = at
+            && !under_kept[a]
         {
-            let mut j = top;
-            while j < body.len() && (j == top || depth(body[j]) > depth(body[top])) {
-                keep[j] = true;
-                j += 1;
-            }
-            taken = j;
+            keep[a] = true;
+            under_kept[a] = true;
+            at = parent[a];
+        }
+        if let Some(top) = item[i]
+            && end[top] - top <= ITEM
+        {
+            keep[top..end[top]].fill(true);
         }
     }
     let picked = body
@@ -130,6 +152,15 @@ fn search<'a>(body: &[&'a str], needle: &str) -> (usize, Vec<&'a str>) {
         .filter_map(|(l, k)| k.then_some(*l))
         .collect();
     (matched, picked)
+}
+
+/// An option that is chosen, or one with a reference of its own, which only its line gives. What
+/// follows the name is the engine's: the name's own quotes are escaped.
+fn must_show(line: &str) -> bool {
+    let marks = line.rsplit('"').next().unwrap_or("");
+    marks
+        .split_whitespace()
+        .any(|w| w == "checked" || w == "selected" || w.starts_with("[e"))
 }
 
 /// Long runs of options cut to the first few and whichever is chosen.
@@ -153,16 +184,18 @@ fn short_lists(body: &[&str]) -> Vec<String> {
         } else {
             let mut left = 0;
             for (n, l) in body[i..end].iter().enumerate() {
-                if n < OPTIONS / 2 || l.contains("\" checked") {
+                if n < OPTIONS / 2 || must_show(l) {
                     out.push((*l).to_owned());
                 } else {
                     left += 1;
                 }
             }
-            out.push(format!(
-                "{}- … {left} more options; select takes any by its text, and find=text shows them",
-                " ".repeat(indent)
-            ));
+            if left > 0 {
+                out.push(format!(
+                    "{}- … {left} more options; select takes any by its text, and find=text shows them",
+                    " ".repeat(indent)
+                ));
+            }
         }
         i = end;
     }
