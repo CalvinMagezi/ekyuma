@@ -23,8 +23,13 @@ const START_WAIT: Duration = Duration::from_secs(10);
 /// How many times one run starts a new lane.
 const MAX_RESTARTS: u32 = 3;
 
-/// The longest `wait` a lane honours, which is time on top of a request's own.
+/// The longest `wait` a lane honours, and the time it gets to answer past that.
 const MAX_WAIT_MS: u64 = 30_000;
+const WAIT_MARGIN: Duration = Duration::from_secs(5);
+
+/// The most `sign_in` requests a run may have made for a new lane to take another. A lane counts its
+/// tries at a login in memory, so without this a page that ends the lane would buy three more.
+const MAX_SIGN_INS: u32 = 3;
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Settings {
@@ -35,8 +40,8 @@ pub(crate) struct Settings {
     pub max_line: usize,
 }
 
-/// Whether this process is a lane. If so it also watches for the process that started it to go:
-/// a lane busy with a page would not notice its closed pipe.
+/// Whether this process is a lane. If so it is also made to end with the process that started it: a
+/// lane busy with a page would not notice its closed pipe.
 pub(crate) fn is_lane() -> bool {
     let Some(parent) = std::env::var(LANE).ok().and_then(|v| v.parse::<u32>().ok()) else {
         return false;
@@ -44,13 +49,28 @@ pub(crate) fn is_lane() -> bool {
     if parent != parent_id() {
         return false;
     }
-    thread::spawn(move || {
+    end_with(parent);
+    true
+}
+
+/// The system is asked to do it, so that the lane stays one thread. The second look covers a parent
+/// that was gone before the asking.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn end_with(parent: u32) {
+    let asked = nix::sys::prctl::set_pdeathsig(nix::sys::signal::Signal::SIGKILL);
+    if asked.is_err() || parent_id() != parent {
+        std::process::exit(1);
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn end_with(parent: u32) {
+    std::thread::spawn(move || {
         while parent_id() == parent {
-            thread::sleep(Duration::from_secs(1));
+            std::thread::sleep(Duration::from_secs(1));
         }
         std::process::exit(1);
     });
-    true
 }
 
 /// What a lane said on stderr as it died.
@@ -197,7 +217,8 @@ fn why(status: Option<ExitStatus>, fault: Option<Fault>) -> &'static str {
     let signal = status.and_then(|s| s.signal());
     match (fault, signal) {
         (Some(Fault::Memory), _) => "it needed more memory than it could have",
-        (Some(Fault::Stack), _) => "it nested deeper than the engine can follow",
+        // A stack grown by hand ends in a bare bad access (SIGSEGV is 11), with nothing said.
+        (Some(Fault::Stack), _) | (None, Some(11)) => "it nested deeper than the engine can follow",
         (None, Some(9 | 24)) => "the system stopped it for using too much processor time or memory",
         _ => "the engine stopped on it",
     }
@@ -207,7 +228,15 @@ fn why(status: Option<ExitStatus>, fault: Option<Fault>) -> &'static str {
 struct Asked {
     id: Value,
     op: String,
+    /// The request names a branch, so what it closes or sets is that branch's and not the run's.
+    branch: bool,
     wait_ms: u64,
+}
+
+impl Asked {
+    fn of_the_run(&self, op: &str) -> bool {
+        self.op == op && !self.branch
+    }
 }
 
 fn read_request(line: &[u8]) -> Asked {
@@ -221,12 +250,18 @@ fn read_request(line: &[u8]) -> Asked {
     Asked {
         id: v["id"].clone(),
         op,
+        branch: !v["branch"].is_null(),
         wait_ms,
     }
 }
 
 fn succeeded(reply: &str) -> bool {
     serde_json::from_str::<Value>(reply).is_ok_and(|v| v["ok"] == true)
+}
+
+fn refusal(id: &Value, code: &str, message: &str) -> String {
+    let error = json!({"code": code, "message": message});
+    format!("{}\n", json!({"id": id, "ok": false, "error": error}))
 }
 
 /// What a new lane is told so that it stands where the old one started. Holds the run's secrets, as
@@ -274,6 +309,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
     }
     let mut setup = Setup::default();
     let mut restarts = 0;
+    let mut sign_ins = 0;
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -303,21 +339,38 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             drop(lane.stdin.take());
             line.clear();
         }
-        let wait = settings.max_request + Duration::from_millis(asked.wait_ms);
+        if asked.op == "sign_in" {
+            if restarts > 0 && sign_ins >= MAX_SIGN_INS {
+                if !tell(&refusal(
+                    &asked.id,
+                    "too_many_tries",
+                    "this run has tried to sign in too often to try again in a new lane",
+                )) {
+                    lane.kill();
+                    return Some(1);
+                }
+                continue;
+            }
+            sign_ins += 1;
+        }
+        // A `wait` is given its own time, and no host is made to wait past the usual for it.
+        let wait = settings
+            .max_request
+            .max(Duration::from_millis(asked.wait_ms) + WAIT_MARGIN);
         let (code, reason) = match lane.ask(&line, wait) {
             Answer::Reply(reply) => {
                 if succeeded(&reply) {
-                    match asked.op.as_str() {
-                        "init" => setup.init = Some(line.clone()),
-                        "network" => setup.network = Some(line.clone()),
-                        _ => {}
+                    if asked.of_the_run("init") {
+                        setup.init = Some(line.clone());
+                    } else if asked.of_the_run("network") {
+                        setup.network = Some(line.clone());
                     }
                 }
                 if !tell(&reply) {
                     lane.kill();
                     return Some(1);
                 }
-                if asked.op == "close" && succeeded(&reply) || too_long {
+                if asked.of_the_run("close") && succeeded(&reply) || too_long {
                     return Some(lane.code());
                 }
                 continue;
@@ -332,7 +385,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             }
         };
         // Nothing is lost by closing a run whose lane has gone.
-        if asked.op == "close" {
+        if asked.of_the_run("close") {
             tell(&format!(
                 "{}\n",
                 json!({"id": asked.id, "ok": true, "result": {}})
@@ -348,10 +401,7 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             "The run has ended: start a new one."
         };
         let message = format!("this page stopped the engine: {reason}. {after}");
-        let sent = tell(&format!(
-            "{}\n",
-            json!({"id": asked.id, "ok": false, "error": {"code": code, "message": message}})
-        ));
+        let sent = tell(&refusal(&asked.id, code, &message));
         match next {
             Some(next) if sent => {
                 restarts += 1;
@@ -359,5 +409,27 @@ pub(crate) fn supervise(settings: Settings) -> Option<u8> {
             }
             _ => return Some(1),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_a_branch_does_not_close_the_run() {
+        let branch = read_request(br#"{"id":1,"op":"close","branch":"b1"}"#);
+        assert!(!branch.of_the_run("close"));
+        assert!(read_request(br#"{"id":2,"op":"close"}"#).of_the_run("close"));
+    }
+
+    #[test]
+    fn a_wait_gets_its_own_time_on_top() {
+        assert_eq!(
+            read_request(br#"{"op":"wait","ms":99000}"#).wait_ms,
+            MAX_WAIT_MS
+        );
+        assert_eq!(read_request(br#"{"op":"open","ms":5}"#).wait_ms, 0);
+        assert_eq!(read_request(b"not json").wait_ms, 0);
     }
 }

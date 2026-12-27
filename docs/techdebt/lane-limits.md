@@ -11,10 +11,16 @@ Close this when the Mac measurement checkbox in `docs/ROADMAP.md` is done and a 
 Some pages end a process in ways nothing inside it can catch: the stack runs out, an allocation
 fails, a call into the engine never comes back. So pages are read in a second process of the program,
 and the one the host started answers `page_crashed` or `page_hung` (after `--max-request-secs`, 50 by
-default, plus the time a `wait` asks for) and starts a new lane. What that costs:
+default) and starts a new lane. What that costs:
 
 - The new lane has the run's `init` and `network`, and nothing else: no page, cookies, stored data or
   log. Its request and byte budgets start again. A run gets three new lanes, then ends.
+- Tries at a login are counted in the lane, so a restarted run that has already asked to `sign_in`
+  three times is refused a fourth.
+- A request that is only slow, on a very poor connection, looks the same as one that hangs. A host
+  that waits longer than 60 seconds raises `--max-request-secs`.
+- A branch that hangs takes the whole lane, its other branches with it.
+- A cap too tight to start a second process (about 110 MB) leaves the run unsupervised.
 - A run that records or plays a recording gets none, and ends.
 - A script that hangs is not stopped by itself: the whole lane is. Boa offers no way to interrupt
   one, apart from its loop and recursion limits.

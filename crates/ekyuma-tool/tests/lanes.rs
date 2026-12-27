@@ -133,7 +133,7 @@ fn a_page_that_runs_out_of_memory_costs_the_page_and_not_the_run() {
 #[test]
 fn a_page_that_never_finishes_is_stopped_and_only_so_often() {
     let base = site();
-    let mut w = Worker::start(&["--max-request-secs", "2"]);
+    let mut w = Worker::start(&["--max-request-secs", "5"]);
     w.init(&base);
     for _ in 0..3 {
         let r = w.open(&format!("{base}/hang"));
@@ -146,13 +146,54 @@ fn a_page_that_never_finishes_is_stopped_and_only_so_often() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn a_run_whose_lane_has_gone_still_closes() {
     let base = site();
     let mut w = Worker::start(&[]);
     w.init(&base);
+    let lane = lanes_of(&w.child)[0];
+    let killed = Command::new("kill")
+        .args(["-9", &lane.to_string()])
+        .status();
+    assert!(killed.unwrap().success());
     let r = w.call(json!({"id": 9, "op": "close"}));
     assert_eq!(r, json!({"id": 9, "ok": true, "result": {}}));
     assert!(w.child.wait().unwrap().success());
+}
+
+/// A page that ends the lane must not hand out another three tries at a login.
+#[test]
+fn a_new_lane_gives_no_new_tries_at_a_login() {
+    let base = site();
+    let mut w = Worker::start(&[]);
+    w.init(&base);
+    let sign_in = json!({"id": 2, "op": "sign_in"});
+    for _ in 0..3 {
+        let r = w.call(sign_in.clone());
+        assert_ne!(r["error"]["code"], "too_many_tries", "{r}");
+    }
+    let r = w.open(&format!("{base}/deep"));
+    assert_eq!(r["error"]["code"], "page_crashed", "{r}");
+    let r = w.call(sign_in);
+    assert_eq!(r["error"]["code"], "too_many_tries", "{r}");
+    w.assert_works(&base);
+}
+
+/// The processes `worker` has started.
+#[cfg(target_os = "linux")]
+fn lanes_of(worker: &Child) -> Vec<u32> {
+    let parent = worker.id().to_string();
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+        .filter(|pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
+                s.rsplit_once(") ")
+                    .is_some_and(|(_, rest)| rest.split(' ').nth(1) == Some(parent.as_str()))
+            })
+        })
+        .collect()
 }
 
 /// A host that kills the worker must not leave the lane running behind it.
@@ -162,21 +203,7 @@ fn killing_the_worker_ends_a_busy_lane() {
     let base = site();
     let mut w = Worker::start(&[]);
     w.init(&base);
-    let parent = w.child.id().to_string();
-    let lanes = || {
-        std::fs::read_dir("/proc")
-            .unwrap()
-            .flatten()
-            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
-            .filter(|pid| {
-                std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|s| {
-                    s.rsplit_once(") ")
-                        .is_some_and(|(_, rest)| rest.split(' ').nth(1) == Some(parent.as_str()))
-                })
-            })
-            .collect::<Vec<_>>()
-    };
-    let lane = lanes()[0];
+    let lane = lanes_of(&w.child)[0];
     let stdin = w.child.stdin.as_mut().unwrap();
     writeln!(
         stdin,

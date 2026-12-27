@@ -32,6 +32,9 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rlimit = "0.10"
 
+[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+nix = { version = "0.31", default-features = false, features = ["process", "signal"] }
+
 [dev-dependencies]
 ekyuma-fixtures = { path = "../ekyuma-fixtures" }
 base64 = "0.22"
