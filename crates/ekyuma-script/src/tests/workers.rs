@@ -227,7 +227,7 @@ fn a_worker_that_never_finishes_fails_in_bounded_time() {
         worker.install(&mut net).0,
         Err("install never finished".to_owned())
     );
-    let (answer, _) = worker.fetch(&get("live", "cors"), None, true, &mut net);
+    let (answer, _, _) = worker.fetch(&get("live", "cors"), None, true, &mut net);
     assert_eq!(
         answer,
         Answer::Failed("the worker never answered".to_owned())

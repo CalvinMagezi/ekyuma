@@ -16,6 +16,11 @@ use crate::{Config, Net, Report, STATE, ScriptError, ScriptRuntime, State};
 const MAX_WAIT_MS: u32 = 30_000;
 /// The most times its timers are waited for in one event.
 const MAX_WAIT_ROUNDS: u32 = 500;
+/// The most virtual time an event lasts while an answer is on its way: a browser gives a worker
+/// about five minutes. A worker's own timers count against [`MAX_WAIT_MS`] only when nothing is.
+const MAX_NETWORK_WAIT_MS: u32 = 300_000;
+/// The most turns its timers get while an answer is on its way.
+const MAX_NETWORK_ROUNDS: u32 = 5_000;
 /// The largest reply a worker may read, so that it can cache an app's files.
 pub(crate) const MAX_WORKER_BODY: usize = 8 * 1024 * 1024;
 /// The most messages held for the page, and the most text in them.
@@ -304,7 +309,7 @@ impl Worker {
         online: bool,
         linger: u32,
         net: &mut dyn Net,
-    ) -> (Option<Done>, Report) {
+    ) -> (Option<Done>, Report, u32) {
         self.next += 1;
         let id = self.next;
         self.run(|rt| {
@@ -325,8 +330,8 @@ impl Worker {
                     w.done.take_if(|(at, _)| *at == id).map(|(_, d)| d)
                 })
             };
-            let mut spent = 0;
-            let mut rounds = 0;
+            let (mut spent, mut rounds) = (0, 0);
+            let (mut waited, mut turns_waiting) = (0, 0);
             let done = loop {
                 rt.pump(net);
                 if let Some(done) = taken() {
@@ -336,14 +341,37 @@ impl Worker {
                     break None;
                 };
                 // A worker whose timer is always due would otherwise take thousands of turns.
-                rounds += 1;
-                if spent >= MAX_WAIT_MS || rounds > MAX_WAIT_ROUNDS {
+                let (used, turns, most_ms, most_turns) = if rt.next_answer().is_some() {
+                    (
+                        &mut waited,
+                        &mut turns_waiting,
+                        MAX_NETWORK_WAIT_MS,
+                        MAX_NETWORK_ROUNDS,
+                    )
+                } else {
+                    (&mut spent, &mut rounds, MAX_WAIT_MS, MAX_WAIT_ROUNDS)
+                };
+                *turns += 1;
+                if *used >= most_ms || *turns > most_turns {
                     break None;
                 }
-                let step = due.clamp(1, MAX_WAIT_MS - spent);
+                let step = due.clamp(1, most_ms - *used);
+                *used += step;
                 report.merge(rt.advance(step, net));
-                spent += step;
             };
+            let took = waited + spent;
+            // What it was still waiting for comes in behind its answer, so a worker that answered
+            // from its cache after a timeout still keeps the newer copy.
+            let mut turns = 0;
+            while let Some(due) = rt.next_answer()
+                && waited < MAX_NETWORK_WAIT_MS
+                && turns < MAX_NETWORK_ROUNDS
+            {
+                let step = due.clamp(1, MAX_NETWORK_WAIT_MS - waited);
+                report.merge(rt.advance(step, net));
+                waited += step;
+                turns += 1;
+            }
             // A reply a message handler sends after a short wait still arrives.
             let mut after = 0;
             let mut turns = 0;
@@ -357,12 +385,12 @@ impl Worker {
                 after += step;
             }
             report.merge(rt.take_report());
-            (done, report)
+            (done, report, took)
         })
     }
 
     fn lifecycle(&mut self, kind: &str, net: &mut dyn Net) -> (Result<(), String>, Report) {
-        let (done, report) = self.event("swLifecycle", vec![js_str(kind)], None, true, 0, net);
+        let (done, report, _) = self.event("swLifecycle", vec![js_str(kind)], None, true, 0, net);
         let out = match done {
             Some(Done::Ok) => Ok(()),
             Some(Done::Failed(why)) => Err(why),
@@ -379,14 +407,15 @@ impl Worker {
         self.lifecycle("activate", net)
     }
 
-    /// Put one request to the worker's `fetch` handlers.
+    /// Put one request to the worker's `fetch` handlers. The number is the virtual time it took
+    /// to answer.
     pub fn fetch(
         &mut self,
         request: &WorkerRequest,
         client: Option<&str>,
         online: bool,
         net: &mut dyn Net,
-    ) -> (Answer, Report) {
+    ) -> (Answer, Report, u32) {
         let flat: Vec<JsValue> = request
             .headers
             .iter()
@@ -403,13 +432,13 @@ impl Worker {
             js_str(request.credentials),
             js_str(request.redirect),
         ];
-        let (done, report) = self.event("swFetch", args, client, online, 0, net);
+        let (done, report, took) = self.event("swFetch", args, client, online, 0, net);
         let answer = match done {
             Some(Done::Answer(a)) => a,
             Some(Done::Failed(why)) => Answer::Failed(why),
             _ => Answer::Failed("the worker never answered".to_owned()),
         };
-        (answer, report)
+        (answer, report, took)
     }
 
     /// Deliver a page's `postMessage`, with the number of the port it sent along, if any.

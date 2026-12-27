@@ -1265,9 +1265,32 @@ class EventTarget {
     arrayBuffer() { return this.text().then((t) => new g.TextEncoder().encode(t).buffer); }
     clone() { return new Request(this); }
   };
+  const abortReason = (name, message) => new g.DOMException(message, name);
+  g.AbortSignal = class AbortSignal extends EventTarget {
+    constructor() { super(); this.aborted = false; this.reason = undefined; this.onabort = null; }
+    throwIfAborted() { if (this.aborted) throw this.reason; }
+    static abort(reason) { const c = new g.AbortController(); c.abort(reason); return c.signal; }
+    static timeout(ms) { const c = new g.AbortController(); g.setTimeout(() => c.abort(abortReason('TimeoutError', 'The operation timed out.')), ms); return c.signal; }
+    static any(signals) {
+      const c = new g.AbortController();
+      for (const s of signals) {
+        if (s.aborted) { c.abort(s.reason); break; }
+        s.addEventListener('abort', () => c.abort(s.reason), { once: true });
+      }
+      return c.signal;
+    }
+  };
   g.AbortController = class AbortController {
-    constructor() { const l = []; this.signal = { aborted: false, addEventListener: (_t, f) => l.push(f), removeEventListener() {}, throwIfAborted() { if (this.aborted) throw new Error('aborted'); } }; this.__l = l; }
-    abort() { this.signal.aborted = true; for (const f of this.__l) { try { f(); } catch (_e) {} } }
+    constructor() { this.signal = new g.AbortSignal(); }
+    abort(reason) {
+      const s = this.signal;
+      if (s.aborted) return;
+      s.aborted = true;
+      s.reason = reason === undefined ? abortReason('AbortError', 'The operation was aborted.') : reason;
+      const e = new Event('abort');
+      if (typeof s.onabort === 'function') { try { s.onabort.call(s, e); } catch (x) { N('error', String(x && x.message || x)); } }
+      s.dispatchEvent(e);
+    }
   };
   const inflight = new Map();
   function sendRequest(method, url, headers, body, mode, credentials, redirect, done) {
@@ -1275,6 +1298,7 @@ class EventTarget {
     for (const [k, v] of headers) flat.push(String(k), String(v));
     const id = N('fetch', method, String(url), flat, body === null || body === undefined ? null : String(body), String(mode), String(credentials), String(redirect));
     inflight.set(id, done);
+    return id;
   }
   g.fetch = (input, init) => new Promise((resolve, reject) => {
     try {
@@ -1287,13 +1311,16 @@ class EventTarget {
       if (body instanceof URLSearchParams) { if (!headers.has('content-type')) headers.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8'); body = body.toString(); }
       else if (body !== undefined && body !== null && typeof body !== 'string') { throw new TypeError('only text request bodies are supported'); }
       if (typeof body === 'string' && !headers.has('content-type')) headers.set('content-type', 'text/plain;charset=UTF-8');
-      if (init.signal && init.signal.aborted) throw new Error('The operation was aborted');
+      const signal = init.signal || (req && req.signal);
+      if (signal && signal.aborted) throw signal.reason;
       const redirect = String(init.redirect || (req && req.redirect) || 'follow');
       let mode = String(init.mode || (req && req.mode) || 'cors');
       // As in a browser: changing anything about a page load makes it an ordinary request.
       if (mode === 'navigate' && Object.keys(init).length) mode = 'same-origin';
       const credentials = String(init.credentials || (req && req.credentials) || 'same-origin');
-      sendRequest(method, url, headers, body === undefined ? null : body, mode, credentials, redirect, (ok, status, text, finalUrl, hs, redirected, kind) => {
+      let over = null;
+      const id = sendRequest(method, url, headers, body === undefined ? null : body, mode, credentials, redirect, (ok, status, text, finalUrl, hs, redirected, kind) => {
+        if (over) signal.removeEventListener('abort', over);
         if (!ok) { reject(new TypeError(text || 'network error')); return; }
         const r = new Response(text, { status, headers: hs, url: finalUrl });
         // A worker's one still says where it leads, so that passing it on sends the page there.
@@ -1301,6 +1328,11 @@ class EventTarget {
         r.redirected = redirected;
         resolve(r);
       });
+      // A request given up before its answer arrives fails now, and the answer is thrown away.
+      if (signal && signal.addEventListener) {
+        over = () => { if (inflight.delete(id)) reject(signal.reason); };
+        signal.addEventListener('abort', over, { once: true });
+      }
     } catch (e) { reject(e); }
   });
   g.XMLHttpRequest = class XMLHttpRequest extends EventTarget {
@@ -1310,18 +1342,33 @@ class EventTarget {
     getResponseHeader(k) { return this.__rh.get(k); }
     getAllResponseHeaders() { let s = ''; this.__rh.forEach((v, k) => { s += k + ': ' + v + '\r\n'; }); return s; }
     overrideMimeType() {}
-    abort() { this.__aborted = true; }
+    abort() {
+      this.__aborted = true;
+      if (this.__giveUp()) this.__over('abort');
+    }
+    // Stop waiting for the answer. Whether there was one still to come.
+    __giveUp() {
+      if (this.__timer !== undefined) g.clearTimeout(this.__timer);
+      this.__timer = undefined;
+      const id = this.__id;
+      this.__id = undefined;
+      return id !== undefined && inflight.delete(id);
+    }
+    __over(how) { this.readyState = 4; this.status = 0; this.__ready(); this.__fire(how); this.__fire('loadend'); }
     __ready() { const f = this.onreadystatechange; if (typeof f === 'function') { try { f.call(this); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(new Event('readystatechange')); }
     __fire(t) { const f = this['on' + t]; const ev = new Event(t); if (typeof f === 'function') { try { f.call(this, ev); } catch (e) { N('error', String(e && e.message || e)); } } this.dispatchEvent(ev); }
     send(body) {
       const credentials = this.withCredentials ? 'include' : 'same-origin';
-      sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, 'cors', credentials, 'follow', (ok, status, text, finalUrl, hs) => {
+      this.__aborted = false;
+      this.__id = sendRequest(this.__m, this.__u, this.__h, body === undefined ? null : body, 'cors', credentials, 'follow', (ok, status, text, finalUrl, hs) => {
+        this.__giveUp();
         if (this.__aborted) return;
-        if (!ok) { this.readyState = 4; this.__ready(); this.__fire('error'); this.__fire('loadend'); return; }
+        if (!ok) { this.__over('error'); return; }
         this.status = status; this.statusText = ''; this.responseURL = finalUrl; this.__rh = hs;
         this.responseText = text; this.response = this.responseType === 'json' ? (() => { try { return JSON.parse(text); } catch (_e) { return null; } })() : text;
         this.readyState = 4; this.__ready(); this.__fire('load'); this.__fire('loadend');
       });
+      if (this.timeout > 0) this.__timer = g.setTimeout(() => { this.__timer = undefined; if (this.__giveUp()) this.__over('timeout'); }, this.timeout);
     }
   };
   g.XMLHttpRequest.UNSENT = 0; g.XMLHttpRequest.OPENED = 1; g.XMLHttpRequest.DONE = 4;
@@ -1431,7 +1478,6 @@ class EventTarget {
   };
   g.BroadcastChannel = class BroadcastChannel { constructor(n) { this.name = n; } postMessage() {} close() {} addEventListener() {} removeEventListener() {} };
   g.Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
-  g.AbortSignal = class AbortSignal {};
   g.CSS = { supports: () => false, escape: (s) => String(s) };
   g.postMessage = function (data) { g.setTimeout(() => { const ev = new Event('message'); ev.data = data; ev.origin = g.location.origin; g.dispatchEvent(ev); }, 0); };
   // A small English-only Intl: enough for apps that format dates and numbers, never a source of
