@@ -4,8 +4,23 @@
 
 - **Blitz is pinned to `0.3.0-beta.6`.** Beta.8 needs `icu_normalizer` 2.4 and Boa 0.22 pins 2.3, so
   the two cannot be linked into one program. Move up when a Boa release allows it.
-- **Fields.** A `placeholder` is drawn by putting it in the field as grey text, and a closed `select`
-  by showing only its chosen option, without the arrow. Checkboxes and radios look unlike a browser's.
+- **Said again after layout** (`ekyuma-render/src/adjust.rs`). A short inline element with space to
+  its sides is drawn as an inline box, so a longer one still loses that space. Text filled with a
+  gradient becomes a box too. Clamped text is cut after its lines with no ellipsis. A checkbox or
+  radio the page styles with `appearance: none` gets no tick of ours. `text-overflow` cuts without
+  its dots.
+- **Not drawn at all yet.** CSS counters inside `content`, more than one column, vertical writing,
+  `filter`, `border-image` and `accent-color`. A wide blur on a plain coloured shape is stood in for
+  by a fade from its middle.
+- **Measured sizes** (`getBoundingClientRect`) do not get those adjustments.
+- **Fields** (`ekyuma-render/src/stand_ins.rs`). Much of a field is said again rather than drawn: a
+  `placeholder` as grey text in the field, a date or time as plain text, a file field as a button
+  with no file name, `range`, `progress` and `meter` as filled bars with no handle. A closed `select`
+  shows only its chosen option. A page's styles for a browser's own parts of a field (slider track
+  and handle, file button) are not applied.
+- **Bold.** A face the page serves in one weight is not thickened when bold is asked for.
+- **Icons from a sprite** are copied into each `svg` that uses them. A sprite kept in another file is
+  not fetched.
 - **Fonts.** Liberation stands in for Arial, Helvetica, Times and Courier, with DejaVu Sans behind
   it for symbols, Arabic and Hebrew. A page that names another font gets the next one it lists,
   unless it serves the font itself. South and East Asian scripts, Ethiopic and newer emoji draw as

@@ -1721,6 +1721,7 @@ class EventTarget {
       keep: (k, v) => { ek('keep', k, v); },
       due: () => { ek('due'); },
       error: (m) => { ek('error', m); },
+      database: () => ek('database'),
     },
   });
 })(globalThis);

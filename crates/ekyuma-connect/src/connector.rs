@@ -444,7 +444,7 @@ impl Connector {
             {
                 if !req.body.is_empty() {
                     return Err(FetchError::Protocol(
-                        "a redirect would have sent a login to another origin",
+                        "a redirect would have sent a login or a file to another origin",
                     ));
                 }
                 req.headers.clear();

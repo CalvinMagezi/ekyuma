@@ -51,6 +51,10 @@ downloads it keeps the bytes, within a size limit, and hands them over by number
 nothing to disk, so no page can choose where a file lands. Reading a PDF is the host's job, in whatever
 sandbox it already uses for one.
 
+The engine reads no file from disk either. A file to upload is handed over by the host at `init`, with
+the origins it may go to, and the agent names it. The check is made when it is attached and again when
+the form is sent, like a secret's.
+
 ## What it will not do
 
 Tabs, sync, extensions, a password manager, PDF, media, WebRTC, WebGL, printing, Windows builds,
