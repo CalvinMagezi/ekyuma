@@ -20,10 +20,10 @@ path = "src/main.rs"
 [features]
 default = ["screenshot"]
 # Drawing a page to a PNG. A host that must stay small can leave it out.
-screenshot = ["ekyuma-act/screenshot", "dep:base64"]
+screenshot = ["ekyuma-act/screenshot"]
 
 [dependencies]
-base64 = { version = "0.22", optional = true }
+base64 = "0.22"
 ekyuma-core = { path = "../ekyuma-core" }
 ekyuma-net = { path = "../ekyuma-net" }
 ekyuma-connect = { path = "../ekyuma-connect" }
@@ -34,4 +34,3 @@ rlimit = "0.10"
 
 [dev-dependencies]
 ekyuma-fixtures = { path = "../ekyuma-fixtures" }
-base64 = "0.22"

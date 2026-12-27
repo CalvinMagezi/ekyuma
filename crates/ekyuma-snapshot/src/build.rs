@@ -51,6 +51,9 @@ pub(crate) struct Ctx<'a> {
     epoch: u32,
     pub(crate) overrides: &'a Overrides,
     refs: HashMap<String, NodeId>,
+    /// How many references each hash has been given. A table of like rows gives every "Buy" button
+    /// the same hash, and trying the suffixes one by one would cost the square of their number.
+    same_hash: HashMap<u64, u32>,
     /// Elements by `id` and `<label for>`, each made once: a page can ask for either thousands of
     /// times over.
     ids: OnceCell<HashMap<&'a str, NodeId>>,
@@ -65,6 +68,7 @@ pub fn snapshot(doc: &Document, url: &Url, epoch: u32, overrides: &Overrides) ->
         epoch,
         overrides,
         refs: HashMap::new(),
+        same_hash: HashMap::new(),
         ids: OnceCell::new(),
         labels: OnceCell::new(),
     };
@@ -302,12 +306,13 @@ fn make_ref(
     let n = seen.entry(key.clone()).or_insert(0);
     let here = format!("{path}/{key}#{n}");
     *n += 1;
-    let mut reference = format!("e{}-{:06x}", cx.epoch, fnv(&here) & 0xff_ffff);
-    let mut bump = 1;
-    while cx.refs.contains_key(&reference) {
-        reference = format!("e{}-{:06x}x{bump}", cx.epoch, fnv(&here) & 0xff_ffff);
-        bump += 1;
-    }
+    let hash = fnv(&here) & 0xff_ffff;
+    let taken = cx.same_hash.entry(hash).or_insert(0);
+    let reference = match *taken {
+        0 => format!("e{}-{hash:06x}", cx.epoch),
+        n => format!("e{}-{hash:06x}x{n}", cx.epoch),
+    };
+    *taken += 1;
     cx.refs.insert(reference.clone(), id);
     (reference, here)
 }
