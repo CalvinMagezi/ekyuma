@@ -21,10 +21,12 @@ mod net;
 mod timing;
 mod urls;
 mod worker;
+mod zone;
 
 pub use cache::{CacheHandle, CacheStore};
 pub use net::{FetchRequest, FetchResponse, FormPart, HeldFile, Net, WsEvent};
 pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, WorkerRequest};
+pub use zone::known_time_zone;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -43,6 +45,7 @@ const ELEMENTS: &str = include_str!("elements.js");
 const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
 const PLATFORM: &str = include_str!("platform.js");
+const DATES: &str = include_str!("dates.js");
 const CUSTOM: &str = include_str!("custom.js");
 const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
@@ -74,6 +77,9 @@ const MAX_MODULE_WAIT_MS: u32 = 120_000;
 pub struct Config {
     /// The wall clock at the start of the run, from the run's inputs.
     pub epoch_ms: i64,
+    /// The time zone `Date` answers in, from the run's inputs: an IANA name. One there is no zone of
+    /// is UTC.
+    pub time_zone: String,
     /// Seed for `Math.random`.
     pub seed: u32,
     pub user_agent: String,
@@ -209,6 +215,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             epoch_ms: 1_767_225_600_000, // 2026-01-01T00:00:00Z
+            time_zone: "UTC".to_owned(),
             seed: 0x9e37_79b9,
             user_agent: "Ekyuma".to_owned(),
             online: true,
@@ -546,6 +553,7 @@ impl ScriptRuntime {
             return Err(ScriptError::Busy);
         }
         let no_run = HashSet::new();
+        let zone = zone::named(&cfg.time_zone);
         let worker = cfg.service.worker.as_ref().map(|w| worker::WorkerState {
             script: w.script.clone(),
             scope: w.scope.clone(),
@@ -588,7 +596,9 @@ impl ScriptRuntime {
             });
         });
         let modules = std::rc::Rc::new(modules::PageModules::default());
-        let hooks = std::rc::Rc::new(hooks::RejectionTracker::default());
+        let hooks = std::rc::Rc::new(hooks::RejectionTracker::in_zone(
+            zone.map_or(jiff::tz::TimeZone::UTC, |(_, z)| z),
+        ));
         let built = Context::builder()
             .clock(std::rc::Rc::new(VirtualClock))
             .module_loader(modules.clone())
@@ -629,6 +639,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(PLATFORM)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(DATES)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CUSTOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))

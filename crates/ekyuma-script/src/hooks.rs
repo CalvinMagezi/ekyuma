@@ -9,16 +9,17 @@ use boa_engine::builtins::promise::{OperationType, PromiseState};
 use boa_engine::context::HostHooks;
 use boa_engine::object::JsObject;
 use boa_engine::object::builtins::JsPromise;
+use jiff::tz::TimeZone;
 
-#[derive(Default)]
 pub(crate) struct RejectionTracker {
     open: RefCell<Vec<JsObject<Promise>>>,
+    zone: TimeZone,
 }
 
 impl HostHooks for RejectionTracker {
-    /// Pages are in UTC on every machine: the machine's time zone is not an input of the run.
-    fn local_timezone_offset_seconds(&self, _unix_time_seconds: i64) -> i32 {
-        0
+    /// The run's own zone, never the machine's.
+    fn local_timezone_offset_seconds(&self, unix_time_seconds: i64) -> i32 {
+        crate::zone::offset_seconds(&self.zone, unix_time_seconds)
     }
 
     fn promise_rejection_tracker(
@@ -40,6 +41,13 @@ impl HostHooks for RejectionTracker {
 }
 
 impl RejectionTracker {
+    pub(crate) fn in_zone(zone: TimeZone) -> Self {
+        Self {
+            open: RefCell::default(),
+            zone,
+        }
+    }
+
     /// The reasons of rejections still unhandled, as text. The list is cleared.
     pub(crate) fn drain(&self, ctx: &mut Context) -> Vec<String> {
         let open = std::mem::take(&mut *self.open.borrow_mut());

@@ -94,6 +94,7 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     passwords_sent: &'a mut Vec<Option<u16>>,
     lost: &'a mut Option<LinkDown>,
     secret_gen: u32,
+    pub(super) time_zone: &'a str,
     pub(super) page_url: Url,
     sockets: &'a mut HashMap<u32, Option<WebSocket>>,
     pub(super) workers: &'a mut Workers,
@@ -772,6 +773,7 @@ impl<R: Resolve> Session<R> {
             passwords_sent: &mut self.passwords_sent,
             lost: &mut self.lost,
             secret_gen: self.secret_gen,
+            time_zone: &self.time_zone,
             page_url: self
                 .page
                 .as_ref()
@@ -910,6 +912,7 @@ impl<R: Resolve> Session<R> {
             layout,
             service,
             epoch_ms: EPOCH_BASE_MS + self.clock.page_ms() as i64,
+            time_zone: self.time_zone.clone(),
             user_agent: "Ekyuma".to_owned(),
             online: self.door.link().network() != Network::Offline,
             storage: Origin::of(&page.url)

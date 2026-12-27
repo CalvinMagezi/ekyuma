@@ -293,6 +293,8 @@ pub struct Session<R: Resolve> {
     /// Pop-ups shown since the caller last asked, and whether it said to answer them yes.
     dialogs: Vec<Dialog>,
     accept_dialogs: bool,
+    /// The time zone page scripts run in: an input of the run, UTC when not given.
+    time_zone: String,
     secret_fields: HashMap<NodeId, (String, String)>,
     history: history::History,
     previous: Option<Snapshot>,
@@ -361,6 +363,7 @@ impl<R: Resolve> Session<R> {
             typed: HashMap::new(),
             dialogs: Vec::new(),
             accept_dialogs: false,
+            time_zone: "UTC".to_owned(),
             secret_fields: HashMap::new(),
             history: history::History::default(),
             previous: None,
@@ -479,6 +482,16 @@ impl<R: Resolve> Session<R> {
     }
 
     /// `text` with every known secret blanked out. For anything a caller will read.
+    /// The time zone pages from here on run in, by IANA name. `false` for a name there is no zone
+    /// of, which changes nothing.
+    pub fn set_time_zone(&mut self, name: &str) -> bool {
+        let known = ekyuma_script::known_time_zone(name);
+        if known {
+            name.clone_into(&mut self.time_zone);
+        }
+        known
+    }
+
     /// Answer the page's `confirm` and `prompt` with yes until this is called again. They are
     /// answered no otherwise, so nothing a pop-up guards happens unless the caller asked for it.
     pub fn set_accept_dialogs(&mut self, accept: bool) {

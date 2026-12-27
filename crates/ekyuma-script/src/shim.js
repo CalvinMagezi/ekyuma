@@ -2203,6 +2203,7 @@ class EventTarget {
       accepts: () => ek('accepts'),
     },
   });
+  Object.defineProperty(g, '__dateBridge', { configurable: true, value: (name, seconds) => ek('zone', name, seconds) });
   Object.defineProperty(g, '__cryptoBridge', { configurable: true, value: (...a) => ek('webcrypto', ...a) });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,

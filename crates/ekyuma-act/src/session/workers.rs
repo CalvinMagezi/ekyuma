@@ -365,6 +365,7 @@ impl<R: Resolve> SessionNet<'_, R> {
 
         let config = Config {
             epoch_ms: self.now_ms(),
+            time_zone: self.time_zone.to_owned(),
             user_agent: "Ekyuma".to_owned(),
             online: self.online(),
             service: Service {

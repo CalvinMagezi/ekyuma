@@ -17,6 +17,7 @@ pub use cookies::CookieJar;
 pub use ekyuma_dom::LoadError;
 #[cfg(feature = "screenshot")]
 pub use ekyuma_render::{Options as ShotOptions, Shot, pdf::Pdf};
+pub use ekyuma_script::known_time_zone;
 pub use ekyuma_snapshot::RefError;
 pub use profile::{Profile, ProfileError};
 pub use session::{

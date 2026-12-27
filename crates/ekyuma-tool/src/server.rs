@@ -451,6 +451,13 @@ fn handle(
         let scripts = policy.scripts;
         let network_name = policy.network.clone();
         let downloads = policy.downloads;
+        let time_zone = policy.time_zone.clone();
+        if time_zone
+            .as_deref()
+            .is_some_and(|name| !ekyuma_act::known_time_zone(name))
+        {
+            return err(id, "bad_policy", "time_zone is not a known IANA zone name");
+        }
         if session.is_some() {
             return err(id, "already_initialized", "init was already sent");
         }
@@ -488,6 +495,9 @@ fn handle(
             None => Box::new(MonotonicClock::new()),
         };
         let mut s = Session::new(connector, Door::new(policy, names, 0), clock);
+        if let Some(name) = &time_zone {
+            s.set_time_zone(name);
+        }
         if scripts {
             s.enable_scripts();
         }

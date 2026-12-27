@@ -148,6 +148,9 @@ pub struct PolicySpec {
     pub max_redirects: Option<u8>,
     /// The connection the run starts on (see the `network` op). Online when left out.
     pub network: Option<String>,
+    /// The time zone page scripts run in, as an IANA name such as `Africa/Kampala`. UTC when left
+    /// out: the machine's zone is never used.
+    pub time_zone: Option<String>,
     /// Run page scripts. Off by default: a host that never sends this sees what it saw before scripts existed.
     #[serde(default)]
     pub scripts: bool,

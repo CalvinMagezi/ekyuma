@@ -252,6 +252,7 @@ fn service(op: &str, args: &[JsValue], ctx: &mut Context) -> Option<JsResult<JsV
                 .map_or_else(|| string(""), |c| string(&(c.read)(&st.url, now)))
         }),
         "webcrypto" => return Some(crate::crypto::op(args, ctx)),
+        "zone" => return Some(crate::zone::op(args, ctx)),
         "cookies" => with(&|st| JsValue::from(st.cfg.cookies.is_some())),
         "cookieset" => {
             let line = text_clone(args, 1);
