@@ -156,6 +156,9 @@ impl<R: Resolve> Session<R> {
         if let Some(answer) = self.worker_resource(url) {
             return answer;
         }
+        if let Some(origin) = self.page.as_ref().and_then(|p| Origin::of(&p.url).ok()) {
+            self.connector.set_site(&super::origin_string(&origin));
+        }
         // Decided at every hop, so a redirect elsewhere takes no cookie along.
         let mut jar = self
             .page

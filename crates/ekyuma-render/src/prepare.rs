@@ -3,6 +3,7 @@
 
 use ekyuma_dom::Document;
 
+use crate::pictures;
 use crate::stand_ins::{self, HINT_STYLE, add_style};
 
 /// A character none of the compiled-in fonts can draw: the scripts of South and East Asia and of
@@ -145,7 +146,8 @@ pub(crate) fn close_selects(doc: &mut Document) {
     }
 }
 
-pub(crate) fn html(document: &Document) -> String {
+/// `width` is that of the window the page will be drawn in.
+pub(crate) fn html(document: &Document, width: u32) -> String {
     let mut doc = document.clone();
 
     for id in doc.elements_by_tag("style") {
@@ -208,6 +210,7 @@ pub(crate) fn html(document: &Document) -> String {
     }
 
     stand_ins::apply(&mut doc);
+    pictures::apply(&mut doc, width);
 
     doc.outer_html(doc.root())
 }
