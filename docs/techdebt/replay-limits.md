@@ -11,7 +11,8 @@ tag with a name such as `access_token` or `csrf-token`, or the shape of a JWT (w
 says and loses its signature). It does have what the pages showed.
 
 Still in the file: a token under a name not on that list (`tokens.rs`), one shorter than 12
-characters, a plain word, one sent by the caller in the path of an address, one that was in an
+characters, one with no digit or no letter, one with a dot in it found only in a page's text (such as
+a link's parameter), one sent by the caller in the path of an address, one that was in an
 earlier step's answer before anything named it, and anything personal a page or a JWT says. A
 secret written some other way (in a picture, a compressed file, a page in UTF-16, split into pieces,
 or with an HTML name such as `&pound;` beyond the five basic ones) is not found. A page that checks
