@@ -1,0 +1,3 @@
+# A made-up reset-link segment in a redaction test (crates/ekyuma-net/src/redact.rs). The line
+# carries an allow mark since the next commit; this names the commit that added it without one.
+78503a139c8924a3b9aa682de5979d6a942acdb0:crates/ekyuma-net/src/redact.rs:generic-api-key:165

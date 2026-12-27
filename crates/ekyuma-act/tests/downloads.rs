@@ -222,6 +222,37 @@ fn a_login_answer_is_never_a_file_and_a_file_is_not_a_sign_in_page() {
 }
 
 #[test]
+fn a_page_that_follows_a_login_can_still_hand_over_a_file() {
+    let (port, _) = app(|req: &Req| match req.path.as_str() {
+        "/" => page(
+            "<form method=post action=/session><input name=password type=password aria-label=P><button>Go</button></form>",
+        ),
+        "/session" => page("<script>location.href='/report'</script>"),
+        _ => file("text/csv", "", "a,b"),
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.allow_downloads(DownloadLimits::new(None, None));
+    let base = format!("http://127.0.0.1:{port}");
+    s.add_profile(
+        Profile::new("demo", &[&base])
+            .unwrap()
+            .with_secret("pass", Secret::new("pass", CANARY)),
+    );
+    s.open(&format!("{base}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    s.act(Action::FillSecret {
+        reference: reference(&snap, "textbox \"P\""),
+        profile: "demo".into(),
+        secret: "pass".into(),
+    })
+    .unwrap();
+    let go = reference(&snap, "button \"Go\"");
+    s.act(Action::Click { reference: go }).unwrap();
+    assert_eq!(s.new_downloads().len(), 1);
+}
+
+#[test]
 fn without_downloads_an_html_attachment_still_loads() {
     let (port, _) = app(site);
     let mut s = session(&[port]);
