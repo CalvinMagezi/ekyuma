@@ -1,0 +1,168 @@
+//! `ekyuma check`: run check files against a web app and say, for each, that it passed or why not.
+//! The format is in `docs/TESTING_A_WEB_APP.md`.
+
+mod page;
+mod report;
+mod run;
+mod spec;
+
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+
+use crate::tape::TapeFile;
+
+const USAGE: &str = "usage: ekyuma check [--json] [--screenshots DIR] [--record FILE | --replay FILE] \
+                     [--max-cpu-secs N] [--max-memory-mb N] CHECK.json...";
+
+/// The most a check file may be.
+const MAX_FILE: u64 = 1 << 20;
+
+#[derive(Default)]
+struct Args {
+    json: bool,
+    screenshots: Option<PathBuf>,
+    tape: Option<(bool, PathBuf)>,
+    cpu: Option<u64>,
+    mem: Option<u64>,
+    files: Vec<PathBuf>,
+}
+
+fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let mut out = Args::default();
+    while let Some(a) = args.next() {
+        let mut path = || {
+            args.next()
+                .map(PathBuf::from)
+                .ok_or_else(|| format!("{a} needs a path"))
+        };
+        match a.as_str() {
+            "--json" => out.json = true,
+            "--screenshots" => out.screenshots = Some(path()?),
+            "--max-cpu-secs" | "--max-memory-mb" => {
+                let number = args
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or_else(|| format!("{a} needs a number"))?;
+                if a == "--max-cpu-secs" {
+                    out.cpu = Some(number);
+                } else {
+                    out.mem = Some(number);
+                }
+            }
+            "--record" | "--replay" => {
+                if out.tape.replace((a == "--record", path()?)).is_some() {
+                    return Err("one of --record or --replay, once".to_owned());
+                }
+            }
+            _ if a.starts_with("--") => return Err(format!("unknown argument {a}")),
+            _ => out.files.push(PathBuf::from(a)),
+        }
+    }
+    if out.files.is_empty() {
+        return Err(USAGE.to_owned());
+    }
+    if out.tape.is_some() && out.files.len() > 1 {
+        return Err(
+            "a recording holds one run: give one check with --record or --replay".to_owned(),
+        );
+    }
+    Ok(out)
+}
+
+fn read(path: &Path) -> Result<spec::Check, String> {
+    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    file.take(MAX_FILE + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_FILE {
+        return Err("a check file is at most 1 MB".to_owned());
+    }
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned());
+    spec::Check::parse(&text, name.as_deref().unwrap_or("check"))
+}
+
+/// Exit code 0: every check passed. 1: one did not. 2: a check could not be run.
+pub fn run(args: impl Iterator<Item = String>) -> u8 {
+    let args = match parse(args) {
+        Ok(args) => args,
+        Err(m) => {
+            eprintln!("ekyuma: {m}");
+            return 2;
+        }
+    };
+    if let Err(m) = crate::worker::apply_limits(args.cpu, args.mem) {
+        eprintln!("ekyuma: {m}");
+        return 2;
+    }
+    // Every file is read before any runs, so a typing mistake does not wait behind the others.
+    let mut checks = Vec::new();
+    for path in &args.files {
+        match read(path) {
+            Ok(check) => checks.push((path, check)),
+            Err(m) => {
+                eprintln!("ekyuma: {}: {m}", path.display());
+                return 2;
+            }
+        }
+    }
+    // The same deep stack as the worker's: a page's nested scripts would end the process without it.
+    crate::worker::guarded(args.mem, || execute(&args, &checks))
+}
+
+fn execute(args: &Args, checks: &[(&PathBuf, spec::Check)]) -> u8 {
+    let var = |name: &str| std::env::var(name).ok();
+    let mut reports = Vec::new();
+    let mut code = 0;
+    let mut out = std::io::stdout().lock();
+    for (i, (path, check)) in checks.iter().enumerate() {
+        let mut tape = match &args.tape {
+            Some((true, p)) => TapeFile::record(p).map(Some),
+            Some((false, p)) => TapeFile::replay(p).map(Some),
+            None => Ok(None),
+        };
+        // Two files of one name in different folders still get a picture each.
+        let picture = args.screenshots.as_ref().map(|dir| {
+            let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+            dir.join(format!("{}-{stem}.png", i + 1))
+        });
+        let result = match &mut tape {
+            Ok(tape) => run::run(check, tape.as_mut(), picture.as_deref(), &var),
+            Err(m) => Err(m.clone()),
+        };
+        // A run that never started leaves no empty recording in the way of the next.
+        if result.is_err()
+            && tape.is_ok_and(|t| t.is_some())
+            && let Some((true, p)) = &args.tape
+        {
+            let _ = std::fs::remove_file(p);
+        }
+        match result {
+            Ok(mut report) => {
+                report.file = path.display().to_string();
+                if !report.ok {
+                    code = code.max(1);
+                }
+                if !args.json && writeln!(out, "{}", report.text()).is_err() {
+                    return 2;
+                }
+                reports.push(report);
+            }
+            Err(m) => {
+                eprintln!("ekyuma: {}: {m}", path.display());
+                code = 2;
+            }
+        }
+    }
+    let passed = reports.iter().filter(|r| r.ok).count();
+    let done = if args.json {
+        let all = serde_json::json!({ "ok": code == 0, "checks": reports });
+        writeln!(out, "{all}")
+    } else {
+        writeln!(out, "{passed} of {} checks passed", checks.len())
+    };
+    if done.is_err() {
+        return 2;
+    }
+    code
+}

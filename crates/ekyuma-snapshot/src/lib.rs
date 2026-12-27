@@ -6,15 +6,19 @@
 //! comments) never appears. Until layout lands, visibility comes from those attributes alone and the
 //! snapshot says so in [`Snapshot::visibility`].
 
+mod audit;
 mod build;
 mod diff;
 mod names;
 mod render;
+mod text;
 mod widgets;
 
+pub use audit::{Finding, audit};
 pub use build::{Overrides, Styled, Value, is_placed, is_shown, snapshot};
 pub use diff::{Diff, diff};
 pub use render::{View, full, render, view};
+pub use text::shown_text;
 pub use widgets::is_disabled;
 
 use std::collections::HashMap;
