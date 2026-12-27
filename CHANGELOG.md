@@ -4,6 +4,43 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.13
+
+More of the web works, pictures look closer to a browser's, poor connections are tested better, and several holes are closed.
+
+Security:
+
+- A hostile page can no longer forge lines, buttons or addresses in what the agent reads.
+- A password a site echoes back no longer reaches page scripts, storage, Cache Storage or recordings.
+- Secure cookies can no longer be changed over plain HTTP, more inside-network addresses are refused, and redirects no longer pass a page's full address to other sites.
+
+Pages and agents:
+
+- React 19 and Solid pages work instead of rendering blank, and `sign_in` works on pages with an optional code box.
+- `form.elements`, `form.reset()` and radio buttons behave as in a browser, and a button that disables itself when pressed is no longer reported as refused.
+- Agents can press tabs, menus, suggestions, switches and other controls a page builds itself, and a disabled control no longer reacts to a click.
+- An agent can upload files the host gave the lane, only to the sites listed for each.
+- Ekyuma can keep the files a run is handed (PDFs, exports), within limits the host sets, and hand them over on request.
+- A new `problems` op answers what went wrong in a run: console errors, uncaught errors with the file that threw, and requests that failed or were refused.
+- A page whose script nests deeply (bundled or generated code) no longer ends the run.
+- A page that crashes or hangs the engine now gets a clear error, and the run carries on in a fresh lane. A fresh lane has lost its page, cookies and stored data.
+
+Poor connections:
+
+- A slow or dropping test link now sets off a page's and its service worker's timeouts, and `AbortSignal.timeout` and XHR `timeout` work.
+- Kept or tagged files are no longer downloaded again in a run. There is a new `lossy` network, where answers are lost after the server has the request, and a new `usage` op for what a run cost.
+
+Speed and size:
+
+- Snapshots of long lists and tables are many times faster (3,000 rows: 0.7 s to 0.04 s on a test machine).
+- Pages with scripts start about a fifth faster.
+- The program is about 1 MB smaller. Pages no longer have `Temporal`.
+
+Pictures:
+
+- Screenshots use fonts with the widths of Arial, Times and Courier, so lines wrap where they do in other browsers.
+- Screenshots show menu spacing, gradient headings, clamped text, switches, form fields, sprite icons, soft glows, responsive images, video posters and the alt text of images that did not load.
+
 ## 0.1.12
 
 Offline apps run, a run can be replayed, and sites are kept apart.
