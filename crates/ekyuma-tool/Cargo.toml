@@ -28,6 +28,7 @@ ekyuma-core = { path = "../ekyuma-core" }
 ekyuma-net = { path = "../ekyuma-net" }
 ekyuma-connect = { path = "../ekyuma-connect" }
 ekyuma-act = { path = "../ekyuma-act" }
+ekyuma-fork = { path = "../ekyuma-fork" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rlimit = "0.10"

@@ -16,7 +16,7 @@ mod redact;
 mod refusal;
 mod resolve;
 
-pub use budget::Budget;
+pub use budget::{Budget, Share};
 pub use door::{Door, Pinned};
 pub use link::{Link, LinkDown, Network};
 pub use policy::{Origin, Policy, Scheme, Scope, Target};

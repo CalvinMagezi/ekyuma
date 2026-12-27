@@ -95,6 +95,8 @@ pub enum ActError {
     /// The page's service worker failed the navigation. What it said is page text, so it is in
     /// the log's console lines and not here.
     Worker,
+    /// A branch was asked to sign in.
+    InABranch,
 }
 
 impl fmt::Display for ActError {
@@ -138,12 +140,16 @@ impl fmt::Display for ActError {
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
+            ActError::InABranch => f.write_str(
+                "a branch cannot sign in, so that branches do not multiply password tries: sign in on the trunk, then fork",
+            ),
         }
     }
 }
 
 impl std::error::Error for ActError {}
 
+mod branch;
 mod history;
 mod picture;
 mod scripts;
@@ -183,9 +189,13 @@ pub struct Session<R: Resolve> {
     scripts_enabled: bool,
     runtime: Option<ScriptRuntime>,
     /// The page's open WebSockets, by the number the page's runtime gave them.
-    sockets: HashMap<u32, ekyuma_connect::WebSocket>,
+    /// `None` in a branch, for a socket that stayed with the run it came from and that the page
+    /// has not yet been told about.
+    sockets: HashMap<u32, Option<ekyuma_connect::WebSocket>>,
     /// How deep script-driven navigation has chained.
     chain: u8,
+    /// This session is a branch of another, and may not send a login by itself.
+    branch: bool,
     /// How often each profile's password was sent without getting in.
     tried: HashMap<String, u8>,
     /// The status each request that carried a password was answered with, if it was answered.
@@ -236,6 +246,7 @@ impl<R: Resolve> Session<R> {
             runtime: None,
             sockets: HashMap::new(),
             chain: 0,
+            branch: false,
             tried: HashMap::new(),
             passwords_sent: Vec::new(),
             clicks_left: 0,

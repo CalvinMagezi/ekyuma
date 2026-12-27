@@ -253,6 +253,9 @@ impl<R: Resolve> Session<R> {
         profile: Option<&str>,
         url: Option<&str>,
     ) -> Result<SignIn, ActError> {
+        if self.branch {
+            return Err(ActError::InABranch);
+        }
         let only = (self.profiles.len() == 1).then(|| self.profiles.keys().next().cloned());
         let name = profile
             .map(str::to_owned)

@@ -61,7 +61,7 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     lost: &'a mut Option<LinkDown>,
     secret_gen: u32,
     pub(super) page_url: Url,
-    sockets: &'a mut HashMap<u32, WebSocket>,
+    sockets: &'a mut HashMap<u32, Option<WebSocket>>,
     pub(super) workers: &'a mut Workers,
 }
 
@@ -186,7 +186,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         }
         let ws = self.ws_open_impl(url, protocols)?;
         let protocol = ws.protocol().to_owned();
-        self.sockets.insert(id, ws);
+        self.sockets.insert(id, Some(ws));
         Ok(protocol)
     }
 
@@ -200,6 +200,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         let ws = self
             .sockets
             .get_mut(&id)
+            .and_then(Option::as_mut)
             .ok_or_else(|| "the WebSocket is closed".to_owned())?;
         let r = if binary {
             ws.send_binary(data)
@@ -214,7 +215,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
 
     fn ws_close(&mut self, id: u32, code: u16, reason: &str) {
         if !self.workers.busy
-            && let Some(ws) = self.sockets.get_mut(&id)
+            && let Some(Some(ws)) = self.sockets.get_mut(&id)
         {
             ws.close(if code == 1005 { 1000 } else { code }, reason);
         }
@@ -228,18 +229,20 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
         let mut out = Vec::new();
         let mut ids: Vec<u32> = self.sockets.keys().copied().collect();
         ids.sort_unstable();
+        // In a branch, the sockets open when it was made stayed with the run it came from.
+        ids.retain(|id| {
+            let left_behind = matches!(self.sockets.get(id), Some(None));
+            if left_behind {
+                self.sockets.remove(id);
+                out.push((*id, lost()));
+            }
+            !left_behind
+        });
         // A connection that goes takes its sockets with it.
         if self.door.link().network() == Network::Offline {
             for id in ids {
                 self.sockets.remove(&id);
-                out.push((
-                    id,
-                    WsEvent::Closed {
-                        code: 1006,
-                        reason: String::new(),
-                        clean: false,
-                    },
-                ));
+                out.push((id, lost()));
             }
             return out;
         }
@@ -253,7 +256,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             };
             passes -= 1;
             for id in &ids {
-                let Some(ws) = self.sockets.get_mut(id) else {
+                let Some(Some(ws)) = self.sockets.get_mut(id) else {
                     continue;
                 };
                 match ws.poll(self.door, self.clock, each) {
@@ -283,14 +286,7 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
                     Err(e) => {
                         self.sockets.remove(id);
                         out.push((*id, WsEvent::Failed(e.to_string())));
-                        out.push((
-                            *id,
-                            WsEvent::Closed {
-                                code: 1006,
-                                reason: String::new(),
-                                clean: false,
-                            },
-                        ));
+                        out.push((*id, lost()));
                     }
                 }
             }
@@ -570,6 +566,15 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
 
 /// The most storage one run holds for all the origins it visits, in bytes.
 const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
+
+/// What a page hears of a socket whose connection is gone.
+fn lost() -> WsEvent {
+    WsEvent::Closed {
+        code: 1006,
+        reason: String::new(),
+        clean: false,
+    }
+}
 
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;

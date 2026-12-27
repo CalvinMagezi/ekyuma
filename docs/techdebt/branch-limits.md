@@ -1,0 +1,36 @@
+# Branching a run: what is not copied, and where it stops
+
+`fork` copies the engine process. Everything in its memory is in the branch, and after that neither
+side can see what the other does. What is not memory is not copied.
+
+**Not copied, by nature**
+
+- **What a site holds.** Branches send with the same cookies, so to a site they are one visitor. A
+  form sent from two branches is sent twice. A one-use token (some CSRF tokens, payment or reset
+  links) works in the first branch to use it and fails in the others. A step one branch takes on the
+  site is there for the rest.
+- **Open WebSockets** stay with the trunk. A branch's page is told its connection was lost (code 1006)
+  and may open its own, as it would after a dropped connection.
+- **A recording** (`--record`) holds the trunk's answers only, so a replay cannot give a branch what it
+  fetched while recording. Each branch writing its own file would close this.
+
+**Shared out**
+
+- The request and byte budgets left are divided among the trunk and the new branches, and closing a
+  branch gives back what it did not use. A branch that dies keeps its share. The time budget is one
+  deadline for all.
+- The CPU and memory limits are per process: each branch gets the same memory limit and a fresh CPU
+  allowance. Memory is shared until written, so the usual cost is far below the limit, but the worst case
+  is nine lanes' worth. A run holds 8 branches at a time and makes 32 in all.
+
+**Left out for now**
+
+- **macOS.** A copied process there may not safely call the system libraries, name lookup among them,
+  and there is no `/proc` to check for other threads. `fork` answers `fork_unsupported`. To close: on a
+  real Mac, check the thread count through the system and show that a branch can look up names, or
+  have branches ask the trunk to do it.
+- A branch cannot be branched. Branch the trunk again, or ask for this when a flow needs it.
+- A branch cannot `sign_in`, because the three-try limit is counted per copy and branches would
+  multiply it. Sign in on the trunk first. Typing a login with `fill_secret` still works.
+- The `fork` op has no recorded transcript in `conformance/protocol/`, because the host replays those
+  on macOS too. `crates/ekyuma-tool/tests/fork.rs` holds the shape.

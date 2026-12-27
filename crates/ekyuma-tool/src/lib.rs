@@ -7,6 +7,7 @@
 //! Recorded transcripts in `conformance/protocol/` pin the exact shape, and both this repository and
 //! the host replay them.
 
+mod branches;
 mod protocol;
 mod server;
 mod tape;

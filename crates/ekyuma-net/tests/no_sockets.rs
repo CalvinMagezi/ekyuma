@@ -23,6 +23,10 @@ const ALLOWED_FILES: &[&str] = &[
     "crates/ekyuma-tool/tests/replay.rs",
     // A scripted local app to record a run against.
     "crates/ekyuma-tool/tests/tape.rs",
+    // A pair of sockets joining the engine to a copy of itself. It has no name and no address, so
+    // nothing else can reach it, and these files make no other kind.
+    "crates/ekyuma-fork/src/lib.rs",
+    "crates/ekyuma-tool/src/branches.rs",
 ];
 
 const API_TOKENS: &[&str] = &[
