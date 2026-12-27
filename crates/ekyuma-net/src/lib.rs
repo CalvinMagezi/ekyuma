@@ -20,6 +20,6 @@ pub use budget::{Budget, Share};
 pub use door::{Door, Pinned};
 pub use link::{Link, LinkDown, Network};
 pub use policy::{Origin, Policy, Scheme, Scope, Target};
-pub use redact::{display_url, redact_places, redact_url};
+pub use redact::{display_url, looks_like_token, redact_places, redact_url, sensitive_name};
 pub use refusal::Refusal;
 pub use resolve::{Resolve, ResolveFailure, StaticResolver};

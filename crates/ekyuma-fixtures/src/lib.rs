@@ -213,6 +213,29 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             ),
             "",
         ),
+        // A list with a button in every row, as it is at first and after the app has moved on: the
+        // same things, wrapped differently, with more beside them.
+        ("GET", "/rows") => page("200 OK", &rows(false), ""),
+        ("GET", "/rows-later") => page("200 OK", &rows(true), ""),
+        // Buttons that nothing tells apart, and one more of them when asked.
+        ("GET", "/twins") => {
+            let more = if path.ends_with("?more") {
+                "<button>Go</button>"
+            } else {
+                ""
+            };
+            page(
+                "200 OK",
+                &format!(
+                    r#"<title>Twins</title>{more}<button>Go</button><button>Go</button><p id=went></p>
+            <script>
+              document.querySelectorAll('button').forEach((b, i) =>
+                b.addEventListener('click', () => {{ document.getElementById('went').textContent = 'Went ' + (i + 1); }}));
+            </script>"#
+                ),
+                "",
+            )
+        }
         // What trips up a check: a long run of text, a button that is not ready at once, and more
         // errors than a list of them holds.
         ("GET", "/awkward") => page(
@@ -237,6 +260,36 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             "",
         ),
     }
+}
+
+fn rows(later: bool) -> String {
+    let row = |task: &str| {
+        format!("<li><span>{task}</span> <button data-task=\"{task}\">Done</button></li>")
+    };
+    let mut list = row("Buy milk") + &row("Call the bank");
+    let (mut cart, mut extra, mut open, mut close) = (2, "", "", "");
+    if later {
+        list = row("Water the plants") + &list;
+        cart = 7;
+        extra = "<aside><p>New: themes</p><button>Try it</button></aside>";
+        (open, close) = ("<div class=card><div>", "</div></div>");
+    }
+    format!(
+        r#"<title>Tasks</title><h1>Tasks</h1><a href=/two>Basket ({cart})</a>{extra}
+        {open}<ul>{list}</ul>{close}<p id=done></p>
+        {open}<input aria-label=Email> <input aria-label=Password type=password> <button id=invite>Invite</button>{close}
+        <p id=sent></p><button id=clear>Clear all</button>
+        <script>
+          for (const b of document.querySelectorAll('[data-task]'))
+            b.addEventListener('click', () => {{ document.getElementById('done').textContent = 'Finished: ' + b.dataset.task; }});
+          document.getElementById('invite').addEventListener('click', () => {{
+            document.getElementById('sent').textContent = 'Invited ' + document.querySelector('[aria-label=Email]').value;
+          }});
+          document.getElementById('clear').addEventListener('click', () => {{
+            if (confirm('Clear them all?')) document.querySelector('ul').textContent = 'Nothing left';
+          }});
+        </script>"#
+    )
 }
 
 fn handle(mut c: TcpStream) {
