@@ -938,6 +938,7 @@ dependencies = [
  "rlimit",
  "serde",
  "serde_json",
+ "url",
 ]
 
 [[package]]

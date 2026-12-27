@@ -147,6 +147,32 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             ),
             "",
         ),
+        // A small app with faults on purpose, for the check runner: a list that grows, a count that
+        // a server error leaves unloaded, and a button that throws.
+        ("GET", "/todo") => page(
+            "200 OK",
+            r#"<title>Todos</title><h1>Todos</h1>
+            <input id=new aria-label="New todo"><button id=add>Add</button>
+            <ul id=list></ul><p id=left>0 left</p><button id=sync>Sync</button>
+            <script>
+              const list = document.getElementById('list');
+              document.getElementById('add').addEventListener('click', () => {
+                const box = document.getElementById('new');
+                setTimeout(() => {
+                  const li = document.createElement('li');
+                  li.textContent = box.value;
+                  list.appendChild(li);
+                  document.getElementById('left').textContent = list.children.length + ' left';
+                  box.value = '';
+                }, 200);
+              });
+              document.getElementById('sync').addEventListener('click', () => {
+                fetch('/api/sync', { method: 'POST' }).then((r) => { if (!r.ok) console.error('sync failed with ' + r.status); });
+              });
+            </script>"#,
+            "",
+        ),
+        ("POST", "/api/sync") => page("503 Service Unavailable", "busy", ""),
         _ => page(
             "404 Not Found",
             "<title>Not found</title><h1>Not found</h1>",

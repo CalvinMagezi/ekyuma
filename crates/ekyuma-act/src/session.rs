@@ -308,6 +308,13 @@ impl<R: Resolve> Session<R> {
         self.navigate(url, Request::get(), Arrival::New, None)
     }
 
+    /// The page as a tree, for code that looks things up in it. Its strings are the page's own:
+    /// pass them through [`Session::scrub`] before comparing them or showing them.
+    pub fn tree(&mut self) -> Result<Snapshot, ActError> {
+        self.drain_sockets()?;
+        self.build()
+    }
+
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
         self.drain_sockets()?;

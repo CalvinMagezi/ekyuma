@@ -106,10 +106,16 @@ fn on_stack(bytes: Option<usize>, work: impl Fn() -> u8 + Sync) -> u8 {
 }
 
 /// Runs the worker over stdin and stdout. `args` are the arguments after the program name:
-/// `[--max-cpu-secs N] [--max-memory-mb N] [--record FILE | --replay FILE]` or `--version`. Exit code 2 means bad arguments or a
+/// `[--max-cpu-secs N] [--max-memory-mb N] [--record FILE | --replay FILE]`, `--version`, or
+/// `check [options] FILE...` to run check files (see `docs/TESTING_A_WEB_APP.md`).
+/// Exit code 2 means bad arguments or a
 /// limit that could not be set, 1 means the pipe broke, 0 means stdin ended cleanly. It returns the
 /// code instead of exiting, so a host decides how to leave its own process.
 pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
+    let mut args = args.peekable();
+    if args.next_if(|a| a == "check").is_some() {
+        return crate::check::run(args);
+    }
     let (cpu, mem, tape) = match parse_args(args) {
         Ok(Parsed::Version) => {
             println!("ekyuma {}", env!("CARGO_PKG_VERSION"));
@@ -125,6 +131,12 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         eprintln!("ekyuma: {m}");
         return 2;
     }
+    guarded(mem, || lane(tape.as_ref()))
+}
+
+/// Runs a lane's work on a stack deep enough for nested page scripts, and keeps what a panic was
+/// working on out of its message.
+pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8 + Sync) -> u8 {
     // A panic's message can quote what it was working on, which may be a page's text.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
@@ -132,7 +144,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         // Not `eprintln!`: it panics when nobody reads, and a panic in here ends the process.
         let _ = writeln!(stderr(), "ekyuma: internal fault at {place}");
     }));
-    let code = on_stack(stack_bytes(mem), || lane(tape.as_ref()));
+    let code = on_stack(stack_bytes(mem), work);
     // The host that called this may have its own.
     std::panic::set_hook(before);
     code
