@@ -47,6 +47,16 @@ fn placeholder(profile: &str, label: &str, generation: u32) -> String {
     format!("\u{E000}secret:{profile}/{label}/{generation}\u{E001}")
 }
 
+/// How a secret is written where a page put its placeholder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Written {
+    Plain,
+    /// Escaped for a JSON string.
+    Json,
+    /// Encoded as a form's body, so that an `&` in a password does not split it into two fields.
+    Form,
+}
+
 /// What a page's network calls go through: the policy door, the lane's cookie jar and the secret rules.
 pub(super) struct SessionNet<'a, R: Resolve> {
     connector: &'a Connector,
@@ -63,6 +73,8 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     pub(super) page_url: Url,
     sockets: &'a mut HashMap<u32, WebSocket>,
     pub(super) workers: &'a mut Workers,
+    /// How long the connection would have taken over the last request.
+    took_ms: u32,
 }
 
 /// A placeholder a page copied into its own text is shown as `[secret]`, not as private-use characters.
@@ -104,12 +116,12 @@ fn json_escape(s: &str) -> String {
 impl<R: Resolve> SessionNet<'_, R> {
     /// Replace each placeholder in `text` with the secret it names, for a request to `target`.
     /// The page may have written it raw or percent-encoded as a form does; both are replaced, each
-    /// in its own encoding. `json` escapes the secret for a JSON string.
+    /// in its own encoding. `written` is how the raw one is to be written.
     fn substitute(
         &self,
         text: &str,
         target: &Origin,
-        json: bool,
+        written: Written,
         carried: &mut Carried,
     ) -> Result<String, String> {
         const OPEN: &str = "\u{E000}secret:";
@@ -158,12 +170,12 @@ impl<R: Resolve> SessionNet<'_, R> {
             }
             let secret = p.secret(label).ok_or("the profile has no such secret")?;
             carried.add(p, label);
-            if encoded {
+            if encoded || written == Written::Form {
                 out.push_str(
                     &url::form_urlencoded::byte_serialize(secret.expose().as_bytes())
                         .collect::<String>(),
                 );
-            } else if json {
+            } else if written == Written::Json {
                 out.push_str(&json_escape(secret.expose()));
             } else {
                 out.push_str(secret.expose());
@@ -330,14 +342,35 @@ impl<R: Resolve> Net for SessionNet<'_, R> {
             return Err("a secret cannot be put in an address".to_owned());
         }
         // Before any secret is put in: a worker sees only what the page's scripts saw.
-        match self.intercept(&req) {
+        // A worker answers when it answers, from its cache at once or from the server in time.
+        let mut took = 0;
+        let answer = match self.intercept(&req, &mut took) {
             Some(answer) => answer,
-            None => self.network_fetch(req),
-        }
+            None => self.timed_fetch(req, &mut took),
+        };
+        self.took_ms = took;
+        answer
+    }
+
+    fn took_ms(&mut self) -> u32 {
+        self.took_ms
     }
 }
 
 impl<R: Resolve> SessionNet<'_, R> {
+    /// [`SessionNet::network_fetch`], adding to `took` what the connection would have taken.
+    pub(super) fn timed_fetch(
+        &mut self,
+        req: FetchRequest,
+        took: &mut u32,
+    ) -> Result<FetchResponse, String> {
+        let before = self.door.link().waited_ms();
+        let answer = self.network_fetch(req);
+        let waited = self.door.link().waited_ms().saturating_sub(before);
+        *took = took.saturating_add(u32::try_from(waited).unwrap_or(u32::MAX));
+        answer
+    }
+
     /// The request as the server gets it.
     pub(super) fn network_fetch(&mut self, req: FetchRequest) -> Result<FetchResponse, String> {
         let url = Url::parse(&req.url).map_err(|_| "a bad address".to_owned())?;
@@ -345,23 +378,48 @@ impl<R: Resolve> SessionNet<'_, R> {
             return Err("a secret cannot be put in an address".to_owned());
         }
         let target = Origin::of(&url).map_err(|_| "an address with no origin".to_owned())?;
-        let json = req.headers.iter().any(|(k, v)| {
-            k.eq_ignore_ascii_case("content-type") && v.to_ascii_lowercase().contains("json")
-        });
+        let content_type = req
+            .headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+            .map(|(_, v)| v.to_ascii_lowercase())
+            .unwrap_or_default();
+        let written = if content_type.contains("json") {
+            Written::Json
+        } else if content_type.contains("x-www-form-urlencoded") {
+            // Some libraries send JSON under a form's content type.
+            let json = req
+                .body
+                .as_deref()
+                .is_some_and(|b| b.trim_start().starts_with(['{', '[']));
+            if json { Written::Json } else { Written::Form }
+        } else {
+            Written::Plain
+        };
         let mut headers = Vec::new();
         let mut carried = Carried::default();
         for (k, v) in &req.headers {
             if forbidden_header(k) {
                 continue;
             }
-            headers.push((k.clone(), self.substitute(v, &target, false, &mut carried)?));
+            let value = self.substitute(v, &target, Written::Plain, &mut carried)?;
+            headers.push((k.clone(), value));
         }
         let body = match &req.body {
             Some(b) => self
-                .substitute(b, &target, json, &mut carried)?
+                .substitute(b, &target, written, &mut carried)?
                 .into_bytes(),
             None => Vec::new(),
         };
+        for secret in std::mem::take(&mut carried.secrets) {
+            self.door.hide_from_answers(secret);
+        }
+        // Asked for in pieces, no piece of an answer would match what was sent.
+        if self.door.has_sent_secrets() {
+            headers.retain(|(k, _)| {
+                !k.eq_ignore_ascii_case("range") && !k.eq_ignore_ascii_case("if-range")
+            });
+        }
         let method = match req.method.as_str() {
             "GET" => Method::Get,
             "POST" => Method::Post,
@@ -636,6 +694,7 @@ impl<R: Resolve> Session<R> {
                 .unwrap_or_else(|| Url::parse("about:blank").expect("a fixed address")),
             sockets: &mut self.sockets,
             workers: &mut self.workers,
+            took_ms: 0,
         }
     }
 

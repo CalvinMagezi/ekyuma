@@ -7,6 +7,7 @@
 //! it) and the values of cookies. The caller's own secrets are taken out by the function it gives
 //! [`Tape::set_scrub`].
 
+use crate::echo;
 use std::collections::VecDeque;
 
 /// One request and what came back.
@@ -132,7 +133,23 @@ impl Tape {
                 for (_, value) in &mut e.headers {
                     *value = self.clean_text(value);
                 }
-                e.body = self.clean(&e.body);
+                let content_type = e
+                    .headers
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))
+                    .map(|(_, v)| v.clone());
+                let rewritten = echo::body(&mut e.body, content_type.as_deref(), |b| {
+                    let cleaned = self.clean(b);
+                    (cleaned != b).then_some(cleaned)
+                });
+                if let (true, Some(was)) = (rewritten, &content_type) {
+                    let essence = was.split(';').next().unwrap_or_default().trim();
+                    for (name, value) in &mut e.headers {
+                        if name.eq_ignore_ascii_case("content-type") {
+                            *value = format!("{essence}; charset=utf-8");
+                        }
+                    }
+                }
                 e
             })
             .collect()
@@ -168,6 +185,29 @@ mod tests {
             wire: 0,
             unpacked: 0,
         }
+    }
+
+    #[test]
+    fn a_secret_in_another_character_set_is_not_written_down() {
+        let mut tape = Tape::record();
+        tape.set_scrub(|b| {
+            String::from_utf8_lossy(b)
+                .replace("CANARY", "[secret:pass]")
+                .into_bytes()
+        });
+        let mut e = got("https://a.example.com/", "");
+        e.headers = vec![(
+            "Content-Type".to_owned(),
+            "text/plain; charset=utf-16le".to_owned(),
+        )];
+        e.body = "sent CANARY"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect();
+        tape.keep(e);
+        let kept = tape.drain().remove(0);
+        assert_eq!(kept.body, b"sent [secret:pass]");
+        assert_eq!(kept.headers[0].1, "text/plain; charset=utf-8");
     }
 
     #[test]

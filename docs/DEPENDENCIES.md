@@ -18,6 +18,7 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 | `blitz-dom`, `blitz-html`, `blitz-paint`, `blitz-traits` | `ekyuma-render` | Style (Stylo), layout (Taffy), text (Parley) and painting for screenshots, in Rust. Pinned to exactly `0.3.0-beta.6` (`techdebt/screenshot-limits.md`). |
 | `anyrender`, `anyrender_vello_cpu` | `ekyuma-render` | The painter Blitz draws into, on the CPU, so no GPU or window system is needed. Versions must match the Blitz release. |
 | `parley` | `ekyuma-render` | Only to hand Blitz a font collection that does not scan the machine. |
-| `dejavu` | `ekyuma-render` | The DejaVu fonts compiled in (free licence, Bitstream Vera derived), so a picture does not depend on the machine's fonts. |
+| `dejavu` | `ekyuma-render` | DejaVu Sans compiled in (free licence, Bitstream Vera derived), for the symbols and scripts Liberation lacks. |
+| `pdf-substitute-fonts` | `ekyuma-render` | The Liberation 2.1.5 fonts compiled in, so text takes the width it does in Arial, Times and Courier and a picture does not depend on the machine's fonts. A small crate of font files, pinned to exactly `1.2.0`; its advance widths were compared with a Linux distribution's copy and match. The fonts are under the SIL Open Font License 1.1 (`FONTS.md`). |
 | `png` | `ekyuma-render` | Writes the picture. |
 | `base64` | `ekyuma-render`, `ekyuma-tool` | Reads `data:` URLs and puts the PNG on the JSON line. |

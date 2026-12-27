@@ -64,6 +64,60 @@ fn text_is_drawn_with_the_fonts_compiled_in() {
 }
 
 #[test]
+fn common_font_names_get_a_face_of_the_same_widths() {
+    // The width of one line of text, from the right-most ink.
+    let width = |family: &str| {
+        let s = shot(
+            &format!(
+                "<body style=\"margin:0;font-size:20px;font-family:{family}\">mmmmmmiiiiii</body>"
+            ),
+            Options {
+                width: 600,
+                height: 100,
+                full_page: false,
+            },
+        );
+        let pixels = pixels(&s);
+        (0..600usize)
+            .rev()
+            .find(|x| (0..100usize).any(|y| pixels[(y * 600 + x) * 4] < 128))
+            .expect("ink")
+    };
+    // Arial and Helvetica share widths, and so do Times and its names: 6 of m and 6 of i.
+    let sans = width("Arial");
+    assert_eq!(sans, width("Helvetica"));
+    assert_eq!(sans, width("sans-serif"));
+    assert!((124..=128).contains(&sans), "{sans}");
+    let serif = width("'Times New Roman'");
+    assert_eq!(serif, width("serif"));
+    assert_eq!(serif, width("Nope"));
+    assert!((124..=128).contains(&serif), "{serif}");
+    assert_ne!(width("monospace"), sans);
+    assert_eq!(width("monospace"), width("'Courier New'"));
+}
+
+#[test]
+fn text_the_main_face_lacks_is_still_on_the_picture() {
+    // A symbol comes from the face behind, and a script with no face at all leaves boxes.
+    for text in [
+        "\u{2713}\u{2717}\u{2605}",
+        "\u{4e2d}\u{6587}",
+        "\u{12a0}\u{121b}",
+    ] {
+        for family in ["serif", "sans-serif", "monospace"] {
+            let s = shot(
+                &format!("<body style='margin:0;font-size:40px;font-family:{family}'>{text}"),
+                small(),
+            );
+            assert!(
+                pixels(&s).chunks(4).any(|p| p[0] < 128),
+                "nothing drawn for {text:?} in {family}"
+            );
+        }
+    }
+}
+
+#[test]
 fn the_same_page_draws_the_same_bytes() {
     let html = "<h1>Stock</h1><ul><li>Sugar</li><li>Soap</li></ul><input value='12'>";
     assert_eq!(shot(html, small()).png, shot(html, small()).png);

@@ -1,13 +1,12 @@
 use std::fmt;
 
-use ekyuma_connect::{Clock, Connector, CookieStore, FetchError, Request};
+use ekyuma_connect::{Clock, Connector, CookieStore, FetchError, Request, decode};
 use ekyuma_core::{Event, EventLog};
 use ekyuma_net::{Door, Resolve, redact_url};
 use url::Url;
 
 use crate::dom::Document;
 use crate::parse::{ParseError, parse_html};
-use crate::text::decode;
 
 /// A loaded page: where it ended up, what the server said, and the parsed document.
 #[derive(Debug, Clone)]
