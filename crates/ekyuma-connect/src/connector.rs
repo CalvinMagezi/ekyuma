@@ -478,7 +478,7 @@ impl Connector {
                     .headers
                     .iter()
                     .any(|(k, _)| k.eq_ignore_ascii_case("cookie"))
-                && let Some(h) = j.cookie_header(pinned.url(), hop.method, clock.now_ms())
+                && let Some(h) = j.cookie_header(pinned.url(), hop.method, clock.page_ms())
             {
                 hop.headers.push(("Cookie".into(), h));
             }
@@ -486,7 +486,7 @@ impl Connector {
             if cookies && let Some(j) = jar.as_deref_mut() {
                 let set: Vec<&str> = resp.header_all("set-cookie").collect();
                 if !set.is_empty() {
-                    j.store(pinned.url(), &set, clock.now_ms());
+                    j.store(pinned.url(), &set, clock.page_ms());
                 }
             }
             steps.push(Step {
