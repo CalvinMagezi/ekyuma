@@ -21,6 +21,9 @@ Scripts are off unless a lane asks (`"scripts": true` in `init`). When on:
   limit (256), which stop `while (true) {}` and runaway recursion. Nested loops can still burn CPU for
   a long time inside those limits; the worker's `RLIMIT_CPU` is the backstop. A cooperative deadline
   needs a hook Boa does not give us yet. Close this when Boa has one, or when a real page needs it.
+- **The database is read when a page first asks.** A page whose first use of `indexedDB` is within a
+  few frames of the recursion limit has that script ended, where reading it at the start would have
+  worked. Close this if a real page does it.
 - **Nesting has a ceiling.** Boa reads, compiles and walks code by recursion, so the worker serves a
   lane on a large stack (256 MB, or an eighth of `--max-memory-mb`; the pages of it that are not used
   cost nothing). On x86-64 that holds about 4,600 functions inside one another or 9,700 brackets.
