@@ -192,9 +192,9 @@ fn a_failing_script_is_reported_and_the_next_one_runs() {
 fn temporal_is_left_out() {
     // It and its time zone data cost a megabyte of program. A page that wants it brings its own.
     let (rt, _) = run(
-        "<p id=o></p><script>document.getElementById('o').textContent = typeof Temporal + ' ' + typeof Math.sumPrecise;</script>",
+        "<p id=o></p><script>document.getElementById('o').textContent = typeof Temporal + ' ' + typeof Date.prototype.toTemporalInstant + ' ' + typeof Math.sumPrecise;</script>",
     );
-    assert_eq!(text_of(&rt, "o"), "undefined function");
+    assert_eq!(text_of(&rt, "o"), "undefined undefined function");
 }
 
 #[test]
