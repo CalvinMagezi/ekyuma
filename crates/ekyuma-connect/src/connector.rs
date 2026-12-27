@@ -15,7 +15,7 @@ use crate::cors::{Asker, Blocked};
 use crate::echo;
 use crate::http::{self, HttpError};
 use crate::ledger::{Ledger, Spent};
-use crate::tape::{Exchange, Tape};
+use crate::tape::{Exchange, Failure, Tape};
 use crate::tls;
 use crate::unpack::unpack;
 
@@ -181,6 +181,8 @@ pub enum FetchError {
     BadRequest(&'static str),
     /// The connection the run is tested over never took the request to the server.
     Link(LinkDown),
+    /// What a recorded run was told, played back.
+    Recorded(String),
 }
 
 impl FetchError {
@@ -219,11 +221,28 @@ impl fmt::Display for FetchError {
             FetchError::Link(LinkDown::Lost) => {
                 f.write_str("the connection dropped after the request was sent")
             }
+            FetchError::Recorded(why) => f.write_str(why),
         }
     }
 }
 
 impl std::error::Error for FetchError {}
+
+impl FetchError {
+    /// A recorded failure as the run is told it again. A budget's refusal stays one, so that it
+    /// is reported and logged as it was.
+    pub(crate) fn played(why: String) -> Self {
+        let budgets = [
+            Refusal::RequestBudget,
+            Refusal::ByteBudget,
+            Refusal::TimeBudget,
+        ];
+        match budgets.into_iter().find(|r| why == format!("refused: {r}")) {
+            Some(refusal) => FetchError::Refused(refusal),
+            None => FetchError::Recorded(why),
+        }
+    }
+}
 
 impl From<LinkDown> for FetchError {
     fn from(d: LinkDown) -> Self {
@@ -617,12 +636,17 @@ impl Connector {
         if let Some(mut tape) = self.tape().filter(|t| t.playing()) {
             // Counted as sent and received, so budgets and a login's tries go as they did.
             let request = build_request(url, req)?;
-            door.link_mut().sent(request.len() as u64);
             let e = tape
                 .answer(req.method.as_str(), url.as_str())
                 .ok_or(FetchError::Protocol("the recording has no answer to this"))?;
+            if e.failed.as_ref().is_none_or(|f| f.sent) {
+                door.link_mut().sent(request.len() as u64);
+            }
             door.add_bytes(e.wire, clock.now_ms())?;
             door.add_unpacked(e.unpacked)?;
+            if let Some(failed) = e.failed {
+                return Err(FetchError::played(failed.why));
+            }
             // Paid for and recorded as it was, then kept from the page.
             if lose {
                 return Err(FetchError::Link(LinkDown::Lost));
@@ -633,9 +657,64 @@ impl Connector {
                 body: e.body,
             });
         }
+        let sent_before = door.link().sent_bytes();
+        let mut wire = 0;
+        let room_before = door.budget().unpacked_room();
+        let result = self.send_live(door, pinned, req, clock, timeout, &mut wire);
+        if let Some(mut tape) = self.tape() {
+            let mut exchange = Exchange {
+                method: req.method.as_str().to_owned(),
+                url: url.to_string(),
+                status: 0,
+                headers: Vec::new(),
+                body: Vec::new(),
+                wire,
+                unpacked: 0,
+                failed: None,
+            };
+            match &result {
+                Ok((resp, unpacked)) => {
+                    // What is written down is what the run was told: cleaned, names and all.
+                    let mut told = resp.clone();
+                    echo::response(door, &mut told);
+                    exchange.status = resp.status;
+                    exchange.headers = told.headers;
+                    exchange.body = told.body;
+                    exchange.unpacked = *unpacked;
+                }
+                Err(why) => {
+                    // What an answer that was refused had unpacked to counted all the same.
+                    exchange.unpacked = room_before - door.budget().unpacked_room();
+                    exchange.failed = Some(Failure {
+                        why: why.to_string(),
+                        sent: door.link().sent_bytes() > sent_before,
+                    });
+                }
+            }
+            tape.keep(exchange);
+        }
+        // The server answered, so it has the request. Nothing of the answer gets through, but it
+        // is counted and recorded, so that a replay spends the same.
+        if lose && result.is_ok() {
+            return Err(FetchError::Link(LinkDown::Lost));
+        }
+        result.map(|(resp, _)| resp)
+    }
+
+    /// Send `req` to the server. Returns the answer and what it unpacked to, and leaves in `wire`
+    /// what arrived, whether or not it came to an answer.
+    fn send_live<R: Resolve>(
+        &self,
+        door: &mut Door<R>,
+        pinned: &Pinned,
+        req: &Request,
+        clock: &dyn Clock,
+        timeout: Duration,
+        wire: &mut u64,
+    ) -> Result<(Response, u64), FetchError> {
         let (_tcp, mut stream) = self.dial(pinned, timeout)?;
 
-        let request = build_request(url, req)?;
+        let request = build_request(pinned.url(), req)?;
         stream
             .write_all(&request)
             .and_then(|_| stream.flush())
@@ -650,40 +729,19 @@ impl Connector {
             refusal: None,
         });
         let result = read_response(&mut reader, req.method);
+        let refusal = reader.get_mut().refusal.take();
+        let door = reader.into_inner().door;
+        *wire = door.link().bytes().saturating_sub(before);
         match result {
             Ok(mut resp) => {
-                let door = reader.into_inner().door;
-                let wire = door.link().bytes().saturating_sub(before);
                 let unpacked = unpack(door, &mut resp)?;
-                if let Some(mut tape) = self.tape() {
-                    // What is written down is what the run was told: cleaned, names and all.
-                    let mut told = resp.clone();
-                    echo::response(door, &mut told);
-                    tape.keep(Exchange {
-                        method: req.method.as_str().to_owned(),
-                        url: url.to_string(),
-                        status: resp.status,
-                        headers: told.headers,
-                        body: told.body,
-                        wire,
-                        unpacked,
-                    });
-                }
-                // The server answered, so it has the request. Nothing of the answer gets through,
-                // but it is counted and recorded, so that a replay spends the same.
-                if lose {
-                    return Err(FetchError::Link(LinkDown::Lost));
-                }
-                Ok(resp)
+                Ok((resp, unpacked))
             }
-            Err(e) => {
-                let refusal = reader.get_mut().refusal.take();
-                Err(match (refusal, e) {
-                    (Some(r), _) => FetchError::Refused(r),
-                    (None, HttpError::Io(e)) => map_io(e, None),
-                    (None, HttpError::Bad(m)) => FetchError::Protocol(m),
-                })
-            }
+            Err(e) => Err(match (refusal, e) {
+                (Some(r), _) => FetchError::Refused(r),
+                (None, HttpError::Io(e)) => map_io(e, None),
+                (None, HttpError::Bad(m)) => FetchError::Protocol(m),
+            }),
         }
     }
 }

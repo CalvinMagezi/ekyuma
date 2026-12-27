@@ -313,6 +313,7 @@ impl<R: Resolve> SessionNet<'_, R> {
                 url: script.to_owned(),
                 headers: vec![("Service-Worker".to_owned(), "script".to_owned())],
                 body: None,
+                form: None,
             })
             .map_err(|e| format!("the worker script could not be loaded: {e}"))?;
         if response.status != 200 {

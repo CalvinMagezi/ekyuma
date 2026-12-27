@@ -51,6 +51,26 @@ fn outcome(o: &Outcome) -> Value {
     json!({ "navigated": o.navigated, "status": o.status, "url": o.url })
 }
 
+/// A reply's result with the pop-ups the page has shown, when there were any.
+fn with_dialogs(s: &mut Live, mut result: Value) -> Value {
+    let shown = s.take_dialogs();
+    if !shown.is_empty() {
+        let list: Vec<Value> = shown
+            .iter()
+            .map(|d| match d.kind {
+                "alert" => json!({ "kind": d.kind, "message": d.message }),
+                _ => json!({
+                    "kind": d.kind,
+                    "message": d.message,
+                    "answered": if d.accepted { "yes" } else { "no" },
+                }),
+            })
+            .collect();
+        result["dialogs"] = json!(list);
+    }
+    result
+}
+
 const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky, lossy or offline";
 
 /// A reply's result with what the run has cost its connection so far. Only a run that named its
@@ -101,6 +121,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::NotApplicable(_) => "not_applicable".to_owned(),
         ActError::Unsupported(_) => "unsupported".to_owned(),
         ActError::Disabled => "disabled".to_owned(),
+        ActError::BadValue(_) => "bad_value".to_owned(),
         ActError::UnknownProfile => "unknown_profile".to_owned(),
         ActError::UnknownSecret => "unknown_secret".to_owned(),
         ActError::UnknownOption => "unknown_option".to_owned(),
@@ -523,7 +544,10 @@ fn handle(
             Err(e) => act_error(id, &e),
         },
         Op::Open { url } => match s.open(&url) {
-            Ok(o) => ok(id, with_usage(s, outcome(&o))),
+            Ok(o) => {
+                let result = with_dialogs(s, outcome(&o));
+                ok(id, with_usage(s, result))
+            }
             Err(e) => act_error(id, &e),
         },
         Op::Snapshot { max_chars } => {
@@ -538,15 +562,34 @@ fn handle(
                 Err(e) => act_error(id, &e),
             }
         }
-        Op::Act { action } => match s.act(action.into()) {
-            Ok(o) => ok(id, with_usage(s, outcome(&o))),
-            Err(e) => act_error(id, &e),
-        },
+        Op::Act {
+            action,
+            accept_dialogs,
+        } => {
+            s.set_accept_dialogs(accept_dialogs);
+            let done = s.act(action.into());
+            s.set_accept_dialogs(false);
+            match done {
+                Ok(o) => {
+                    let result = with_dialogs(s, outcome(&o));
+                    ok(id, with_usage(s, result))
+                }
+                Err(e) => {
+                    // A pop-up can be why it failed, so the failure carries it.
+                    let mut reply: Value =
+                        serde_json::from_str(&act_error(id, &e)).unwrap_or_default();
+                    let error = with_dialogs(s, reply["error"].take());
+                    reply["error"] = error;
+                    reply.to_string()
+                }
+            }
+        }
         Op::Wait { ms } => match s.wait(ms) {
-            Ok(w) => ok(
-                id,
-                with_usage(s, json!({ "waited_ms": w.waited_ms, "changed": w.changed })),
-            ),
+            Ok(w) => {
+                let result =
+                    with_dialogs(s, json!({ "waited_ms": w.waited_ms, "changed": w.changed }));
+                ok(id, with_usage(s, result))
+            }
             Err(e) => act_error(id, &e),
         },
         Op::Screenshot {
