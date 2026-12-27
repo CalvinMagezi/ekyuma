@@ -48,6 +48,26 @@ crypto library, and the operating system's windowing.
 - **Sandbox-friendly.** No GPU process, no helper processes: the engine runs under an operating-system
   sandbox with no network except the policy door.
 
+## Many lanes at once
+
+A lane is its own process pair, so lanes share no cookies, storage or memory, and a page that ends or
+holds one touches no other. Where the whole machine runs short of memory on Linux or Android, the
+process that reads pages offers itself to be ended first, before its host.
+
+Measured on Linux, 4 processors, release build, all lanes working at the same moment
+(`scripts/bench.py --lanes`), memory as PSS:
+
+| Page | 1 lane | 8 lanes | 50 lanes |
+|---|---|---|---|
+| Small, no scripts | 8 MB | 26 MB | 128 MB |
+| 600-row table drawn by script | 25 MB, 0.3 s | 120 MB, 0.6 s | 678 MB, 4.3 s median |
+| Picture of 60 styled cards | 21 MB | 62 MB | 290 MB |
+
+Processor time is what runs out first, not memory. The system's scheduler shares it evenly enough:
+at 50 lanes the slowest was a third behind the fastest, and 8 lanes beside 16 lanes that spin for
+ever were three times slower than alone and none failed. A spinning or hoarding page is ended at
+`--max-request-secs` or at the memory cap.
+
 ## Files
 
 A file (a PDF, a CSV export) is not a page. The engine does not parse or draw it: when the host asked for

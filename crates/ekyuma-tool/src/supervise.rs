@@ -58,8 +58,25 @@ pub(crate) fn is_lane() -> bool {
         return false;
     }
     end_with(parent);
+    give_way_first();
     true
 }
+
+/// When the whole machine runs short of memory, the system ends a process of its choosing. A lane
+/// should be that one before the host or anything else running beside it: a lane can be started
+/// again. Any process may raise its own score, and a lane's branches inherit it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn give_way_first() {
+    const SCORE: &str = "/proc/self/oom_score_adj";
+    let read = std::fs::read_to_string(SCORE).ok();
+    if let Some(now) = read.and_then(|s| s.trim().parse::<i32>().ok()) {
+        let _ = std::fs::write(SCORE, (now + 500).min(1000).to_string());
+    }
+}
+
+/// macOS has no such score to set.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn give_way_first() {}
 
 /// The system is asked to do it, so that the lane stays one thread. The second look covers a parent
 /// that was gone before the asking.
