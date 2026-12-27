@@ -337,14 +337,18 @@ fn a_run_on_a_named_network_says_what_it_used_and_why_it_failed() {
     let bad = w.call(json!({"id": 4, "op": "network", "network": "5g"}));
     assert_eq!(bad["error"]["code"], "bad_request", "{bad}");
 
-    let report = w.call(json!({"id": 5, "op": "report"}));
-    let r = &report["result"];
-    assert_eq!(r["network"], "offline", "{report}");
-    assert!(r["data_kb"].as_u64().unwrap() >= 1, "{report}");
+    let usage = w.call(json!({"id": 5, "op": "usage"}));
+    let r = &usage["result"];
+    assert_eq!(r["network"], "offline", "{usage}");
+    assert!(r["data_kb"].as_u64().unwrap() >= 1, "{usage}");
     // Only the first left the machine.
-    assert_eq!(r["requests"], 1, "{report}");
-    assert_eq!(r["failed"][0]["why"], "offline", "{report}");
-    assert!(r["heaviest"][0]["kb"].as_u64().unwrap() >= 1, "{report}");
+    assert_eq!(r["requests"], 1, "{usage}");
+    assert!(r["heaviest"][0]["kb"].as_u64().unwrap() >= 1, "{usage}");
+    let broke = w.call(json!({"id": 6, "op": "problems"}));
+    assert_eq!(
+        broke["result"]["requests"][0]["error"], "refused: offline",
+        "{broke}"
+    );
     w.finish();
 }
 

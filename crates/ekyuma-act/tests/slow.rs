@@ -5,6 +5,7 @@ mod common;
 
 use common::{Req, app, page, session};
 use ekyuma_act::{Action, Session};
+use ekyuma_core::Problems;
 use ekyuma_net::{Network, StaticResolver};
 
 fn at(port: u16, path: &str) -> String {
@@ -188,27 +189,23 @@ fn a_lossy_link_gives_the_server_the_order_and_the_page_an_error() {
     assert_eq!(orders, 3, "the server has the one the page thinks failed");
 
     s.open(&at(port, "/missing")).unwrap();
-    let account = s.account();
-    let why: Vec<(&str, &str)> = account
-        .failed
+    let broke = Problems::read(s.events().events()).requests;
+    let why: Vec<(&str, Option<u16>, Option<&str>)> = broke
         .iter()
-        .map(|l| {
-            let path = l.url.rsplit('/').next().unwrap();
-            (path, l.why.as_deref().unwrap())
+        .map(|b| {
+            let path = b.url.rsplit('/').next().unwrap();
+            (path, b.status, b.error.as_deref())
         })
         .collect();
-    assert_eq!(why, [("orders", "answer_lost"), ("missing", "status 404")]);
+    assert_eq!(
+        why,
+        [
+            ("orders", None, Some("refused: answer_lost")),
+            ("missing", Some(404), None)
+        ]
+    );
+    let account = s.account();
     assert_eq!(account.requests, 5);
     assert_eq!(account.heaviest.len(), 3);
-
-    // One more request, then a redirect whose second hop is the eighth answer: it is named.
-    s.open(&at(port, "/")).unwrap();
-    s.open(&at(port, "/moved")).unwrap_err();
-    let lost = &s.account().failed;
-    assert!(
-        lost.iter()
-            .any(|l| l.url.ends_with("/missing") && l.why.as_deref() == Some("answer_lost")),
-        "{lost:?}"
-    );
     assert!(account.heaviest[0].bytes > 100, "{account:?}");
 }

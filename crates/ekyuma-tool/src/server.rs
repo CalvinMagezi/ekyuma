@@ -3,7 +3,7 @@ use std::io::{BufRead, Write};
 
 use ekyuma_act::{ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session};
 use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
-use ekyuma_core::Secret;
+use ekyuma_core::{Problems, Secret};
 use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
 
@@ -56,19 +56,13 @@ fn with_usage(s: &Live, mut result: Value) -> Value {
     result
 }
 
-/// What the run spent and what broke.
-fn report(s: &Live) -> Value {
+/// What the run has spent.
+fn usage(s: &Live) -> Value {
     let a = s.account();
-    let kb = |bytes: u64| bytes.div_ceil(1024);
-    let failed: Vec<Value> = a
-        .failed
-        .iter()
-        .map(|l| json!({ "url": l.url, "why": l.why, "times": l.times }))
-        .collect();
     let heaviest: Vec<Value> = a
         .heaviest
         .iter()
-        .map(|l| json!({ "url": l.url, "kb": kb(l.bytes), "times": l.times }))
+        .map(|l| json!({ "url": l.url, "kb": l.bytes.div_ceil(1024), "times": l.times }))
         .collect();
     json!({
         "network": a.usage.network.name(),
@@ -76,9 +70,7 @@ fn report(s: &Live) -> Value {
         "network_ms": a.usage.network_ms,
         "requests": a.requests,
         "from_cache": a.from_cache,
-        "failed": failed,
         "heaviest": heaviest,
-        "errors": a.errors,
     })
 }
 
@@ -392,7 +384,7 @@ fn handle(
             },
             None => err(id, "bad_request", NOT_A_NETWORK),
         },
-        Op::Report => ok(id, scrubbed(s, report(s))),
+        Op::Usage => ok(id, scrubbed(s, usage(s))),
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());
@@ -402,6 +394,13 @@ fn handle(
                 .map(|v| scrubbed(s, v))
                 .collect();
             ok(id, json!({ "events": list, "next": events.len() }))
+        }
+        Op::Problems { since } => {
+            let events = s.events().events();
+            let found = Problems::read(&events[since.min(events.len())..]);
+            let mut result = scrubbed(s, serde_json::to_value(found).unwrap_or(Value::Null));
+            result["next"] = json!(events.len());
+            ok(id, result)
         }
         Op::Init { .. } | Op::Close => unreachable!("handled above"),
     }

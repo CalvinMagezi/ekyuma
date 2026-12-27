@@ -220,11 +220,13 @@ fn a_lost_answer_is_recorded_and_costs_the_same_played_again() {
         for _ in 0..5 {
             w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
         }
-        w.ask(json!({"id":3,"op":"report"}))["result"].clone()
+        let mut used = w.ask(json!({"id":3,"op":"usage"}))["result"].clone();
+        used["broke"] = w.ask(json!({"id":4,"op":"problems"}))["result"]["requests"].clone();
+        used
     };
     let live = run(&["--record", path]);
     assert_eq!(asked.load(Ordering::SeqCst), 5);
-    assert_eq!(live["failed"][0]["why"], "answer_lost", "{live}");
+    assert_eq!(live["broke"][0]["error"], "refused: answer_lost", "{live}");
     let again = run(&["--replay", path]);
     assert_eq!(asked.load(Ordering::SeqCst), 5, "a replay asks nothing");
     let _ = std::fs::remove_file(&file);

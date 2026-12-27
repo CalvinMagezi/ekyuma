@@ -38,7 +38,7 @@ pub enum Method {
 }
 
 impl Method {
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Method::Get => "GET",
             Method::Post => "POST",
@@ -183,6 +183,27 @@ pub enum FetchError {
     Link(LinkDown),
 }
 
+impl FetchError {
+    /// Why a request that was let through got no answer, for the log. `None` for one that was
+    /// refused or held back, which the log records as that.
+    pub fn unanswered(&self, steps: &[Step]) -> Option<String> {
+        let moved = steps.iter().any(|s| (300..400).contains(&s.status));
+        matches!(
+            self,
+            FetchError::Connect(_)
+                | FetchError::Tls(_)
+                | FetchError::Io(_)
+                | FetchError::Protocol(_)
+                | FetchError::BadRequest(_)
+        )
+        .then(|| match moved {
+            // The address that failed is not the one asked for, which did answer.
+            true => format!("after a redirect: {self}"),
+            false => self.to_string(),
+        })
+    }
+}
+
 impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -284,7 +305,7 @@ impl Connector {
         }
     }
 
-    /// Every request put on the connection so far, and what it cost.
+    /// Every request that left the machine so far, and what it cost.
     pub fn spent(&self) -> Vec<Spent> {
         self.ledger().entries()
     }
@@ -547,7 +568,7 @@ impl Connector {
         Ok((control, stream))
     }
 
-    /// Send one request, and note what it cost however it ends.
+    /// Send one request, and note what it cost if anything left, however it ends.
     fn send<R: Resolve>(
         &self,
         door: &mut Door<R>,
@@ -558,23 +579,10 @@ impl Connector {
         let before = door.link().bytes();
         let sent_before = door.link().sent_bytes();
         let result = self.wire(door, pinned, req, clock);
-        let failed = match &result {
-            Err(FetchError::Link(LinkDown::Dropped)) => Some(LinkDown::Dropped.code()),
-            Err(FetchError::Link(LinkDown::Lost)) => Some(LinkDown::Lost.code()),
-            Err(FetchError::Connect(_)) => Some("connect"),
-            Err(FetchError::Tls(_)) => Some("tls"),
-            Err(FetchError::Io(_)) => Some("io"),
-            Err(FetchError::Protocol(_)) => Some("protocol"),
-            _ => None,
-        };
-        let sent = door.link().sent_bytes() > sent_before;
-        // Nothing went out and there is no reason to name: offline, or out of budget.
-        if sent || failed.is_some() {
+        if door.link().sent_bytes() > sent_before {
             self.ledger().note(Spent {
                 url: redact_url(pinned.url()),
                 bytes: door.link().bytes().saturating_sub(before),
-                sent,
-                failed,
             });
         }
         result

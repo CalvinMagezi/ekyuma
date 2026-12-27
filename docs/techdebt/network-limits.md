@@ -44,5 +44,6 @@ The `network` op and `policy.network` test a run offline or on a slow or droppin
   the capture phase. A `Blob` holds text, as elsewhere here. Binary values are slow, about five
   seconds a megabyte, and past about five megabytes the engine's loop limit stops the script.
 - The speeds are chosen to be plainly bad. They are not measurements of any carrier.
-- The `report` op names HTTP requests only. WebSocket bytes are in `data_kb` but in no address, and
+- The `usage` op names HTTP requests only. WebSocket bytes are in `data_kb` but in no address, and
   past 5,000 requests no more are listed.
+- A lost or dropped answer after a redirect is logged at the address first asked for.

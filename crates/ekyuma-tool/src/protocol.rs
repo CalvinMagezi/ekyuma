@@ -81,11 +81,17 @@ pub enum Op {
     Network {
         network: String,
     },
-    /// What the run spent and what broke: data and requests, the heaviest addresses, what failed
-    /// and why, and the pages' errors.
-    Report,
+    /// What the run has spent: data, requests, cache reuses and the heaviest addresses. What
+    /// broke is `problems`.
+    Usage,
     /// The event log from entry `since` (default 0).
     Log {
+        #[serde(default)]
+        since: usize,
+    },
+    /// What went wrong since log entry `since` (default 0): console errors and warnings, broken
+    /// requests, and what the engine could not do for the page.
+    Problems {
         #[serde(default)]
         since: usize,
     },

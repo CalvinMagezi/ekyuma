@@ -26,10 +26,12 @@ pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::path::Path;
 
 use boa_engine::context::time::{Clock, JsInstant};
-use boa_engine::{Context, JsValue, NativeFunction, Source, js_string};
+use boa_engine::{Context, JsResult, JsValue, NativeFunction, Source, js_string};
 use ekyuma_dom::{Document, ElementBox, NodeId};
+use ekyuma_net::redact_places;
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
@@ -436,12 +438,13 @@ pub struct ScriptRuntime {
     tasks_run: usize,
 }
 
+// The addresses in a stack are masked before the cut, so that half an address cannot slip through.
 fn clip(s: &str) -> String {
-    s.chars().take(MAX_TEXT).collect()
+    redact_places(s).chars().take(MAX_TEXT).collect()
 }
 
 fn clip_error(s: &str) -> String {
-    s.chars().take(MAX_ERROR_TEXT).collect()
+    redact_places(s).chars().take(MAX_ERROR_TEXT).collect()
 }
 
 impl ScriptRuntime {
@@ -600,11 +603,11 @@ impl ScriptRuntime {
     fn collect_rejections(&mut self) {
         for text in self.hooks.drain(&mut self.ctx) {
             // A failure the host already reported (a module that did not load) is not repeated.
-            let head = text.split(" | ").next().unwrap_or(&text).to_owned();
+            let head = clip_error(text.split(" | ").next().unwrap_or(&text));
             let seen = STATE.with(|s| {
                 s.borrow()
                     .as_ref()
-                    .is_some_and(|b| b.report.errors.iter().any(|e| e.contains(&head)))
+                    .is_some_and(|b| b.report.errors.contains(&head))
             });
             if !seen {
                 self.note_error(&format!("unhandled rejection: {}", clip_error(&text)));
@@ -618,7 +621,22 @@ impl ScriptRuntime {
     }
 
     fn eval(&mut self, code: &str) -> Option<JsValue> {
-        let out = match self.ctx.eval(Source::from_bytes(code)) {
+        let out = self.ctx.eval(Source::from_bytes(code));
+        self.evaluated(out)
+    }
+
+    /// One of the page's own scripts, known by its address so that a stack says which file threw.
+    /// The address is cut before its query, which can carry a token.
+    fn eval_page_script(&mut self, code: &str, mut address: Url) {
+        address.set_query(None);
+        address.set_fragment(None);
+        let source = Source::from_bytes(code).with_path(Path::new(address.as_str()));
+        let out = self.ctx.eval(source);
+        self.evaluated(out);
+    }
+
+    fn evaluated(&mut self, result: JsResult<JsValue>) -> Option<JsValue> {
+        let out = match result {
             Ok(v) => Some(v),
             Err(e) => {
                 self.note_error(&clip_error(&e.to_string()));
@@ -722,6 +740,10 @@ impl ScriptRuntime {
                     named => ("cors", cors_credentials(named)),
                 }
             });
+            let address = match &src {
+                Some(Ok(u)) => u.clone(),
+                _ => self.url(),
+            };
             let code = match src {
                 Some(Ok(u)) => match net.fetch(FetchRequest {
                     destination: "script",
@@ -758,7 +780,7 @@ impl ScriptRuntime {
                 None => inline,
             };
             self.eval(&format!("__ek.setScript({})", id.0));
-            self.eval(&code);
+            self.eval_page_script(&code, address);
             self.pump(net);
             self.eval("__ek.setScript(-1)");
             STATE.with(|s| s.borrow_mut().as_mut().expect("state").report.scripts_run += 1);
