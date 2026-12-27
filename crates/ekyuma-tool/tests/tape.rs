@@ -400,3 +400,85 @@ fn a_recording_keeps_no_token_the_server_gave_and_still_replays() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cuts off the first request for its data without a word, and answers the next.
+const RETRYING: &str = r#"<p id="out">waiting</p><script>
+(async () => {
+  const seen = [];
+  for (let tries = 0; tries < 2; tries++) {
+    try { seen.push(await (await fetch('/data')).text()); }
+    catch (e) { seen.push('failed (' + e.message + ')'); }
+  }
+  document.getElementById('out').textContent = seen.join(' then ');
+})();
+</script>"#;
+
+fn cutting_app() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let mut cut = false;
+        for conn in listener.incoming() {
+            let Ok(mut c) = conn else { return };
+            let mut head = Vec::new();
+            let mut byte = [0u8; 1];
+            while !head.ends_with(b"\r\n\r\n") && c.read(&mut byte).unwrap_or(0) == 1 {
+                head.push(byte[0]);
+            }
+            let data = head.starts_with(b"GET /data");
+            if data && !cut {
+                cut = true;
+                continue;
+            }
+            let (kind, body) = if data {
+                ("text/plain", "news")
+            } else {
+                ("text/html", RETRYING)
+            };
+            let _ = write!(
+                c,
+                "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    port
+}
+
+#[test]
+fn a_request_that_failed_fails_the_same_way_in_a_replay() {
+    let origin = format!("http://127.0.0.1:{}", cutting_app());
+    // Nothing listens here.
+    let gone = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port())
+    };
+    let dir = std::env::temp_dir().join(format!("ekyuma-tape-failed-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("run.jsonl");
+    let file = file.to_str().unwrap();
+
+    let runs: Vec<(String, Value)> = [["--record", file], ["--replay", file]]
+        .iter()
+        .map(|args| {
+            let mut w = Worker::start(args);
+            let init = w.ask(json!({"id":1,"op":"init",
+                "policy":{"scope":"listed","allow_private":[origin, gone],"scripts":true}}));
+            assert!(init.get("error").is_none(), "{init}");
+            let open = w.ask(json!({"id":2,"op":"open","url":format!("{origin}/")}));
+            assert!(open.get("error").is_none(), "{open}");
+            let seen = w.snapshot();
+            let refused = w.ask(json!({"id":3,"op":"open","url":format!("{gone}/")}));
+            (seen, refused)
+        })
+        .collect();
+    assert!(
+        runs[0].0.contains("failed (") && runs[0].0.contains("then news"),
+        "{}",
+        runs[0].0
+    );
+    assert_eq!(runs[0].1["error"]["code"], "fetch_failed", "{}", runs[0].1);
+    assert_eq!(runs[1], runs[0]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

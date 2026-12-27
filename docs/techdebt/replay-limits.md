@@ -21,8 +21,9 @@ the form of a token it was given can act differently in a replay.
 - Requests are matched by method and address, in order, and not by their bodies. A step that sends
   something different gets the answer the recorded step got.
 - WebSockets are not recorded, and a replayed run cannot open one.
-- A request that failed when recording (refused, dropped, no such host) is not in the file. A replay
-  says the recording has no answer to it, or gives the answer a later try of the same address got.
+- A request that failed after its name was looked up (refused, cut off, a bad answer) fails the
+  same way in a replay. A name that could not be looked up is not in the file: a replay says the
+  recording has no answer to it.
 - A recorded run and its replay keep their own time: it starts at the same instant and moves only by
   what the run does (timers, `wait`, `sign_in`), so `Date.now()`, cookie expiry and addresses with
   the time in them come out the same. Pages are always in UTC, whatever the machine's time zone,
