@@ -3,7 +3,7 @@
 
 use boa_engine::object::builtins::JsArray;
 use boa_engine::{Context, JsError, JsNativeError, JsResult, JsString, JsValue};
-use ekyuma_dom::{EditError, NodeId, NodeKind};
+use ekyuma_dom::{EditError, Namespace, NodeId, NodeKind};
 
 use url::Url;
 
@@ -75,6 +75,7 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         && !matches!(
             op.as_str(),
             "insert"
+                | "createns"
                 | "append"
                 | "clone"
                 | "qs"
@@ -89,8 +90,10 @@ pub(crate) fn call(_this: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
         None
     };
     let s0 = match op.as_str() {
-        "create" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav" | "urlpart"
-        | "storedkey" | "storedvalue" | "pushstate" | "replacestate" => text(args, 1, ctx).ok(),
+        "create" | "createns" | "textnode" | "commentnode" | "byid" | "log" | "error" | "nav"
+        | "urlpart" | "storedkey" | "storedvalue" | "pushstate" | "replacestate" => {
+            text(args, 1, ctx).ok()
+        }
         _ => None,
     };
     let sel = if op == "qs" || op == "matches" || op == "closest" {
@@ -401,6 +404,24 @@ fn dispatch(
         "create" => {
             let n = st.doc.create_element(&one()).map_err(edit_err)?;
             Ok(opt(Some(n)))
+        }
+        "createns" => {
+            let ns = if num(args, 2)? == 2.0 {
+                Namespace::Svg
+            } else {
+                Namespace::MathMl
+            };
+            let n = st.doc.create_element_ns(&one(), ns).map_err(edit_err)?;
+            Ok(opt(Some(n)))
+        }
+        "ns" => {
+            let n = node(args, 1, st)?;
+            let ns = st.doc.element(n).map(ekyuma_dom::Element::namespace);
+            Ok(JsValue::from(match ns {
+                Some(Namespace::Svg) => 2,
+                Some(Namespace::MathMl) => 3,
+                _ => 1,
+            }))
         }
         "textnode" => Ok(opt(Some(st.doc.create_text(&one()).map_err(edit_err)?))),
         "commentnode" => Ok(opt(Some(st.doc.create_comment(&one()).map_err(edit_err)?))),

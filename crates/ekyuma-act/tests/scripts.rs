@@ -333,3 +333,37 @@ fn a_cancelled_link_click_does_not_navigate_and_an_ordinary_one_does() {
         .unwrap();
     assert!(go.navigated);
 }
+
+#[test]
+fn ticking_a_box_is_a_click_to_the_page() {
+    let (port, _) = app(|_| {
+        page(
+            "<input type=checkbox id=c><label for=c>News</label><p id=o>heard</p><script>\
+             const c = document.getElementById('c');\
+             c.addEventListener('click', () => { document.getElementById('o').textContent += ' click:' + c.checked; });\
+             </script>",
+        )
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let tick = |s: &mut Session<StaticResolver>, checked| {
+        let snap = s.snapshot(10_000).unwrap();
+        s.act(Action::Check {
+            reference: reference(&snap, "checkbox"),
+            checked,
+        })
+        .unwrap();
+        s.snapshot(10_000).unwrap()
+    };
+    assert!(tick(&mut s, true).contains("heard click:true\""));
+    // Already ticked: nothing more happens.
+    assert!(tick(&mut s, true).contains("heard click:true\""));
+    let off = tick(&mut s, false);
+    assert!(off.contains("heard click:true click:false"), "{off}");
+    assert!(off.contains("unchecked"), "{off}");
+    // A click on the box or its label ticks it once, not twice.
+    click(&mut s, "checkbox");
+    let on = s.snapshot(10_000).unwrap();
+    assert!(on.contains("click:false click:true\""), "{on}");
+    assert!(on.contains("checkbox \"News\" checked"), "{on}");
+}

@@ -32,6 +32,7 @@ use ekyuma_dom::{Document, ElementBox, NodeId};
 use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
+const ELEMENTS: &str = include_str!("elements.js");
 const IDB: &str = include_str!("idb.js");
 const CACHE: &str = include_str!("cache.js");
 const PAGE_WORKERS: &str = include_str!("page_workers.js");
@@ -523,6 +524,7 @@ impl ScriptRuntime {
             .and_then(|()| {
                 rt.ctx
                     .eval(Source::from_bytes(SHIM))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(IDB)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(last)))
