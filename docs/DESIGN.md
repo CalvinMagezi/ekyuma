@@ -51,13 +51,18 @@ downloads it keeps the bytes, within a size limit, and hands them over by number
 nothing to disk, so no page can choose where a file lands. Reading a PDF is the host's job, in whatever
 sandbox it already uses for one.
 
+The `pdf` op saves the open page as a PDF: a screenshot of the whole page cut into A4 sheets, for
+keeping a receipt or a confirmation as a document. It is a picture, so its text cannot be selected or
+searched, and a page's print styles do not apply.
+
 The engine reads no file from disk either. A file to upload is handed over by the host at `init`, with
 the origins it may go to, and the agent names it. The check is made when it is attached and again when
 the form is sent, like a secret's.
 
 ## What it will not do
 
-Tabs, sync, extensions, a password manager, PDF, media, WebRTC, WebGL, printing, Windows builds,
+Tabs, sync, extensions, a password manager, a PDF reader, media, WebRTC, WebGL, print layout,
+Windows builds,
 stealth, and "browse the open web like Chrome". A page it cannot handle is reported as
 unsupported so the host can use another browser.
 

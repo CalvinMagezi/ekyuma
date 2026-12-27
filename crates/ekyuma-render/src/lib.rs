@@ -7,6 +7,7 @@
 
 mod adjust;
 mod fonts;
+pub mod pdf;
 mod prefs;
 mod prepare;
 mod stand_ins;

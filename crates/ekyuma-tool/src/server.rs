@@ -431,6 +431,7 @@ fn handle(
             height,
             full_page,
         } => screenshot(s, id, width, height, full_page),
+        Op::Pdf { width } => pdf(s, id, width),
         Op::Network { network } => match Network::from_name(&network) {
             Some(n) => match s.set_network(n) {
                 Ok(()) => ok(id, with_usage(s, json!({ "network": n.name() }))),
@@ -488,6 +489,29 @@ fn screenshot(
         ),
         Err(e) => act_error(id, &e),
     }
+}
+
+#[cfg(feature = "screenshot")]
+fn pdf(s: &mut Live, id: &Value, width: Option<u32>) -> String {
+    use base64::Engine as _;
+
+    match s.pdf(width) {
+        Ok((shot, pdf)) => ok(
+            id,
+            json!({
+                "pdf": base64::engine::general_purpose::STANDARD.encode(&pdf.bytes),
+                "pages": pdf.pages,
+                "missing": shot.missing,
+                "cut": shot.cut,
+            }),
+        ),
+        Err(e) => act_error(id, &e),
+    }
+}
+
+#[cfg(not(feature = "screenshot"))]
+fn pdf(_: &mut Live, id: &Value, _: Option<u32>) -> String {
+    err(id, "unsupported", "this build cannot draw pictures")
 }
 
 #[cfg(not(feature = "screenshot"))]

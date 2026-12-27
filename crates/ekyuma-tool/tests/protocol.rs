@@ -321,6 +321,17 @@ fn a_screenshot_is_a_png_of_the_asked_size_and_a_bad_size_is_refused() {
     assert_eq!(shot["result"]["missing"], 0);
     let bad = w.call(json!({"id": 5, "op": "screenshot", "width": 5}));
     assert_eq!(bad["error"]["code"], "bad_size", "{bad}");
+    let saved = w.call(json!({"id": 6, "op": "pdf", "width": 390}));
+    let pdf = base64::engine::general_purpose::STANDARD
+        .decode(
+            saved["result"]["pdf"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{saved}")),
+        )
+        .unwrap();
+    assert!(pdf.starts_with(b"%PDF-1.5"));
+    assert_eq!(saved["result"]["pages"], 1);
+    assert_eq!(saved["result"]["cut"], false);
     w.finish();
 }
 
