@@ -11,6 +11,7 @@
 //! the host replay them.
 
 mod branches;
+mod check;
 mod protocol;
 mod server;
 mod speed;
