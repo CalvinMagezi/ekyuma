@@ -23,6 +23,9 @@ pub struct FetchRequest {
     pub credentials: &'static str,
     /// `follow`, `manual` or `error`, as `Request.redirect`.
     pub redirect: &'static str,
+    /// `default`, `no-cache` (ask the server again) or `no-store` (leave the HTTP cache alone), as
+    /// `Request.cache`.
+    pub cache: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

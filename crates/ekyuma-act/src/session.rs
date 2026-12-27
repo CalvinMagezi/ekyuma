@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fmt;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
-use ekyuma_core::{Event, EventLog, Secret, scrub_all};
+use ekyuma_core::{Event, EventLog, Secret, one_line, scrub_all, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, Page, is_html, load_reply, page_of};
 use ekyuma_net::{Door, LinkDown, Network, Origin, Resolve, display_url};
 use ekyuma_script::{ScriptRuntime, Storage};
@@ -205,6 +205,7 @@ impl fmt::Display for ActError {
 
 impl std::error::Error for ActError {}
 
+mod account;
 mod downloads;
 mod history;
 mod keys;
@@ -215,6 +216,7 @@ mod sign_in;
 mod styles;
 mod uploads;
 mod workers;
+pub use account::{Account, Line};
 use downloads::Downloads;
 pub use downloads::{
     DEFAULT_DOWNLOAD_BYTES, DownloadInfo, DownloadLimits, Downloaded, MAX_DOWNLOAD_BYTES,
@@ -414,7 +416,8 @@ impl<R: Resolve> Session<R> {
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());
-        scripts::hide_placeholders(&String::from_utf8_lossy(&scrubbed))
+        let scrubbed = scrub_cut(&secrets, &String::from_utf8_lossy(&scrubbed), false);
+        scripts::hide_placeholders(&scrubbed)
     }
 
     fn overrides(&self) -> Overrides {
@@ -596,6 +599,8 @@ impl<R: Resolve> Session<R> {
                 if is_disabled(doc, id) {
                     return Err(ActError::Disabled);
                 }
+                // The snapshot shows an option without what cannot be seen, so it is matched so.
+                let shown = one_line(option);
                 let options: Vec<(String, String)> = doc
                     .descendants(id)
                     .into_iter()
@@ -609,12 +614,16 @@ impl<R: Resolve> Session<R> {
                         (form::option_value(doc, o), label)
                     })
                     .collect();
-                // As written first; then forgiving case and spacing, when only one option is meant.
-                let exact = options.iter().find(|(v, l)| v == option || l == option);
-                let wanted = option.trim().to_lowercase();
+                // As written first; then forgiving case, when only one option is meant.
+                let exact = options.iter().find(|(v, l)| {
+                    v == option || l == option || one_line(v) == shown || one_line(l) == shown
+                });
+                let wanted = shown.to_lowercase();
                 let close: Vec<_> = options
                     .iter()
-                    .filter(|(v, l)| v.to_lowercase() == wanted || l.to_lowercase() == wanted)
+                    .filter(|(v, l)| {
+                        one_line(v).to_lowercase() == wanted || one_line(l).to_lowercase() == wanted
+                    })
                     .collect();
                 let value = exact
                     .or(match close.as_slice() {
@@ -1024,6 +1033,7 @@ impl<R: Resolve> Session<R> {
                 headers: vec![("Content-Type".into(), content_type)],
                 body,
                 only_to: carried.only_to.unwrap_or_default(),
+                cache: ekyuma_connect::CacheUse::Default,
             };
             req.headers
                 .push(("Origin".into(), origin_string(&page_origin)));

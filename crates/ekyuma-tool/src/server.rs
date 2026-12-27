@@ -65,7 +65,7 @@ fn with_dialogs(s: &mut Live, mut result: Value) -> Value {
     result
 }
 
-const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky or offline";
+const NOT_A_NETWORK: &str = "network is online, 3g, 2g, flaky, lossy or offline";
 
 /// A reply's result with what the run has cost its connection so far. Only a run that named its
 /// connection hears it, so one that never did sees the replies it always saw.
@@ -79,6 +79,24 @@ fn with_usage(s: &Live, mut result: Value) -> Value {
         result["network_ms"] = json!(used.network_ms);
     }
     result
+}
+
+/// What the run has spent.
+fn usage(s: &Live) -> Value {
+    let a = s.account();
+    let heaviest: Vec<Value> = a
+        .heaviest
+        .iter()
+        .map(|l| json!({ "url": l.url, "kb": l.bytes.div_ceil(1024), "times": l.times }))
+        .collect();
+    json!({
+        "network": a.usage.network.name(),
+        "data_kb": a.usage.data_kb,
+        "network_ms": a.usage.network_ms,
+        "requests": a.requests,
+        "from_cache": a.from_cache,
+        "heaviest": heaviest,
+    })
 }
 
 fn act_error(id: &Value, e: &ActError) -> String {
@@ -481,6 +499,7 @@ fn handle(
             },
             None => err(id, "bad_request", NOT_A_NETWORK),
         },
+        Op::Usage => ok(id, scrubbed(s, usage(s))),
         Op::Log { since } => {
             let events = s.events().events();
             let from = since.min(events.len());

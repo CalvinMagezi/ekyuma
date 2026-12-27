@@ -15,10 +15,12 @@ pub enum Network {
     TwoG,
     /// The speed of 3g, and every fourth request is lost before it is sent.
     Flaky,
+    /// The speed of 3g, and every fourth answer is lost after the server has the request.
+    Lossy,
     Offline,
 }
 
-/// Every fourth request on a flaky link is lost.
+/// Every fourth request on a flaky or lossy link is lost.
 const FLAKY_EVERY: u64 = 4;
 
 struct Speed {
@@ -29,7 +31,7 @@ struct Speed {
 }
 
 impl Network {
-    pub const NAMES: [&'static str; 5] = ["online", "3g", "2g", "flaky", "offline"];
+    pub const NAMES: [&'static str; 6] = ["online", "3g", "2g", "flaky", "lossy", "offline"];
 
     pub fn from_name(name: &str) -> Option<Self> {
         match name {
@@ -37,6 +39,7 @@ impl Network {
             "3g" => Some(Self::ThreeG),
             "2g" => Some(Self::TwoG),
             "flaky" => Some(Self::Flaky),
+            "lossy" => Some(Self::Lossy),
             "offline" => Some(Self::Offline),
             _ => None,
         }
@@ -48,6 +51,7 @@ impl Network {
             Self::ThreeG => "3g",
             Self::TwoG => "2g",
             Self::Flaky => "flaky",
+            Self::Lossy => "lossy",
             Self::Offline => "offline",
         }
     }
@@ -55,7 +59,7 @@ impl Network {
     // Chosen to be plainly bad, not measured from any carrier.
     fn speed(self) -> Option<Speed> {
         let (rtt_ms, down, up) = match self {
-            Self::ThreeG | Self::Flaky => (400, 50_000, 25_000),
+            Self::ThreeG | Self::Flaky | Self::Lossy => (400, 50_000, 25_000),
             Self::TwoG => (800, 12_500, 6_250),
             Self::Online | Self::Offline => return None,
         };
@@ -68,6 +72,8 @@ impl Network {
 pub enum LinkDown {
     Offline,
     Dropped,
+    /// The server had the request, and its answer never came.
+    Lost,
 }
 
 impl LinkDown {
@@ -76,6 +82,7 @@ impl LinkDown {
         match self {
             Self::Offline => "offline",
             Self::Dropped => "dropped",
+            Self::Lost => "answer_lost",
         }
     }
 }
@@ -87,6 +94,8 @@ pub struct Link {
     named: bool,
     /// Requests tried since the network was last set.
     tried: u64,
+    /// Answers awaited on a lossy link since the network was last set.
+    answers: u64,
     bytes: u64,
     sent: u64,
     /// What the slow links would have taken, in microseconds.
@@ -104,6 +113,7 @@ impl Link {
         self.named = true;
         self.network = network;
         self.tried = 0;
+        self.answers = 0;
     }
 
     /// Whether the connection was ever set.
@@ -127,6 +137,16 @@ impl Link {
             return Err(LinkDown::Dropped);
         }
         Ok(())
+    }
+
+    /// Ask once for each request whose answer is awaited: whether this one is lost. A preflight is
+    /// not asked about, or a link that lost every fourth answer could lose only preflights.
+    pub fn loses_answer(&mut self) -> bool {
+        if self.network != Network::Lossy {
+            return false;
+        }
+        self.answers += 1;
+        self.answers.is_multiple_of(FLAKY_EVERY)
     }
 
     pub fn sent(&mut self, n: u64) {
@@ -180,6 +200,19 @@ mod tests {
         link.begin().unwrap();
         link.set(Network::Flaky);
         assert_eq!(pattern(&mut link, 8), first);
+    }
+
+    #[test]
+    fn a_lossy_link_sends_everything_and_loses_every_fourth_answer() {
+        let mut link = Link::default();
+        link.set(Network::Lossy);
+        let lost: Vec<bool> = (0..8)
+            .map(|_| {
+                link.begin().unwrap();
+                link.loses_answer()
+            })
+            .collect();
+        assert_eq!(lost, [false, false, false, true, false, false, false, true]);
     }
 
     #[test]

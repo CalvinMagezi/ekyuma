@@ -4,10 +4,10 @@
 use std::collections::HashSet;
 
 use ekyuma_connect::{
-    Asker, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request, Tainting,
-    WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
+    Asker, CacheUse, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request,
+    Tainting, WebSocket, WsMessage, forbidden_header, upgrade_origin_url,
 };
-use ekyuma_core::{Event, EventLog};
+use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
@@ -457,7 +457,14 @@ impl<R: Resolve> SessionNet<'_, R> {
             headers,
             body,
             only_to: carried.only_to.unwrap_or_default(),
+            cache: match req.cache {
+                "no-store" => CacheUse::Skip,
+                _ if mode == Mode::Navigate => CacheUse::Document,
+                "no-cache" => CacheUse::Revalidate,
+                _ => CacheUse::Default,
+            },
         };
+        self.connector.set_site(&origin_string(&asker_origin));
         // A worker passing a page load on asks as whoever started the load did.
         let asking = match (mode, &self.initiator) {
             (Mode::Navigate, Some(from)) => Asking::page_load(from.clone()),
@@ -492,6 +499,12 @@ impl<R: Resolve> SessionNet<'_, R> {
             self.passwords_sent.push(status);
         }
         for st in &steps {
+            if st.cached {
+                self.log.push(Event::Cached {
+                    url: st.url.clone(),
+                });
+                continue;
+            }
             self.log.push(Event::Request {
                 method: st.method.to_owned(),
                 url: st.url.clone(),
@@ -634,6 +647,9 @@ fn refusal_code(e: &FetchError) -> Option<&'static str> {
 
 /// The most storage one run holds for all the origins it visits, in bytes.
 const MAX_ALL_STORAGE: usize = 64 * 1024 * 1024;
+
+/// The shortest a console line the runtime has cut can be.
+const LONG_LINE: usize = 200;
 
 /// Most sockets one page may hold open.
 const MAX_SOCKETS: usize = 8;
@@ -807,6 +823,8 @@ impl<R: Resolve> Session<R> {
         // The previous page's runtime goes before a new one starts.
         if let Some(mut old) = self.runtime.take() {
             self.keep_storage(&mut old);
+            drop(old);
+            ekyuma_script::collect_garbage();
         }
         self.sockets.clear(); // and its sockets, which close with it
         if !self.scripts_enabled {
@@ -860,7 +878,13 @@ impl<R: Resolve> Session<R> {
     }
 
     pub(super) fn console(&mut self, level: &str, text: &str) {
-        let text = self.scrub(text);
+        // The script runtime cuts a long line before it gets here, through anything in it.
+        let cut = text.chars().count() >= LONG_LINE;
+        let mut text = self.scrub(text);
+        if cut {
+            let secrets: Vec<_> = self.profiles.values().flat_map(Profile::secrets).collect();
+            text = scrub_cut(&secrets, &text, true);
+        }
         self.log.push(Event::Console {
             level: level.to_owned(),
             text,
