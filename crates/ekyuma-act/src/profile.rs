@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::Arc;
 
 use ekyuma_core::Secret;
 use ekyuma_net::{Origin, Refusal};
@@ -9,7 +10,7 @@ use ekyuma_net::{Origin, Refusal};
 pub struct Profile {
     name: String,
     origins: Vec<Origin>,
-    secrets: HashMap<String, Secret>,
+    secrets: HashMap<String, Arc<Secret>>,
 }
 
 #[derive(Debug)]
@@ -48,7 +49,7 @@ impl Profile {
     }
 
     pub fn with_secret(mut self, label: &str, secret: Secret) -> Self {
-        self.secrets.insert(label.to_owned(), secret);
+        self.secrets.insert(label.to_owned(), Arc::new(secret));
         self
     }
 
@@ -66,11 +67,19 @@ impl Profile {
     }
 
     pub(crate) fn secret(&self, label: &str) -> Option<&Secret> {
-        self.secrets.get(label)
+        self.secrets.get(label).map(Arc::as_ref)
+    }
+
+    /// A secret for the door to take out of answers once it has been sent. A user name is not one:
+    /// pages are meant to say who is signed in.
+    pub(crate) fn to_hide(&self, label: &str) -> Option<Arc<Secret>> {
+        (label != "user")
+            .then(|| self.secrets.get(label).cloned())
+            .flatten()
     }
 
     pub(crate) fn secrets(&self) -> impl Iterator<Item = &Secret> {
-        self.secrets.values()
+        self.secrets.values().map(Arc::as_ref)
     }
 }
 

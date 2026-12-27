@@ -11,9 +11,11 @@ mod cache;
 mod clock;
 mod connector;
 mod cors;
+mod echo;
 mod http;
 mod system_resolver;
 mod tape;
+mod text;
 mod tls;
 mod unpack;
 mod ws;
@@ -25,6 +27,7 @@ pub use connector::{
 pub use cors::{Asker, Blocked, Credentials, Mode, Tainting, forbidden_header};
 pub use system_resolver::SystemResolver;
 pub use tape::{Exchange, Tape};
+pub use text::decode;
 pub use ws::{
     MAX_MESSAGE as WS_MAX_MESSAGE, Message as WsMessage, WebSocket, accept_key as ws_accept_key,
     upgrade_origin_url,

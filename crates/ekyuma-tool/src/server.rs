@@ -1,7 +1,7 @@
 use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
 
-use ekyuma_act::{ActError, Outcome, Profile, Session};
+use ekyuma_act::{ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session};
 use ekyuma_connect::{Connector, FetchError, MonotonicClock, SystemResolver};
 use ekyuma_core::Secret;
 use ekyuma_net::{Door, Network, Policy};
@@ -81,6 +81,7 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::BadSize => "bad_size".to_owned(),
         ActError::RenderFailed => "render_failed".to_owned(),
         ActError::SecretInAddress => "secret_in_address".to_owned(),
+        ActError::SecretEchoed => "secret_echoed".to_owned(),
         ActError::NotASignIn => "not_a_sign_in".to_owned(),
         ActError::NoForm => "no_form".to_owned(),
         ActError::NoPasswordBox => "no_password_box".to_owned(),
@@ -88,6 +89,10 @@ fn act_error(id: &Value, e: &ActError) -> String {
         ActError::PageMoved => "page_moved".to_owned(),
         ActError::NotSent => "not_sent".to_owned(),
         ActError::Worker => "service_worker".to_owned(),
+        ActError::DownloadTooLarge => "download_too_large".to_owned(),
+        ActError::TooManyDownloads => "too_many_downloads".to_owned(),
+        ActError::DownloadFailed(_) => "download_failed".to_owned(),
+        ActError::NoDownload => "no_download".to_owned(),
     };
     // ActError's text is written here, never copied from a page.
     err(id, &code, &e.to_string())
@@ -186,7 +191,10 @@ pub fn serve_taped<R: BufRead, W: Write>(
                     output.flush()?;
                     return Ok(());
                 }
-                let reply = handle(&mut session, &id, req.op, &limits, tape.as_ref());
+                let mut reply = handle(&mut session, &id, req.op, &limits, tape.as_ref());
+                if let Some(s) = session.as_mut() {
+                    reply = with_downloads(s, reply);
+                }
                 // Written before the reply, so what a host was told of is in the file.
                 if let Some(tape) = &mut tape {
                     tape.write();
@@ -200,6 +208,24 @@ pub fn serve_taped<R: BufRead, W: Write>(
 }
 
 use std::io::Read;
+
+fn file(f: &DownloadInfo) -> Value {
+    json!({ "file": f.number, "name": f.name, "type": f.content_type, "bytes": f.bytes })
+}
+
+/// Tell the host of files kept during this request, whatever it was: a click, a script's own
+/// navigation or a wait can each bring one, and so can a request that then failed.
+fn with_downloads(s: &mut Live, reply: String) -> String {
+    let new = s.new_downloads();
+    if new.is_empty() {
+        return reply;
+    }
+    let Ok(mut value) = serde_json::from_str::<Value>(&reply) else {
+        return reply;
+    };
+    value["downloads"] = new.iter().map(file).collect();
+    value.to_string()
+}
 
 /// An event as it is answered: a page's address can repeat a login, so every string is scrubbed.
 fn scrubbed(s: &Live, v: Value) -> Value {
@@ -223,6 +249,7 @@ fn handle(
     if let Op::Init { policy, profiles } = op {
         let scripts = policy.scripts;
         let network_name = policy.network.clone();
+        let downloads = policy.downloads;
         if session.is_some() {
             return err(id, "already_initialized", "init was already sent");
         }
@@ -259,6 +286,9 @@ fn handle(
         if scripts {
             s.enable_scripts();
         }
+        if let Some(d) = downloads {
+            s.allow_downloads(DownloadLimits::new(d.max_bytes, d.max_files));
+        }
         if let Some(network) = network
             && let Err(e) = s.set_network(network)
         {
@@ -285,6 +315,16 @@ fn handle(
                     json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url }),
                 ),
             ),
+            Err(e) => act_error(id, &e),
+        },
+        Op::Download { file: number } => match s.download(number) {
+            Ok(got) => {
+                use base64::Engine as _;
+                let mut result = file(&got.info);
+                result["data"] = json!(base64::engine::general_purpose::STANDARD.encode(&got.data));
+                result["altered"] = json!(got.altered);
+                ok(id, result)
+            }
             Err(e) => act_error(id, &e),
         },
         Op::Open { url } => match s.open(&url) {

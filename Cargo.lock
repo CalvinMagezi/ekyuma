@@ -830,6 +830,7 @@ dependencies = [
  "ekyuma-render",
  "ekyuma-script",
  "ekyuma-snapshot",
+ "percent-encoding",
  "psl",
  "url",
 ]
@@ -838,7 +839,9 @@ dependencies = [
 name = "ekyuma-connect"
 version = "0.1.12"
 dependencies = [
+ "ekyuma-core",
  "ekyuma-net",
+ "encoding_rs",
  "flate2",
  "httparse",
  "rcgen",
@@ -878,6 +881,7 @@ dependencies = [
 name = "ekyuma-net"
 version = "0.1.12"
 dependencies = [
+ "ekyuma-core",
  "url",
 ]
 
@@ -895,6 +899,7 @@ dependencies = [
  "dejavu",
  "ekyuma-dom",
  "parley",
+ "pdf-substitute-fonts",
  "png",
  "stylo",
  "stylo_traits",
@@ -2038,6 +2043,12 @@ name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
+
+[[package]]
+name = "pdf-substitute-fonts"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ebd57ddc29d0a8de21411d115f02d3385955ddf4e23e3285c3c741ade420c7ef"
 
 [[package]]
 name = "pem"

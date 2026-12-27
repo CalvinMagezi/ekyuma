@@ -44,6 +44,13 @@ crypto library, and the operating system's windowing.
 - **Sandbox-friendly.** No GPU process, no helper processes: the engine runs under an operating-system
   sandbox with no network except the policy door.
 
+## Files
+
+A file (a PDF, a CSV export) is not a page. The engine does not parse or draw it: when the host asked for
+downloads it keeps the bytes, within a size limit, and hands them over by number. The engine writes
+nothing to disk, so no page can choose where a file lands. Reading a PDF is the host's job, in whatever
+sandbox it already uses for one.
+
 ## What it will not do
 
 Tabs, sync, extensions, a password manager, PDF, media, WebRTC, WebGL, printing, Windows builds,
