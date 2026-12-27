@@ -3,7 +3,7 @@
 //! says the same thing again in a way the engine does act on.
 
 use blitz_dom::node::SpecialElementData;
-use blitz_dom::{Node, NodeId};
+use blitz_dom::{Node, NodeId, local_name};
 use blitz_html::HtmlDocument;
 use style::properties::ComputedValues;
 use style::values::computed::LineClamp;
@@ -25,6 +25,13 @@ const NORMAL_LINE: f32 = 1.15;
 const FIELD_WIDTH: f32 = 177.0;
 const AREA_WIDTH: f32 = 176.0;
 const FIELD_FONT: f32 = 40.0 / 3.0;
+
+/// The arrow of a closed `select`, a small triangle pointing down. Drawn with a gradient, as a
+/// picture named this late would not be loaded.
+const ARROW: &str = "conic-gradient(from 315deg at 50% 100%, #222 90deg, transparent 90deg)";
+
+/// A blur this wide leaves no edge to speak of.
+const SOFT_BLUR: f32 = 16.0;
 
 /// Elements that are drawn as one piece already.
 const WHOLE: &[&str] = &[
@@ -57,6 +64,10 @@ pub(crate) fn adjust(doc: &mut HtmlDocument) {
         };
         clamp_lines(node, &styles, &mut change);
         field_width(doc, node, &styles, &mut change);
+        if tag == "select" {
+            arrow(element.attr(local_name!("multiple")), &styles, &mut change);
+        }
+        soften(node, &styles, &mut change);
         if !WHOLE.contains(&tag) && styles.get_box().display.to_css_string() == "inline" {
             box_inline(doc, node, &styles, &mut change);
         }
@@ -119,6 +130,49 @@ fn clamp_lines(node: &Node, styles: &ComputedValues, change: &mut Change) {
         ("flex-shrink", "0".to_owned()),
         ("box-sizing", "content-box".to_owned()),
         ("overflow", "hidden".to_owned()),
+    ]);
+}
+
+/// A closed `select` has an arrow, unless the page draws its own.
+fn arrow(multiple: Option<&str>, styles: &ComputedValues, change: &mut Change) {
+    let bare = styles
+        .get_background()
+        .background_image
+        .0
+        .iter()
+        .all(|image| image.to_css_string() == "none");
+    if multiple.is_some() || !bare || styles.get_box().appearance == Appearance::None {
+        return;
+    }
+    change.styles.extend([
+        ("background-image", ARROW.to_owned()),
+        ("background-repeat", "no-repeat".to_owned()),
+        ("background-size", "8px 4px".to_owned()),
+        ("background-position", "right 5px center".to_owned()),
+    ]);
+}
+
+/// The engine blurs nothing, so a soft glow behind a heading would be drawn as a hard shape. One
+/// with no text in it fades from its middle.
+fn soften(node: &Node, styles: &ComputedValues, change: &mut Change) {
+    let filter = styles.get_effects().filter.to_css_string();
+    let Some(radius) = filter
+        .split_once("blur(")
+        .and_then(|(_, rest)| rest.split_once("px"))
+        .and_then(|(radius, _)| radius.parse::<f32>().ok())
+    else {
+        return;
+    };
+    let colour = styles.get_background().background_color.to_css_string();
+    if radius < SOFT_BLUR || colour == "transparent" || !node.text_content().trim().is_empty() {
+        return;
+    }
+    change.styles.extend([
+        ("background-color", "transparent".to_owned()),
+        (
+            "background-image",
+            format!("radial-gradient(closest-side, {colour}, transparent)"),
+        ),
     ]);
 }
 

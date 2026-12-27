@@ -641,3 +641,32 @@ fn a_colour_field_shows_its_colour() {
     let (first, last) = columns(&s, red).expect("a swatch");
     assert!(last - first >= 30, "{first}..{last}");
 }
+
+#[test]
+fn a_select_has_one_arrow_and_none_where_the_page_draws_its_own() {
+    let dark = |style: &str| {
+        let s = shot(
+            &format!(
+                "<body style='margin:0'><select style='width:100px;height:30px;border:0;{style}'>\
+                 <option></option></select>"
+            ),
+            wide(),
+        );
+        columns(&s, |p| p[0] < 100)
+    };
+    let (first, _) = dark("").expect("an arrow");
+    assert!(first >= 80, "{first}");
+    assert_eq!(dark("appearance:none"), None);
+}
+
+#[test]
+fn a_blurred_shape_fades_out_rather_than_showing_its_edge() {
+    let s = shot(
+        "<body style='margin:0'><div style='width:100px;height:100px;border-radius:50px;\
+         background-color:#f00;filter:blur(40px)'></div>",
+        small(),
+    );
+    let [_, green, _] = at(&s, 8, 50);
+    assert!(green > 200, "the edge is still hard: {green}");
+    assert!(at(&s, 50, 50)[1] < 60);
+}

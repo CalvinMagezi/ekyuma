@@ -10,7 +10,8 @@
   radio the page styles with `appearance: none` gets no tick of ours. `text-overflow` cuts without
   its dots.
 - **Not drawn at all yet.** CSS counters inside `content`, more than one column, vertical writing,
-  `filter`, `border-image` and `accent-color`.
+  `filter`, `border-image` and `accent-color`. A wide blur on a plain coloured shape is stood in for
+  by a fade from its middle.
 - **Measured sizes** (`getBoundingClientRect`) do not get those adjustments.
 - **Fields** (`ekyuma-render/src/stand_ins.rs`). Much of a field is said again rather than drawn: a
   `placeholder` as grey text in the field, a date or time as plain text, a file field as a button
