@@ -10,6 +10,11 @@
   // made here, and only once a page is watching.
   const observers = [];
   let watching = false;
+  // What `custom.js` needs to hear of, once a page has defined an element of its own.
+  let custom = null;
+  // The fragments templates hold, and every shadow root made.
+  const inert = new WeakSet();
+  const roots = [];
   let clickFromPage;
   const CHANGES = { __proto__: null, append: 1, insert: 1, detach: 1, setattr: 1, rmattr: 1, setdata: 1, settext: 1, setinner: 1 };
   const N = (op, ...a) => (watching && CHANGES[op] ? mutate(op, a) : ek(op, ...a));
@@ -267,7 +272,11 @@ class EventTarget {
     remove() { N('detach', this.__id); }
     contains(o) { for (let n = o; n; n = n.parentNode) if (n === this) return true; return false; }
     hasChildNodes() { return this.firstChild !== null; }
-    cloneNode(deep) { return wrap(N('clone', this.__id, !!deep)); }
+    cloneNode(deep) {
+      const copy = wrap(N('clone', this.__id, !!deep));
+      // A copy of what a template holds stays as it is until it is put into the page.
+      return custom && !inert.has(this.getRootNode()) ? upgraded(copy) : copy;
+    }
     getRootNode(o) { let n = this; while (n.parentNode || (o && o.composed && n.__host)) n = n.parentNode || n.__host; return n; }
     append(...xs) { for (const x of xs) this.appendChild(typeof x === 'object' ? x : document.createTextNode(String(x))); }
     prepend(...xs) { const f = this.firstChild; for (const x of xs) this.insertBefore(typeof x === 'object' ? x : document.createTextNode(String(x)), f); }
@@ -410,7 +419,17 @@ class EventTarget {
     set innerText(v) { this.textContent = v; }
     matches(s) { return N('matches', this.__id, String(s)); }
     closest(s) { return wrap(N('closest', this.__id, String(s))); }
-    click() { if (this.disabled) return; if (!clickFromPage(this.__id) && !resends(this)) N('defaultclick', this.__id); }
+    click() {
+      if (this.disabled) return;
+      if (clickFromPage(this.__id) || resends(this)) return;
+      // The form is noted now: a library sends one by clicking a button it takes out again at once.
+      let form = null;
+      if ((this.localName === 'button' || this.localName === 'input') && this.isConnected) {
+        const own = this.getAttribute('form');
+        form = own === null ? this.closest('form') : this.getRootNode().querySelector('form[id="' + g.CSS.escape(own) + '"]');
+      }
+      N('defaultclick', this.__id, form ? form.__id : -1);
+    }
     focus() {}
     blur() {}
     scrollIntoView() {}
@@ -442,7 +461,21 @@ class EventTarget {
     });
   }
   Object.defineProperty(Element.prototype, 'text', { get() { return this.textContent; }, set(v) { this.textContent = v; }, configurable: true });
-  class HTMLElement extends Element {}
+  // Only a custom element's class may construct one, through its `super()`.
+  class HTMLElement extends Element {
+    constructor() {
+      const made = custom && custom.construct(new.target);
+      if (!made) throw new TypeError('Illegal constructor');
+      return made;
+    }
+  }
+  const upgraded = (node) => { if (custom) custom.walk(node, custom.upgrade); return node; };
+  // A form is valid unless one of the custom elements in it has said it is not.
+  const allValid = (form) => {
+    const wrong = custom ? custom.invalid(form) : [];
+    for (const element of wrong) element.dispatchEvent(new g.Event('invalid', { cancelable: true }));
+    return wrong.length === 0;
+  };
   class Document extends Node {
     get documentElement() { return wrap(N('qs', 0, 'html', true)[0] ?? -1); }
     get head() { return wrap(N('qs', 0, 'head', true)[0] ?? -1); }
@@ -457,13 +490,13 @@ class EventTarget {
     get defaultView() { return g; }
     get activeElement() { return this.body; }
     get currentScript() { return currentScript; }
-    createElement(t) { return wrap(N('create', String(t))); }
+    createElement(t) { return upgraded(wrap(N('create', String(t)))); }
     createElementNS(ns, t) {
       const name = String(t).replace(/^.*:/, '');
       const at = NAMESPACES.indexOf(ns === null || ns === undefined ? null : String(ns));
-      return at === 2 || at === 3 ? wrap(N('createns', name, at)) : wrap(N('create', name));
+      return at === 2 || at === 3 ? wrap(N('createns', name, at)) : upgraded(wrap(N('create', name)));
     }
-    importNode(n, deep) { return n.cloneNode(!!deep); }
+    importNode(n, deep) { return upgraded(n.cloneNode(!!deep)); }
     adoptNode(n) { return n; }
     elementFromPoint() { return null; }
     createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t.content; } }; }
@@ -544,6 +577,7 @@ class EventTarget {
       }
     }
     for (const r of records) offer(r);
+    if (custom) custom.changes(records, op === 'setinner');
     return result;
   }
 
@@ -624,13 +658,13 @@ class EventTarget {
       this.__records.length = 0;
       const i = observers.indexOf(this);
       if (i >= 0) observers.splice(i, 1);
-      watching = observers.length > 0;
+      watching = observers.length > 0 || custom !== null;
     }
     takeRecords() { return this.__records.splice(0); }
   }
 
   // What is inside a `<template>` is a fragment of its own, not the element's children.
-  const contentOf = { get() { return wrap(N('content', this.__id)); }, configurable: true };
+  const contentOf = { get() { const held = wrap(N('content', this.__id)); inert.add(held); return held; }, configurable: true };
   const TAG_CLASS = { __proto__: null };
   const tagClasses = {};
   for (const [cls, tags] of Object.entries({
@@ -684,6 +718,7 @@ class EventTarget {
       for (const [name, value] of Object.entries({ __id: id, __host: this, __mode: mode })) Object.defineProperty(root, name, { value });
       cache.set(id, root);
       shadows.set(this, root);
+      roots.push(root);
       return root;
     },
   });
@@ -707,11 +742,13 @@ class EventTarget {
     readAsText(b) { this.result = b.__t; Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
     readAsDataURL(b) { this.result = 'data:' + (b.type || 'application/octet-stream') + ';base64,' + g.btoa(b.__t); Promise.resolve().then(() => { if (this.onload) this.onload({ target: this }); this.dispatchEvent(new Event('load')); }); }
   }
+  let building = new WeakSet();
   class FormData {
     constructor(form, submitter) {
       this.__e = [];
       if (form === undefined) return;
       if (!form || form.localName !== 'form') throw new TypeError('FormData takes a form');
+      if (building.has(form)) throw new g.DOMException('The form is being read already', 'InvalidStateError');
       for (const el of form.elements) {
         const n = el.getAttribute('name');
         if (!n || el.disabled || el.localName === 'fieldset' || el.localName === 'output' || el.localName === 'object') continue;
@@ -722,6 +759,12 @@ class EventTarget {
         if (el.localName === 'select') { for (const o of el.selectedOptions) this.__e.push([n, o.value]); continue; }
         this.__e.push([n, el.value]);
       }
+      if (custom) custom.formValues(form, this);
+      // Listeners may add what the form's own fields do not hold.
+      const ev = new g.Event('formdata', { bubbles: true });
+      Object.defineProperty(ev, 'formData', { value: this });
+      building.add(form);
+      try { form.dispatchEvent(ev); } finally { building.delete(form); }
     }
     append(k, v) { this.__e.push([String(k), v]); }
     set(k, v) { this.delete(k); this.append(k, v); }
@@ -1055,7 +1098,7 @@ class EventTarget {
   {
     const scroll = new WeakMap();
     const sc = (el) => { let m = scroll.get(el); if (!m) scroll.set(el, (m = { x: 0, y: 0 })); return m; };
-    const def = (proto, name, desc) => { if (!Object.getOwnPropertyDescriptor(proto, name)) Object.defineProperty(proto, name, { configurable: true, ...desc }); };
+    const def = (proto, name, desc) => { if (!Object.getOwnPropertyDescriptor(proto, name)) Object.defineProperty(proto, name, { configurable: true, ...('value' in desc ? { writable: true } : {}), ...desc }); };
     const E = Element.prototype;
     const num = (v) => (Number.isFinite(+v) ? +v : 0);
     def(E, 'scrollTop', { get() { return sc(this).y; }, set(v) { sc(this).y = Math.max(0, num(v)); } });
@@ -1121,11 +1164,21 @@ class EventTarget {
       def(ta, 'cols', { get() { return num(this.getAttribute('cols')) || 20; }, set(v) { this.setAttribute('cols', String(v)); } });
       def(ta, 'textLength', { get() { return len(this); } });
     }
+    for (const name of ['HTMLButtonElement', 'HTMLSelectElement', 'HTMLFieldSetElement', 'HTMLOutputElement']) {
+      const proto = g[name] && g[name].prototype;
+      if (!proto) continue;
+      def(proto, 'checkValidity', { value() { return true; } });
+      def(proto, 'reportValidity', { value() { return true; } });
+      def(proto, 'setCustomValidity', { value() {} });
+      def(proto, 'validity', { get() { return { valid: true, valueMissing: false, typeMismatch: false, patternMismatch: false, tooLong: false, tooShort: false, rangeUnderflow: false, rangeOverflow: false, stepMismatch: false, badInput: false, customError: false }; } });
+      def(proto, 'validationMessage', { get() { return ''; } });
+      def(proto, 'willValidate', { get() { return !this.disabled; } });
+    }
     const form = g.HTMLFormElement && g.HTMLFormElement.prototype;
     if (form) {
       def(form, 'encType', { get() { return this.getAttribute('enctype') || 'application/x-www-form-urlencoded'; } });
-      def(form, 'checkValidity', { value() { return true; } });
-      def(form, 'reportValidity', { value() { return true; } });
+      def(form, 'checkValidity', { value() { return allValid(this); } });
+      def(form, 'reportValidity', { value() { return allValid(this); } });
       def(form, 'requestSubmit', { value(submitter) { if (firing.has(this.__id)) return; const ev = new Event('submit', { bubbles: true, cancelable: true }); if (submitter) ev.submitter = submitter; if (!tell(this, ev)) this.submit(); } });
     }
 
@@ -1805,7 +1858,7 @@ class EventTarget {
         // As in a browser, a switched-off control hears nothing.
         const field = el.closest && el.closest('button, input, select, textarea');
         if (field && field.hasAttribute('disabled')) return false;
-        const ev = new MouseEvent('click', { bubbles: true, cancelable: true });
+        const ev = new MouseEvent('click', { bubbles: true, cancelable: true, composed: true });
         ev.isTrusted = true;
         el.dispatchEvent(ev);
         // A summary opens and shuts its details.
@@ -1827,7 +1880,7 @@ class EventTarget {
       },
       fireInput(id) {
         const el = wrap(id);
-        const ev = new InputEvent('input', { bubbles: true });
+        const ev = new InputEvent('input', { bubbles: true, composed: true });
         el.dispatchEvent(ev);
         el.dispatchEvent(new Event('change', { bubbles: true }));
       },
@@ -1861,7 +1914,11 @@ class EventTarget {
   // stopped script took down with it. Not spread: that would go through the page's array iterator.
   for (const key of Object.keys(api)) {
     const call = api[key];
-    api[key] = function () { rounds = 0; total = 0; delivering = false; return applyOf(call, api, arguments); };
+    api[key] = function () {
+      rounds = 0; total = 0; delivering = false; building = new WeakSet();
+      if (custom) custom.reset();
+      return applyOf(call, api, arguments);
+    };
   }
   // Which elements are listened to for a press, as their numbers: by `addEventListener`, by an
   // `onclick` property, or by what React rendered them with. React listens at the root for all of
@@ -1898,7 +1955,7 @@ class EventTarget {
   });
   Object.defineProperty(g, '__ek', { value: api });
   g.isSecureContext = ek('secure');
-  Object.defineProperty(g, '__domBridge', { configurable: true, value: { N, wrap, TAG_CLASS, tagClasses, setActivation: (f) => { activation = f; } } });
+  Object.defineProperty(g, '__domBridge', { configurable: true, value: { N, wrap, TAG_CLASS, tagClasses, setActivation: (f) => { activation = f; }, say, roots, shadowOf: (el) => shadows.get(el) || null, setCustom: (c) => { custom = c; watching = true; } } });
   // What the files run straight after this one need from the host. Each takes what it needs, and
   // the last removes these before any page script runs.
   Object.defineProperty(g, '__hostBridge', {

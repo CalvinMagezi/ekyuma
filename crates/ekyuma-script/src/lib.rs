@@ -40,6 +40,7 @@ const SHIM: &str = include_str!("shim.js");
 const ELEMENTS: &str = include_str!("elements.js");
 const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
+const CUSTOM: &str = include_str!("custom.js");
 const CSSOM: &str = include_str!("cssom.js");
 const CLONE: &str = include_str!("clone.js");
 /// Not run with the others: see `clone.js`.
@@ -264,7 +265,7 @@ pub struct Report {
     /// What the page did to its history, in order.
     pub history: Vec<HistoryOp>,
     /// Clicks the page made with `element.click()` that no listener cancelled.
-    pub clicks: Vec<NodeId>,
+    pub clicks: Vec<(NodeId, Option<NodeId>)>,
     /// Forms the page submitted with `form.submit()`.
     pub submits: Vec<NodeId>,
     /// Timers that fired.
@@ -570,6 +571,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ELEMENTS)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TREE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(STREAMS)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(CUSTOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
