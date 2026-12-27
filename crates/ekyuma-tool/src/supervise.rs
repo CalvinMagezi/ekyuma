@@ -209,6 +209,12 @@ impl Lane {
         }
     }
 
+    fn holds_over(&self, most_mb: Option<u64>) -> bool {
+        most_mb
+            .zip(resident_mb(self.child.id()))
+            .is_some_and(|(most, mb)| mb > most)
+    }
+
     fn ask(&mut self, line: &[u8], wait: Duration, most_mb: Option<u64>) -> Answer {
         // A lane that has gone shows as a closed reply pipe.
         if let Some(stdin) = &mut self.stdin {
@@ -219,12 +225,14 @@ impl Lane {
             let left = until.saturating_duration_since(Instant::now());
             let step = most_mb.map_or(left, |_| left.min(LOOK_EVERY));
             match self.replies.recv_timeout(step) {
+                // Looked at with the answer too, or a page that takes a little with every quick
+                // request would never be looked at.
+                Ok(_) if self.holds_over(most_mb) => return Answer::Large,
                 Ok(reply) => return Answer::Reply(reply),
                 Err(RecvTimeoutError::Disconnected) => return Answer::Gone,
                 Err(RecvTimeoutError::Timeout) => {}
             }
-            let held = most_mb.zip(resident_mb(self.child.id()));
-            if held.is_some_and(|(most, mb)| mb > most) {
+            if self.holds_over(most_mb) {
                 return Answer::Large;
             }
             if Instant::now() >= until {

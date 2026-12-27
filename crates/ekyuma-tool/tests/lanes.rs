@@ -82,6 +82,7 @@ fn site() -> String {
                 Some("/hang") => "<script>/(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
                 // Takes memory and keeps it, long enough to be looked at.
                 Some("/hoard") => "<script>var s = 'x'; for (var i = 0; i < 28; i++) s += s; s.charCodeAt(0); /(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
+                Some("/keep") => "<script>var s = 'x'; for (var i = 0; i < 28; i++) s += s; s.charCodeAt(0);</script>".to_owned(),
                 Some("/memory") => "<script>'x'.repeat(2 ** 31)</script>".to_owned(),
                 Some("/deep") => format!(
                     "<script>var x = {}1{};</script>",
@@ -138,9 +139,12 @@ fn a_page_that_holds_too_much_memory_is_stopped() {
     let base = site();
     let mut w = Worker::start(&["--max-resident-mb", "200"]);
     w.init(&base);
-    let r = w.open(&format!("{base}/hoard"));
-    assert_refused(&r, "page_crashed", "memory");
-    w.assert_works(&base);
+    // One that never answers, and one that answers at once and keeps what it took.
+    for page in ["/hoard", "/keep"] {
+        let r = w.open(&format!("{base}{page}"));
+        assert_refused(&r, "page_crashed", "memory");
+        w.assert_works(&base);
+    }
 }
 
 #[test]
