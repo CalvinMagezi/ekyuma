@@ -452,3 +452,28 @@ fn one_page(body: String) -> String {
     });
     format!("http://127.0.0.1:{port}")
 }
+
+#[test]
+fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
+    let base = one_page(
+        "<input type=checkbox aria-label=Agree onclick=\"return confirm('Sure?')\">".to_owned(),
+    );
+    let mut w = Worker::start(&[]);
+    let started = w.call(json!({"id": 0, "op": "init",
+        "policy": {"scope": "listed", "allow_private": [base], "scripts": true}}));
+    assert_eq!(started["ok"], true, "{started}");
+    w.call(json!({"id": 1, "op": "open", "url": format!("{base}/")}));
+    let snap = w.text("snapshot");
+    let agree = reference(&snap, "checkbox \"Agree\"");
+    let check = json!({"type": "check", "reference": agree, "checked": true});
+    let refused = w.call(json!({"id": 2, "op": "act", "action": check}));
+    assert_eq!(refused["error"]["code"], "not_applicable", "{refused}");
+    assert_eq!(
+        refused["error"]["dialogs"][0],
+        json!({"kind": "confirm", "message": "Sure?", "answered": "no"}),
+        "{refused}"
+    );
+    let done = w.call(json!({"id": 3, "op": "act", "action": check, "accept_dialogs": true}));
+    assert_eq!(done["result"]["dialogs"][0]["answered"], "yes", "{done}");
+    w.finish();
+}

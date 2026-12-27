@@ -48,7 +48,7 @@ pub enum Action {
         reference: String,
         files: Vec<String>,
     },
-    /// Only `Enter` is supported, which submits the field's form.
+    /// One key: a name such as `Enter` or `Escape`, or a single character.
     Press {
         reference: String,
         key: String,
@@ -67,6 +67,21 @@ pub struct Outcome {
     pub url: String,
 }
 
+/// A pop-up the page showed with `alert`, `confirm` or `prompt`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dialog {
+    pub kind: &'static str,
+    /// Page text, with secrets scrubbed out.
+    pub message: String,
+    /// Whether it was answered yes. Always false for an alert, which asks nothing.
+    pub accepted: bool,
+}
+
+/// Pop-ups kept until the caller asks, and how much of each is passed on after scrubbing.
+const MAX_DIALOGS: usize = 10;
+const DIALOG_CHARS: usize = 300;
+const RADIO_OFF: &str = "a radio cannot be unchecked; check another one in its group";
+
 #[derive(Debug)]
 pub enum ActError {
     NoPage,
@@ -77,6 +92,8 @@ pub enum ActError {
     /// The page needs something this engine does not do yet (scripts, file upload, multipart).
     Unsupported(&'static str),
     Disabled,
+    /// The field does not take what was typed. Says the form it takes.
+    BadValue(&'static str),
     UnknownProfile,
     UnknownSecret,
     UnknownOption,
@@ -133,14 +150,19 @@ impl fmt::Display for ActError {
             ActError::Load(e) => write!(f, "{e}"),
             ActError::NotApplicable(m) => write!(f, "not applicable: {m}"),
             ActError::Unsupported(m) => write!(f, "not supported yet: {m}"),
-            ActError::Disabled => f.write_str("the control is disabled"),
+            ActError::Disabled => f.write_str(
+                "the control is disabled; the page may want another field or box filled first",
+            ),
+            ActError::BadValue(m) => write!(f, "the field does not take that: {m}"),
             ActError::UnknownProfile => f.write_str("no such profile"),
             ActError::UnknownSecret => f.write_str("the profile has no such secret"),
-            ActError::UnknownOption => f.write_str("the select has no such option"),
+            ActError::UnknownOption => f.write_str(
+                "the select has no such option; use one of the options the snapshot lists",
+            ),
             ActError::SecretOrigin => {
                 f.write_str("the profile does not allow its secrets on this origin")
             }
-            ActError::NoHistory => f.write_str("nothing to go back to"),
+            ActError::NoHistory => f.write_str("nothing to go back to; open a url instead"),
             ActError::SecretVisible => {
                 f.write_str("the page shows a secret that cannot be blanked, so no picture is made")
             }
@@ -166,7 +188,7 @@ impl fmt::Display for ActError {
                 "this login was sent three times without getting in, so it is not tried again",
             ),
             ActError::PageMoved => {
-                f.write_str("the page moved while the login was being typed: look at the page")
+                f.write_str("the page moved while the field was being typed into: look at the page")
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
@@ -195,6 +217,7 @@ mod branch;
 pub use branch::Allowance;
 mod downloads;
 mod history;
+mod keys;
 mod picture;
 mod scripts;
 pub(crate) use scripts::EPOCH_BASE_MS;
@@ -236,6 +259,9 @@ pub struct Session<R: Resolve> {
     page: Option<Page>,
     epoch: u32,
     typed: HashMap<NodeId, Value>,
+    /// Pop-ups shown since the caller last asked, and whether it said to answer them yes.
+    dialogs: Vec<Dialog>,
+    accept_dialogs: bool,
     secret_fields: HashMap<NodeId, (String, String)>,
     history: history::History,
     previous: Option<Snapshot>,
@@ -302,6 +328,8 @@ impl<R: Resolve> Session<R> {
             page: None,
             epoch: 0,
             typed: HashMap::new(),
+            dialogs: Vec::new(),
+            accept_dialogs: false,
             secret_fields: HashMap::new(),
             history: history::History::default(),
             previous: None,
@@ -395,6 +423,17 @@ impl<R: Resolve> Session<R> {
     }
 
     /// `text` with every known secret blanked out. For anything a caller will read.
+    /// Answer the page's `confirm` and `prompt` with yes until this is called again. They are
+    /// answered no otherwise, so nothing a pop-up guards happens unless the caller asked for it.
+    pub fn set_accept_dialogs(&mut self, accept: bool) {
+        self.accept_dialogs = accept;
+    }
+
+    /// The pop-ups shown since the last call.
+    pub fn take_dialogs(&mut self) -> Vec<Dialog> {
+        std::mem::take(&mut self.dialogs)
+    }
+
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());
@@ -554,7 +593,11 @@ impl<R: Resolve> Session<R> {
             Action::Fill { reference, text } => {
                 let id = self.resolve(reference)?;
                 self.require_text_field(id)?;
+                self.require_shape(id, text)?;
                 self.log_action("fill", reference);
+                if self.focus_field(id)? {
+                    return Err(ActError::PageMoved);
+                }
                 self.secret_fields.remove(&id);
                 self.typed.insert(id, Value::Text(text.clone()));
                 let navigated = self.script_changed(id)?;
@@ -574,29 +617,50 @@ impl<R: Resolve> Session<R> {
                 let page = self.page.as_ref().ok_or(ActError::NoPage)?;
                 let doc = &page.document;
                 if doc.tag(id) != Some("select") {
-                    return Err(ActError::NotApplicable("only a select has options"));
+                    return Err(ActError::NotApplicable(
+                        "only a select has options; click this, then click the choice it shows",
+                    ));
                 }
                 if is_disabled(doc, id) {
                     return Err(ActError::Disabled);
                 }
                 // The snapshot shows an option without what cannot be seen, so it is matched so.
                 let shown = one_line(option);
-                let value = doc
+                let options: Vec<(String, String)> = doc
                     .descendants(id)
                     .into_iter()
                     .filter(|o| doc.tag(*o) == Some("option"))
-                    .find(|o| {
-                        let v = form::option_value(doc, *o);
+                    .map(|o| {
                         let label = doc
-                            .text_content(*o)
+                            .text_content(o)
                             .split_whitespace()
                             .collect::<Vec<_>>()
                             .join(" ");
-                        one_line(&v) == shown || one_line(&label) == shown
+                        (form::option_value(doc, o), label)
                     })
-                    .map(|o| form::option_value(doc, o))
+                    .collect();
+                // As written first; then forgiving case, when only one option is meant.
+                let exact = options.iter().find(|(v, l)| {
+                    v == option || l == option || one_line(v) == shown || one_line(l) == shown
+                });
+                let wanted = shown.to_lowercase();
+                let close: Vec<_> = options
+                    .iter()
+                    .filter(|(v, l)| {
+                        one_line(v).to_lowercase() == wanted || one_line(l).to_lowercase() == wanted
+                    })
+                    .collect();
+                let value = exact
+                    .or(match close.as_slice() {
+                        [one] => Some(*one),
+                        _ => None,
+                    })
+                    .map(|(v, _)| v.clone())
                     .ok_or(ActError::UnknownOption)?;
                 self.log_action("select", reference);
+                if self.focus_field(id)? {
+                    return Err(ActError::PageMoved);
+                }
                 self.typed.insert(id, Value::Text(value));
                 let navigated = self.script_changed(id)?;
                 Ok(self.outcome(navigated))
@@ -604,17 +668,7 @@ impl<R: Resolve> Session<R> {
             Action::Check { reference, checked } => {
                 let id = self.resolve(reference)?;
                 self.log_action("check", reference);
-                if self.runtime.is_none() {
-                    self.set_checked(id, *checked)?;
-                    return Ok(self.outcome(false));
-                }
-                // A running page hears a click, as when a person ticks the box.
-                self.check_tickable(id, *checked)?;
-                let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
-                if form::is_checked(doc, id, &self.typed) == *checked {
-                    return Ok(self.outcome(false));
-                }
-                self.click(id)
+                self.check(id, *checked)
             }
             Action::Attach { reference, files } => {
                 let id = self.resolve(reference)?;
@@ -623,15 +677,12 @@ impl<R: Resolve> Session<R> {
             }
             Action::Press { reference, key } => {
                 let id = self.resolve(reference)?;
-                if !key.eq_ignore_ascii_case("enter") {
-                    return Err(ActError::Unsupported("keys other than Enter"));
-                }
+                let key = keys::name(key).ok_or(ActError::Unsupported(
+                    "that key; use Enter, Escape, Space, Tab, Backspace, Delete, an arrow, Home, \
+                     End, PageUp, PageDown or one character",
+                ))?;
                 self.log_action("press", reference);
-                let page = self.page.as_ref().ok_or(ActError::NoPage)?;
-                let form = form::owner(&page.document, id)
-                    .ok_or(ActError::NotApplicable("the field is not in a form"))?;
-                let button = form::default_button(&page.document, form);
-                self.request_submit(form, button)
+                self.press(id, &key)
             }
             Action::Submit { reference } => {
                 let id = self.resolve(reference)?;
@@ -658,6 +709,10 @@ impl<R: Resolve> Session<R> {
         shown: &str,
     ) -> Result<bool, ActError> {
         self.require_text_field(id)?;
+        // Before the origin is checked, so the check is of the page the secret is typed into.
+        if self.focus_field(id)? {
+            return Err(ActError::PageMoved);
+        }
         let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::SecretOrigin)?;
         let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
         if p.secret(secret).is_none() {
@@ -702,7 +757,9 @@ impl<R: Resolve> Session<R> {
                         | "color"
                 ));
         if !ok {
-            return Err(ActError::NotApplicable("not a text field"));
+            return Err(ActError::NotApplicable(
+                "not a text field; use click, check or select for it",
+            ));
         }
         if is_disabled(doc, id) || e.has_attr("readonly") {
             return Err(ActError::Disabled);
@@ -720,15 +777,15 @@ impl<R: Resolve> Session<R> {
             .map(str::to_ascii_lowercase)
             .unwrap_or_default();
         if !e.is_html("input") || !matches!(ty.as_str(), "checkbox" | "radio") {
-            return Err(ActError::NotApplicable("not a checkbox or radio"));
+            return Err(ActError::NotApplicable(
+                "not a checkbox or radio; use click for it",
+            ));
         }
         if is_disabled(doc, id) {
             return Err(ActError::Disabled);
         }
         if ty == "radio" && !checked {
-            return Err(ActError::NotApplicable(
-                "a radio cannot be unchecked directly",
-            ));
+            return Err(ActError::NotApplicable(RADIO_OFF));
         }
         Ok(())
     }
@@ -865,7 +922,9 @@ impl<R: Resolve> Session<R> {
                 Ok(self.outcome(false))
             }
             "button" => Err(ActError::Unsupported("a button that runs page scripts")),
-            _ => Err(ActError::NotApplicable("nothing to click here")),
+            _ => Err(ActError::NotApplicable(
+                "nothing happens when this is clicked; pick another reference from the snapshot",
+            )),
         }
     }
 
@@ -887,6 +946,18 @@ impl<R: Resolve> Session<R> {
                 .or_else(|| doc.attr(form, fallback))
                 .map(str::to_owned)
         };
+        // Sending a dialog's own form shuts the dialog and goes nowhere. With scripts on the
+        // page was already told, and this is not reached.
+        if attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+            let mut at = doc.parent(form);
+            while let Some(n) = at.filter(|n| doc.tag(*n) != Some("dialog")) {
+                at = doc.parent(n);
+            }
+            if let (Some(dialog), Some(page)) = (at, self.page.as_mut()) {
+                page.document.remove_attr(dialog, "open");
+            }
+            return Ok(self.outcome(false));
+        }
         let enctype = attr("formenctype", "enctype")
             .unwrap_or_default()
             .to_ascii_lowercase();

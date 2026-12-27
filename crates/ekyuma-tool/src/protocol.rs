@@ -53,6 +53,10 @@ pub enum Op {
     },
     Act {
         action: ActionSpec,
+        /// Answer yes to any `confirm` or `prompt` this action brings up. They are answered no
+        /// otherwise, and the reply lists them.
+        #[serde(default)]
+        accept_dialogs: bool,
     },
     /// Wait up to `ms` (at most 30,000) of real time for the page to do something by itself: a
     /// message on a WebSocket, a timer, a navigation. Answers at once when nothing could happen.
