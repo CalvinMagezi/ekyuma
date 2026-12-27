@@ -36,3 +36,7 @@ finishes. Past that only the lane's CPU cap stops a slow one, and it is off unle
 `--max-cpu-secs`. Sheets
 count against the run's requests and data, as in a browser. A page whose styles crash the engine now
 does so at `snapshot`, not only at `screenshot`.
+
+`getComputedStyle` knows what layout found, the element's own `style` and initial values. A value
+that only a stylesheet sets (other than `display`, `visibility` and `position`) reads as the initial
+one, and only `margin` and `padding` shorthands are taken apart.

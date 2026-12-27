@@ -28,7 +28,7 @@ fn an_animation_library_can_ask_about_styles() {
          const c = getComputedStyle(d); say(c.opacity, c.transform, c.getPropertyValue('z-index'), 'transform' in c);\
          d.style.setProperty('opacity', ''); say(JSON.stringify(d.getAttribute('style')));",
     );
-    assert_eq!(said, "true false false;0.5 none auto true;null;");
+    assert_eq!(said, "true true false;0.5 none auto true;null;");
 }
 
 #[test]
@@ -41,5 +41,34 @@ fn a_web_object_says_what_it_is() {
     assert_eq!(
         said,
         "HTMLDivElement HTMLDocument Window FormData URLSearchParams Blob CSSStyleDeclaration Object Array;"
+    );
+}
+
+#[test]
+fn a_function_in_a_block_of_strict_code_stays_in_the_block() {
+    let said = says(
+        "",
+        "(() => { 'use strict';\
+           function o() { return 'big'; }\
+           function a(e) { if (e) { function o() { return 'inner'; } return o(); } return o(); }\
+           say(a(0), a(1)); })();\
+         const e = () => 'outer'; class A { m() { if (0) { function e() {} } return e(); } }\
+         say(new A().m());\
+         function loose() { if (1) { function seen() { return 'seen'; } } return seen(); } say(loose());",
+    );
+    assert_eq!(said, "big inner;outer;seen;");
+}
+
+#[test]
+fn computed_style_is_still_an_ordinary_object_to_ask() {
+    let said = says(
+        "<div id=d style='margin: 1px 2px; opacity: .2 !important'></div>",
+        "const c = getComputedStyle($('d'));\
+         say(c.marginTop, c.marginLeft, c.opacity, c.hasOwnProperty('nonsense'), c.nonsense, String(c));\
+         try { getComputedStyle(null); } catch (e) { say(e.name); }",
+    );
+    assert_eq!(
+        said,
+        "1px 2px .2 false  [object CSSStyleDeclaration];TypeError;"
     );
 }

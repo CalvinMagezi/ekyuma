@@ -71,6 +71,8 @@
   g.ExtendableEvent = ExtendableEvent;
   g.FetchEvent = FetchEvent;
   g.ServiceWorkerGlobalScope = class ServiceWorkerGlobalScope {};
+  // The page's names are on the worker too, but it is not a window and should not say so.
+  Object.defineProperty(g, Symbol.toStringTag, { value: 'ServiceWorkerGlobalScope', configurable: true });
   g.oninstall = g.onactivate = g.onfetch = g.onmessage = null;
 
   function dispatch(ev) {

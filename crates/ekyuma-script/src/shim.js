@@ -319,7 +319,10 @@ class EventTarget {
     'perspective': 'none', 'pointer-events': 'auto', 'position': '', 'right': 'auto', 'rotate': 'none', 'row-gap': 'normal', 'scale': 'none', 'scroll-behavior': 'auto', 'scroll-snap-type': 'none', 'text-align': 'start', 'text-decoration': '', 'text-overflow': 'clip', 'text-transform': 'none', 'top': 'auto', 'touch-action': 'auto', 'transform': 'none', 'transform-origin': '50% 50% 0px', 'transform-style': 'flat',
     'transition': 'all', 'transition-delay': '0s', 'transition-duration': '0s', 'translate': 'none', 'user-select': 'auto', 'vertical-align': 'baseline', 'visibility': '', 'white-space': 'normal', 'width': 'auto', 'will-change': 'auto', 'word-break': 'normal', 'z-index': 'auto', 'zoom': '1',
   };
-  const isProperty = (k) => typeof k === 'string' && (k === 'cssFloat' || Object.prototype.hasOwnProperty.call(INITIAL, kebab(k)));
+  // Properties with no one initial value worth answering with, which `in` must still know.
+  const MORE = new Set(('animation-timing-function aspect-ratio backdrop-filter backface-visibility background-clip border-bottom-left-radius border-bottom-right-radius border-top-left-radius border-top-right-radius caret-color contain container content fill inset isolation mask mix-blend-mode object-position offset overscroll-behavior place-items resize stroke table-layout text-indent text-shadow transition-property transition-timing-function writing-mode '
+    + '-webkit-transform -webkit-transition -webkit-animation -webkit-filter -webkit-backface-visibility -webkit-perspective -webkit-transform-origin').split(' '));
+  const isProperty = (k) => typeof k === 'string' && (k === 'cssFloat' || MORE.has(kebab(k)) || Object.prototype.hasOwnProperty.call(INITIAL, kebab(k)));
   function styleProxy(el) {
     const read = () => { const m = new Map(); for (const part of (N('attr', el.__id, 'style') || '').split(';')) { const i = part.indexOf(':'); if (i > 0) m.set(part.slice(0, i).trim().toLowerCase(), part.slice(i + 1).trim()); } return m; };
     const write = (m) => { const s = [...m].map(([k, v]) => k + ': ' + v + ';').join(' '); if (s) N('setattr', el.__id, 'style', s); else N('rmattr', el.__id, 'style'); };
@@ -327,7 +330,7 @@ class EventTarget {
       has: (_, k) => isProperty(k) || k === 'cssText' || k === 'setProperty' || k === 'removeProperty' || k === 'getPropertyValue',
       get(_, k) {
         if (k === 'cssText') return N('attr', el.__id, 'style') || '';
-        if (k === 'setProperty') return (p, v) => { const m = read(); if (v === '' || v === null || v === undefined) m.delete(String(p).toLowerCase()); else m.set(String(p).toLowerCase(), String(v)); write(m); };
+        if (k === 'setProperty') return (p, v) => { if (v === undefined) return; const m = read(); if (v === '' || v === null) m.delete(String(p).toLowerCase()); else m.set(String(p).toLowerCase(), String(v)); write(m); };
         if (k === 'removeProperty') return (p) => { const m = read(); const old = m.get(String(p).toLowerCase()) || ''; m.delete(String(p).toLowerCase()); write(m); return old; };
         if (k === 'getPropertyValue') return (p) => read().get(String(p).toLowerCase()) || '';
         if (k === Symbol.toStringTag) return 'CSSStyleDeclaration';
@@ -1056,23 +1059,29 @@ class EventTarget {
   // itself, then the value a property has when nothing sets it. A stylesheet's other values are
   // not read here.
   g.getComputedStyle = (el) => {
-    const element = el && typeof el.__id === 'number';
-    const b = element ? boxOf(el) : null;
+    if (!el || typeof el.__id !== 'number') throw new TypeError('getComputedStyle needs an element');
+    const b = boxOf(el);
     const known = b && b.display ? { display: b.display, visibility: b.visible ? 'visible' : 'hidden', position: b.position } : {};
-    const own = element ? styleProxy(el) : null;
-    const value = (name) => {
-      if (Object.prototype.hasOwnProperty.call(known, name)) return known[name];
-      const set = own ? own.getPropertyValue(name) : '';
-      return set || (Object.prototype.hasOwnProperty.call(INITIAL, name) ? INITIAL[name] : '');
+    const own = styleProxy(el);
+    // What the element says itself, without the priority, and from a `margin` or `padding` that
+    // names all four sides at once.
+    const inline = (name) => {
+      let set = own.getPropertyValue(name);
+      const side = !set && /^(margin|padding)-(top|right|bottom|left)$/.exec(name);
+      if (side) {
+        const all = own.getPropertyValue(side[1]).replace(/\s*!important\s*$/i, '').split(/\s+/).filter(Boolean);
+        const at = { top: 0, right: 1, bottom: 2, left: 3 }[side[2]];
+        set = all[at] ?? all[at - 2] ?? all[0] ?? '';
+      }
+      return set.replace(/\s*!important\s*$/i, '');
     };
-    return new Proxy({}, {
-      has: (_, k) => isProperty(k) || k === 'getPropertyValue',
-      get: (_, k) => {
-        if (k === 'getPropertyValue') return (p) => value(String(p));
-        if (k === 'length') return 0;
-        if (typeof k !== 'string') return undefined;
-        return value(k === 'cssFloat' ? 'float' : kebab(k));
-      },
+    const value = (name) => (Object.prototype.hasOwnProperty.call(known, name) ? known[name]
+      : inline(name) || (Object.prototype.hasOwnProperty.call(INITIAL, name) ? INITIAL[name] : ''));
+    const base = { getPropertyValue: (p) => value(String(p)), length: 0, [Symbol.toStringTag]: 'CSSStyleDeclaration' };
+    return new Proxy(base, {
+      has: (target, k) => isProperty(k) || k in target,
+      // An ordinary object's own names (`toString`, `hasOwnProperty`) stay what they are.
+      get: (target, k) => (typeof k !== 'string' || k in target ? target[k] : isProperty(k) || k.startsWith('-') ? value(k === 'cssFloat' ? 'float' : kebab(k)) : undefined),
       set: () => false,
     });
   };
