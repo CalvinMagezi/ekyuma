@@ -96,7 +96,10 @@ const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 /// stack that are used are ever backed by memory, but all of it counts against `--max-memory-mb`.
 /// So a capped lane takes an eighth, and one capped too tightly to spare that keeps the stack it was
 /// started with.
-fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
+///
+/// `taken_mb` is what the program already holds of the cap. A large host program (a debug build maps
+/// more than 1 GB) leaves little, and a stack is then at most a quarter of what is left.
+fn stack_bytes(mem_mb: Option<u64>, taken_mb: u64) -> Option<usize> {
     let most: u64 = if cfg!(target_pointer_width = "64") {
         256
     } else {
@@ -104,13 +107,37 @@ fn stack_bytes(mem_mb: Option<u64>) -> Option<usize> {
     };
     let mb = match mem_mb {
         Some(cap) if cap < ROOMY_CAP_MB => return None,
-        Some(cap) => (cap / 8).min(most),
+        Some(cap) => {
+            let room = cap.saturating_sub(taken_mb) / 4;
+            if room < LEAST_STACK_MB {
+                return None;
+            }
+            (cap / 8).min(room).min(most)
+        }
         None => most,
     };
     Some((mb * 1024 * 1024) as usize)
 }
 
 const ROOMY_CAP_MB: u64 = 512;
+
+/// Under this a second stack is not worth asking for.
+const LEAST_STACK_MB: u64 = 16;
+
+/// The address space this process holds, in MB, where the cap is on address space. Android's cap is
+/// on writable memory, which a program's own code does not count against.
+fn taken_mb() -> u64 {
+    if !cfg!(target_os = "linux") {
+        return 0;
+    }
+    let kb = std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|status| {
+            let line = status.lines().find_map(|l| l.strip_prefix("VmSize:"))?;
+            line.split_whitespace().next()?.parse::<u64>().ok()
+        });
+    kb.unwrap_or(0) / 1024
+}
 
 /// Runs `work` on a stack of `bytes`, on this same thread: the process must keep to one thread, or
 /// it cannot be copied to branch a run. Where the system will not give the stack, or none is asked
@@ -183,7 +210,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
         max_request: Duration::from_secs(request),
         ..Limits::default()
     };
-    let code = on_stack(stack_bytes(mem), || lane(tape.as_ref(), limits));
+    let code = on_stack(stack_bytes(mem, taken_mb()), || lane(tape.as_ref(), limits));
     // The host that called this may have its own.
     std::panic::set_hook(before);
     code
@@ -219,11 +246,21 @@ mod tests {
 
     #[test]
     fn the_stack_leaves_a_capped_lane_its_memory() {
-        let mb = |cap| stack_bytes(cap).map(|b| b / (1024 * 1024));
+        let mb = |cap| stack_bytes(cap, 100).map(|b| b / (1024 * 1024));
         let wide = cfg!(target_pointer_width = "64");
         assert_eq!(mb(Some(256)), None);
         assert_eq!(mb(Some(512)), Some(if wide { 64 } else { 32 }));
         assert_eq!(mb(Some(1536)), Some(if wide { 192 } else { 32 }));
         assert_eq!(mb(None), Some(if wide { 256 } else { 32 }));
+    }
+
+    #[test]
+    fn a_large_program_takes_a_smaller_stack_and_not_one_that_is_refused() {
+        let mb = |taken| stack_bytes(Some(1536), taken).map(|b| b / (1024 * 1024));
+        let wide = cfg!(target_pointer_width = "64");
+        // A debug build of a host maps about this much before it reads a page.
+        assert_eq!(mb(1360), Some(if wide { 44 } else { 32 }));
+        assert_eq!(mb(1500), None);
+        assert_eq!(mb(4000), None);
     }
 }
