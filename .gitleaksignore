@@ -1,3 +1,14 @@
 # A made-up reset-link segment in a redaction test (crates/ekyuma-net/src/redact.rs). The line
 # carries an allow mark since the next commit; this names the commit that added it without one.
 78503a139c8924a3b9aa682de5979d6a942acdb0:crates/ekyuma-net/src/redact.rs:generic-api-key:165
+# Made-up tokens in the tests of the code that takes tokens out of recordings
+# (crates/ekyuma-connect/src/tokens.rs and tape.rs). Those lines carry an allow mark since a later
+# commit; these name the commits that added them without one.
+257665f92edaf3d3cf30cf79bc4b7e4d1b54b01b:crates/ekyuma-connect/src/tape.rs:generic-api-key:293
+4f1d2f17e4f6e57d001694334d216bc8fa98169c:crates/ekyuma-connect/src/tokens.rs:generic-api-key:463
+4f1d2f17e4f6e57d001694334d216bc8fa98169c:crates/ekyuma-connect/src/tokens.rs:generic-api-key:467
+4f1d2f17e4f6e57d001694334d216bc8fa98169c:crates/ekyuma-connect/src/tokens.rs:generic-api-key:487
+257665f92edaf3d3cf30cf79bc4b7e4d1b54b01b:crates/ekyuma-connect/src/tokens.rs:generic-api-key:326
+257665f92edaf3d3cf30cf79bc4b7e4d1b54b01b:crates/ekyuma-connect/src/tokens.rs:generic-api-key:343
+257665f92edaf3d3cf30cf79bc4b7e4d1b54b01b:crates/ekyuma-connect/src/tokens.rs:generic-api-key:346
+257665f92edaf3d3cf30cf79bc4b7e4d1b54b01b:crates/ekyuma-connect/src/tokens.rs:generic-api-key:384

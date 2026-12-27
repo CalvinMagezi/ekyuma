@@ -40,19 +40,24 @@ pub(crate) fn body(
     if let Some(cleaned) = clean(bytes) {
         *bytes = cleaned;
     }
-    let written_in: &Encoding = Encoding::for_bom(bytes)
-        .map(|(encoding, _)| encoding)
-        .or_else(|| content_type.and_then(charset))
-        .unwrap_or(UTF_8);
-    if written_in == UTF_8 {
+    let Some(text) = read_as_text(bytes, content_type) else {
         return false;
-    }
-    let text = decode(bytes, content_type);
+    };
     let Some(cleaned) = clean(text.as_bytes()) else {
         return false;
     };
     *bytes = cleaned;
     true
+}
+
+/// What a body in another character set than UTF-8 reads as. Nothing for a UTF-8 one, whose bytes
+/// are its text.
+pub(crate) fn read_as_text(bytes: &[u8], content_type: Option<&str>) -> Option<String> {
+    let written_in: &Encoding = Encoding::for_bom(bytes)
+        .map(|(encoding, _)| encoding)
+        .or_else(|| content_type.and_then(charset))
+        .unwrap_or(UTF_8);
+    (written_in != UTF_8).then(|| decode(bytes, content_type))
 }
 
 pub(crate) fn message<R: Resolve>(door: &Door<R>, message: Message) -> Message {
