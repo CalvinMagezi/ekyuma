@@ -12,5 +12,6 @@ workspace = true
 [dependencies]
 ekyuma-dom = { path = "../ekyuma-dom" }
 ekyuma-net = { path = "../ekyuma-net" }
-boa_engine = "0.22"
+# Boa's default features without `temporal`: see docs/techdebt/script-limits.md.
+boa_engine = { version = "0.22", default-features = false, features = ["float16", "xsum"] }
 url = "2"
