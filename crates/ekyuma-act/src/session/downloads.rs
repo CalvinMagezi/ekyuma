@@ -242,7 +242,10 @@ impl<R: Resolve> Session<R> {
             req,
             &*self.clock,
             &mut self.log,
-            Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
+            Some(&mut Lane::new(
+                &mut self.jar.borrow_mut(),
+                Asking::page_load(from),
+            )),
         )
         .map_err(ActError::Load)?;
         if !(200..300).contains(&reply.status) {

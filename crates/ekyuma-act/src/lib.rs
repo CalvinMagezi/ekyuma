@@ -6,6 +6,7 @@
 //! secret is typed only on an origin the profile lists, checked when it is filled and again when the
 //! form is sent, and the text that comes back is scrubbed of it before an agent can read it.
 
+mod cookie_date;
 mod cookies;
 mod form;
 mod profile;

@@ -6,6 +6,8 @@ use ekyuma_connect::{CookieStore, Method};
 use ekyuma_net::Origin;
 use url::{Host, Url};
 
+use crate::session::EPOCH_BASE_MS;
+
 const MAX_COOKIES: usize = 3000;
 /// Per registrable domain, so that a site with many host names is still one share of the jar.
 const MAX_PER_SITE: usize = 150;
@@ -126,6 +128,34 @@ struct Cookie {
     expires_ms: Option<u64>,
     same_site: SameSite,
     set_ms: u64,
+    /// Sent with requests and never shown to a page.
+    http_only: bool,
+}
+
+impl Cookie {
+    /// Whether the two take each other's place in the jar.
+    fn is(&self, other: &Cookie) -> bool {
+        self.name == other.name
+            && self.domain == other.domain
+            && self.path == other.path
+            && self.host_only == other.host_only
+    }
+}
+
+trait Joined {
+    /// `name=value; ...`, longer paths first; equal paths keep the order they were set in.
+    fn joined(self) -> String;
+}
+
+impl Joined for Vec<&Cookie> {
+    fn joined(mut self) -> String {
+        self.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
+        let pairs: Vec<String> = self
+            .iter()
+            .map(|c| format!("{}={}", c.name, c.value))
+            .collect();
+        pairs.join("; ")
+    }
 }
 
 /// One lane's cookies. Never shared between lanes, never printed.
@@ -252,9 +282,12 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
         expires_ms: None,
         same_site: SameSite::Unset,
         set_ms: now_ms,
+        http_only: false,
     };
     let mut delete = false;
     let mut had_domain = false;
+    let mut max_age = false;
+    let mut expires = None;
     for attr in parts {
         let (k, v) = attr
             .split_once('=')
@@ -278,6 +311,8 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
             }
             "path" if v.starts_with('/') => c.path = v.to_owned(),
             "secure" => c.secure = true,
+            "httponly" => c.http_only = true,
+            "expires" => expires = crate::cookie_date::parse(v).or(expires),
             // The last one counts, and a word it does not know counts as none given.
             "samesite" => {
                 c.same_site = match v.to_ascii_lowercase().as_str() {
@@ -289,6 +324,7 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
             }
             "max-age" => {
                 if let Ok(secs) = v.parse::<i64>() {
+                    max_age = true;
                     if secs <= 0 {
                         delete = true;
                     } else {
@@ -298,6 +334,15 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
                 }
             }
             _ => {}
+        }
+    }
+    // `Max-Age` wins over `Expires`, whichever was written first.
+    if !max_age && let Some(at) = expires {
+        let at = u64::try_from(at.saturating_sub(EPOCH_BASE_MS)).unwrap_or(0);
+        if at <= now_ms {
+            delete = true;
+        } else {
+            c.expires_ms = Some(at);
         }
     }
     // `None` is only taken from a cookie that is also `Secure`.
@@ -318,8 +363,6 @@ fn parse(url: &Url, header: &str, now_ms: u64) -> Option<(Cookie, bool)> {
 
 impl CookieJar {
     fn header(&self, url: &Url, method: Method, asking: &Asking, now_ms: u64) -> Option<String> {
-        let host = host_of(url)?;
-        let https = url.scheme() == "https";
         let same_site = asking.same_site(url);
         let reaches = |c: &Cookie| {
             let safe = asking.load && method == Method::Get;
@@ -333,32 +376,28 @@ impl CookieJar {
                 }
             }
         };
-        let mut hits: Vec<&Cookie> = self
-            .cookies
+        let hits: Vec<&Cookie> = self.matching(url, now_ms).filter(|c| reaches(c)).collect();
+        (!hits.is_empty()).then(|| hits.joined())
+    }
+
+    /// Those that belong to `url`, whoever asks.
+    fn matching<'a>(&'a self, url: &'a Url, now_ms: u64) -> impl Iterator<Item = &'a Cookie> {
+        let host = host_of(url);
+        let https = url.scheme() == "https";
+        self.cookies
             .iter()
-            .filter(|c| c.expires_ms.is_none_or(|e| e > now_ms))
-            .filter(|c| {
-                if c.host_only {
-                    c.domain == host
-                } else {
-                    domain_match(&host, &c.domain)
-                }
+            .filter(move |c| c.expires_ms.is_none_or(|e| e > now_ms))
+            .filter(move |c| {
+                host.as_deref().is_some_and(|host| {
+                    if c.host_only {
+                        c.domain == host
+                    } else {
+                        domain_match(host, &c.domain)
+                    }
+                })
             })
-            .filter(|c| path_match(url.path(), &c.path))
-            .filter(|c| !c.secure || https)
-            .filter(|c| reaches(c))
-            .collect();
-        if hits.is_empty() {
-            return None;
-        }
-        // Longer paths first; equal paths keep the order they were set in.
-        hits.sort_by_key(|c| std::cmp::Reverse(c.path.len()));
-        Some(
-            hits.iter()
-                .map(|c| format!("{}={}", c.name, c.value))
-                .collect::<Vec<_>>()
-                .join("; "),
-        )
+            .filter(move |c| path_match(url.path(), &c.path))
+            .filter(move |c| !c.secure || https)
     }
 
     fn keep(&mut self, url: &Url, set_cookie: &[&str], asking: &Asking, now_ms: u64) {
@@ -373,36 +412,56 @@ impl CookieJar {
             if !whole && c.same_site != SameSite::None {
                 continue;
             }
-            let mut c = c;
-            // An unencrypted answer can be anyone on the way. It does not replace, delete or
-            // shadow a cookie that was set over HTTPS with `Secure`.
-            let shadows = |o: &Cookie| {
-                o.secure
-                    && o.name == c.name
-                    && (domain_match(&c.domain, &o.domain) || domain_match(&o.domain, &c.domain))
-                    && path_match(&c.path, &o.path)
-            };
-            if url.scheme() != "https" && self.cookies.iter().any(shadows) {
-                continue;
-            }
-            let same = |o: &Cookie| {
-                o.name == c.name
-                    && o.domain == c.domain
-                    && o.path == c.path
-                    && o.host_only == c.host_only
-            };
-            // Set again with the same value, a cookie is as old as it was.
-            if let Some(old) = self.cookies.iter().find(|o| same(o) && o.value == c.value) {
-                c.set_ms = old.set_ms;
-            }
-            self.cookies.retain(|o| !same(o));
-            if delete {
-                continue;
-            }
-            if self.make_room(&c) {
-                self.cookies.push(c);
-            }
+            self.put(url, c, delete);
         }
+    }
+
+    fn put(&mut self, url: &Url, mut c: Cookie, delete: bool) {
+        // An unencrypted answer can be anyone on the way. It does not replace, delete or shadow
+        // a cookie that was set over HTTPS with `Secure`.
+        let shadows = |o: &Cookie| {
+            o.secure
+                && o.name == c.name
+                && (domain_match(&c.domain, &o.domain) || domain_match(&o.domain, &c.domain))
+                && path_match(&c.path, &o.path)
+        };
+        if url.scheme() != "https" && self.cookies.iter().any(shadows) {
+            return;
+        }
+        // Set again with the same value, a cookie is as old as it was.
+        if let Some(old) = self.cookies.iter().find(|o| o.is(&c) && o.value == c.value) {
+            c.set_ms = old.set_ms;
+        }
+        self.cookies.retain(|o| !o.is(&c));
+        if !delete && self.make_room(&c) {
+            self.cookies.push(c);
+        }
+    }
+
+    /// `document.cookie`: what a page at `url` may read, which leaves out every `HttpOnly` cookie.
+    pub(crate) fn page_string(&self, url: &Url, now_ms: u64) -> String {
+        self.matching(url, now_ms)
+            .filter(|c| !c.http_only)
+            .collect::<Vec<_>>()
+            .joined()
+    }
+
+    /// A write to `document.cookie`. A page can neither make an `HttpOnly` cookie nor touch one,
+    /// and a page on `http:` cannot make a `Secure` one.
+    pub(crate) fn keep_from_page(&mut self, url: &Url, line: &str, now_ms: u64) {
+        if !matches!(url.scheme(), "http" | "https") {
+            return;
+        }
+        let Some((c, delete)) = parse(url, line, now_ms) else {
+            return;
+        };
+        if c.http_only
+            || (c.secure && url.scheme() != "https")
+            || self.cookies.iter().any(|o| o.http_only && o.is(&c))
+        {
+            return;
+        }
+        self.put(url, c, delete);
     }
 
     /// Drop the oldest of `new`'s own site when it has its share, and when the jar is full the
@@ -638,6 +697,31 @@ mod tests {
             j.cookie_header(&u("https://a.example.com/"), 0).as_deref(),
             Some("a=2")
         );
+    }
+
+    #[test]
+    fn a_page_reads_and_writes_only_what_is_not_http_only() {
+        let mut j = CookieJar::new();
+        let at = u("https://a.example.com/app/x");
+        j.store(&at, &["sid=CANARY; HttpOnly; Path=/", "seen=1; Path=/"], 0);
+        assert_eq!(j.page_string(&at, 0), "seen=1");
+        j.keep_from_page(&at, "sid=mine; Path=/", 0);
+        j.keep_from_page(&at, "sid=; Max-Age=0; Path=/", 0);
+        j.keep_from_page(&at, "new=1; HttpOnly", 0);
+        j.keep_from_page(&at, "theme=dark; Path=/", 0);
+        assert_eq!(j.page_string(&at, 0), "seen=1; theme=dark");
+        assert_eq!(
+            j.cookie_header(&at, 0).as_deref(),
+            Some("sid=CANARY; seen=1; theme=dark")
+        );
+        j.keep_from_page(
+            &at,
+            "theme=; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Path=/",
+            0,
+        );
+        assert_eq!(j.page_string(&at, 0), "seen=1");
+        j.keep_from_page(&at, "long=1; Expires=Fri, 01 Jan 2100 00:00:00 GMT", 0);
+        assert_eq!(j.page_string(&at, 1), "long=1; seen=1");
     }
 
     #[test]

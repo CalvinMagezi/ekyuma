@@ -1,7 +1,9 @@
 //! Page scripts inside a session: starting a runtime for each page, sending it the agent's clicks and
 //! typing, and taking back what it did. Off unless the lane asked for scripts.
 
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::rc::Rc;
 
 use ekyuma_connect::{
     Asker, CacheUse, Clock, Connector, CookieStore, Credentials, FetchError, Method, Mode, Request,
@@ -11,7 +13,8 @@ use ekyuma_core::{Event, EventLog, scrub_cut};
 use ekyuma_dom::{LoadError, NodeId, decode};
 use ekyuma_net::{Door, LinkDown, Network, Origin, redact_url};
 use ekyuma_script::{
-    Config, FetchRequest, FetchResponse, Net, PageCall, PageEvent, Report, ScriptRuntime, WsEvent,
+    Config, FetchRequest, FetchResponse, Net, PageCall, PageCookies, PageEvent, Report,
+    ScriptRuntime, WsEvent,
 };
 use ekyuma_snapshot::{Value, is_disabled};
 use url::Url;
@@ -39,12 +42,30 @@ const LISTEN_LOAD_MS: u32 = 300;
 /// Longest one `wait` may take.
 pub const MAX_WAIT_MS: u32 = 30_000;
 /// 2026-01-01T00:00:00Z: the page's `Date` starts here, plus the run clock.
-pub(super) const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
+pub(crate) const EPOCH_BASE_MS: i64 = 1_767_225_600_000;
 
 /// The placeholder a page script reads from a field that holds a secret. The host swaps it for the
 /// real value only inside a request it has checked against the profile's origins.
 fn placeholder(profile: &str, label: &str, generation: u32) -> String {
     format!("\u{E000}secret:{profile}/{label}/{generation}\u{E001}")
+}
+
+/// The lane's jar as `document.cookie` sees it. The page's clock is in real time, the jar's counts
+/// from the start of the run.
+fn page_cookies(jar: &Rc<RefCell<CookieJar>>) -> PageCookies {
+    let since = |now: i64| u64::try_from(now - EPOCH_BASE_MS).unwrap_or(0);
+    let (read, write) = (Rc::clone(jar), Rc::clone(jar));
+    PageCookies {
+        read: Rc::new(move |url, now| {
+            read.try_borrow()
+                .map_or_else(|_| String::new(), |j| j.page_string(url, since(now)))
+        }),
+        write: Rc::new(move |url, line, now| {
+            if let Ok(mut j) = write.try_borrow_mut() {
+                j.keep_from_page(url, line, since(now));
+            }
+        }),
+    }
 }
 
 /// How a secret is written where a page put its placeholder.
@@ -63,7 +84,7 @@ pub(super) struct SessionNet<'a, R: Resolve> {
     pub(super) door: &'a mut Door<R>,
     pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
-    jar: &'a mut CookieJar,
+    jar: &'a RefCell<CookieJar>,
     /// While a worker serves a page load: who asked for it (`Some(None)` for the agent).
     initiator: Option<Option<Origin>>,
     profiles: &'a HashMap<String, Profile>,
@@ -473,7 +494,8 @@ impl<R: Resolve> SessionNet<'_, R> {
             (Mode::Navigate, None) => Asking::late_load(),
             _ => Asking::part(asker_origin),
         };
-        let mut lane = Lane::new(self.jar, asking);
+        let mut jar = self.jar.borrow_mut();
+        let mut lane = Lane::new(&mut jar, asking);
         let shown = redact_url(&url);
         let mut steps = Vec::new();
         let before = self.door.link().sent_bytes();
@@ -674,7 +696,8 @@ impl<R: Resolve> SessionNet<'_, R> {
             .map_err(|_| "a bad address".to_owned())?;
         let own = Origin::of(&self.page_url).map_err(|_| "no origin".to_owned())?;
         let mut headers = vec![("Origin".to_owned(), origin_string(&own))];
-        let lane = Lane::new(self.jar, Asking::part(own));
+        let mut jar = self.jar.borrow_mut();
+        let lane = Lane::new(&mut jar, Asking::part(own));
         if let Some(c) = lane.cookie_header(&http, Method::Get, self.clock.page_ms()) {
             headers.push(("Cookie".to_owned(), c));
         }
@@ -720,7 +743,7 @@ impl<R: Resolve> Session<R> {
             door: &mut self.door,
             clock: &*self.clock,
             log: &mut self.log,
-            jar: &mut self.jar,
+            jar: &self.jar,
             initiator: self.initiator.clone(),
             profiles: &self.profiles,
             passwords_sent: &mut self.passwords_sent,
@@ -875,6 +898,7 @@ impl<R: Resolve> Session<R> {
             history_length: self.history.len(),
             history_index: self.history.index(),
             history_state: self.history.state(),
+            cookies: Some(page_cookies(&self.jar)),
             ..Config::default()
         };
         let mut rt = match ScriptRuntime::new(page.document.clone(), page.url.clone(), cfg) {
@@ -947,7 +971,8 @@ impl<R: Resolve> Session<R> {
         let Some(rt) = self.runtime.as_ref() else {
             return Ok(false);
         };
-        let doc = rt.with_document(|d| d.clone());
+        // Shadow trees are put where they show, so that the agent sees and can act on them.
+        let doc = rt.with_document(|d| d.composed());
         let fields = rt.values();
         if let Some(page) = self.page.as_mut() {
             page.document = doc;
