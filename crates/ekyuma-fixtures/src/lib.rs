@@ -165,6 +165,72 @@ fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> 
             ),
             "",
         ),
+        // A small app with faults on purpose, for the check runner: a list that grows, a count that
+        // a server error leaves unloaded, and a button that throws.
+        ("GET", "/todo") => page(
+            "200 OK",
+            r#"<title>Todos</title><h1>Todos</h1>
+            <input id=new aria-label="New todo"><button id=add>Add</button>
+            <ul id=list></ul><p id=left>0 left</p><button id=sync>Sync</button>
+            <script>
+              const list = document.getElementById('list');
+              document.getElementById('add').addEventListener('click', () => {
+                const box = document.getElementById('new');
+                setTimeout(() => {
+                  const li = document.createElement('li');
+                  li.textContent = box.value;
+                  list.appendChild(li);
+                  document.getElementById('left').textContent = list.children.length + ' left';
+                  box.value = '';
+                }, 200);
+              });
+              document.getElementById('sync').addEventListener('click', () => {
+                fetch('/api/sync', { method: 'POST' }).then((r) => { if (!r.ok) console.error('sync failed with ' + r.status); });
+              });
+            </script>"#,
+            "",
+        ),
+        ("POST", "/api/sync") => page("503 Service Unavailable", "busy", ""),
+        // Words split over elements, words kept from view, and strings past where a snapshot cuts.
+        ("GET", "/split") => page(
+            "200 OK",
+            &format!(
+                r#"<title>Split</title><h1>Cart <span hidden>Payment failed</span></h1>
+            <p>2 item<span>s</span> left</p><p>Hel<b>lo</b> world</p>
+            <a href=/x>{long} STILL HERE</a><textarea aria-label=Long>{long}end</textarea>
+            <input aria-label=Key value="{pad}{PASSWORD}">"#,
+                long = "w".repeat(400),
+                pad = "-".repeat(190),
+            ),
+            "",
+        ),
+        // Faults an audit finds, one carrying the account name in an attribute.
+        ("GET", "/faulty") => page(
+            "200 OK",
+            &format!(
+                r#"<title>Faulty</title><h1>Faulty</h1><input name=q class="{USER}">
+            <button id=close></button><img src="/logo.png?sig=abc">"#
+            ),
+            "",
+        ),
+        // What trips up a check: a long run of text, a button that is not ready at once, and more
+        // errors than a list of them holds.
+        ("GET", "/awkward") => page(
+            "200 OK",
+            &format!(
+                r#"<title>Awkward</title><h1>Awkward</h1><p>{}the very last words</p>
+            <button id=later disabled>Later</button><p id=did></p>
+            <script>
+              const later = document.getElementById('later');
+              setTimeout(() => {{ later.disabled = false; }}, 300);
+              later.addEventListener('click', () => {{ document.getElementById('did').textContent = 'clicked'; }});
+              for (let i = 0; i < 40; i++) console.error('noise ' + i);
+              console.error('real fault');
+            </script>"#,
+                "and so on ".repeat(60)
+            ),
+            "",
+        ),
         _ => page(
             "404 Not Found",
             "<title>Not found</title><h1>Not found</h1>",
