@@ -105,11 +105,29 @@
     if (!label || el.closest('input, select, textarea, button, a')) return;
     const named = label.getAttribute('for');
     const field = named === null ? label.querySelector('input, select, textarea') : g.document.getElementById(named);
-    if (!field) return;
+    // Only a real field: anything else could sit inside the label and be pressed again and again.
+    if (!field || (field.localName !== 'input' && field.localName !== 'select' && field.localName !== 'textarea')) return;
     const type = String(field.getAttribute('type') || '').toLowerCase();
     if (type === 'checkbox' || type === 'radio') api.click(field.__id);
     else if (takesFocus(field)) move(field);
   }
+
+  // Enter or Space on a button: the page hears a click and no mouse.
+  api.keyClick = (id) => {
+    fresh();
+    const el = bridge.node(id);
+    const field = el.closest && el.closest('button, input, select, textarea');
+    if (field && field.hasAttribute('disabled')) return false;
+    return applyOf(clickNow, api, [id]);
+  };
+
+  // Put the cursor in a field, before its new value is written, so what the page does on focus
+  // cannot wipe what is typed.
+  api.focusField = (id) => {
+    fresh();
+    const el = bridge.node(id);
+    if (takesFocus(el)) move(el);
+  };
 
   const changeNow = api.fireInput;
   api.fireInput = (id) => {
@@ -148,16 +166,20 @@
     return !went;
   };
 
-  // A form with `method="dialog"` shuts its dialog and goes nowhere.
+  // A form with `method="dialog"` shuts its dialog and goes nowhere, whoever sends it.
+  function shut(form, by) {
+    const method = String((by && by.getAttribute('formmethod')) || form.getAttribute('method') || '').toLowerCase();
+    if (method !== 'dialog') return false;
+    const open = form.closest('dialog');
+    if (open) open.close(by ? by.getAttribute('value') : undefined);
+    return true;
+  }
+  // `requestSubmit` ends in `submit` too.
+  const submitNative = element.submit;
+  element.submit = function submit() { if (!shut(this, null)) applyOf(submitNative, this, []); };
   const sendNow = api.submitForm;
   api.submitForm = (form, submitter) => {
     if (applyOf(sendNow, api, [form, submitter])) return true;
-    const el = bridge.node(form);
-    const by = submitter >= 0 ? bridge.node(submitter) : null;
-    const method = String((by && by.getAttribute('formmethod')) || el.getAttribute('method') || '').toLowerCase();
-    if (method !== 'dialog') return false;
-    const open = el.closest('dialog');
-    if (open) open.close(by ? by.getAttribute('value') : undefined);
-    return true;
+    return shut(bridge.node(form), submitter >= 0 ? bridge.node(submitter) : null);
   };
 })(globalThis);

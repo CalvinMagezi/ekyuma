@@ -338,3 +338,40 @@ fn a_run_on_a_named_network_says_what_it_used_and_why_it_failed() {
     assert_eq!(bad["error"]["code"], "bad_request", "{bad}");
     w.finish();
 }
+
+#[test]
+fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let body = "<input type=checkbox aria-label=Agree onclick=\"return confirm('Sure?')\">";
+        for mut stream in listener.incoming().flatten() {
+            let mut asked = [0u8; 4096];
+            let _ = stream.read(&mut asked);
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let mut w = Worker::start(&[]);
+    let started = w.call(json!({"id": 0, "op": "init",
+        "policy": {"scope": "listed", "allow_private": [base], "scripts": true}}));
+    assert_eq!(started["ok"], true, "{started}");
+    w.call(json!({"id": 1, "op": "open", "url": format!("{base}/")}));
+    let snap = w.text("snapshot");
+    let agree = reference(&snap, "checkbox \"Agree\"");
+    let check = json!({"type": "check", "reference": agree, "checked": true});
+    let refused = w.call(json!({"id": 2, "op": "act", "action": check}));
+    assert_eq!(refused["error"]["code"], "not_applicable", "{refused}");
+    assert_eq!(
+        refused["error"]["dialogs"][0],
+        json!({"kind": "confirm", "message": "Sure?", "answered": "no"}),
+        "{refused}"
+    );
+    let done = w.call(json!({"id": 3, "op": "act", "action": check, "accept_dialogs": true}));
+    assert_eq!(done["result"]["dialogs"][0]["answered"], "yes", "{done}");
+    w.finish();
+}

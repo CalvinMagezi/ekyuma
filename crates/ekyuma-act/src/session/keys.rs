@@ -139,7 +139,9 @@ impl<R: Resolve> Session<R> {
         let button = matches!(tag.as_str(), "button" | "summary")
             || (tag == "input" && matches!(kind.as_str(), "submit" | "button" | "reset" | "image"));
         match key {
-            "Enter" if button || (tag == "a" && doc.attr(id, "href").is_some()) => self.click(id),
+            "Enter" if button || (tag == "a" && doc.attr(id, "href").is_some()) => {
+                self.click_with(id, true)
+            }
             // A new line in a text area sends nothing.
             "Enter" if tag == "textarea" => Ok(self.outcome(false)),
             "Enter" => match form::owner(doc, id) {
@@ -152,7 +154,18 @@ impl<R: Resolve> Session<R> {
                     "the field is not in a form; click the button beside it instead",
                 )),
             },
-            " " if button || matches!(kind.as_str(), "checkbox" | "radio") => self.click(id),
+            " " if button || matches!(kind.as_str(), "checkbox" | "radio") => {
+                self.click_with(id, true)
+            }
+            // The page has heard the key. In a browser it would also have edited the field, so
+            // saying nothing would leave the caller thinking it had.
+            _ if (key == "Backspace" || key == "Delete" || key.chars().count() == 1)
+                && self.require_text_field(id).is_ok() =>
+            {
+                Err(ActError::NotApplicable(
+                    "a key does not edit a field here; use fill with the whole text",
+                ))
+            }
             _ => Ok(self.outcome(false)),
         }
     }

@@ -254,6 +254,23 @@ fn pop_ups_are_answered_no_unless_asked_and_are_listed() {
 }
 
 #[test]
+fn an_endless_pop_up_is_not_cut_in_the_middle_of_anything() {
+    let (mut s, snap) = open(
+        r#"<button id=b>Say</button><script>
+  document.getElementById('b').onclick = () => alert('a'.repeat(20000) + 'tail');
+</script>"#,
+    );
+    s.act(Action::Click {
+        reference: reference(&snap, "button \"Say\""),
+    })
+    .unwrap();
+    assert_eq!(
+        s.take_dialogs()[0].message,
+        "(a message too long to pass on)"
+    );
+}
+
+#[test]
 fn a_wrong_value_is_refused_with_the_shape_the_field_takes() {
     let (mut s, snap) = open(
         r#"<input type=date aria-label=Day><input type=number aria-label=Count>
@@ -290,4 +307,111 @@ fn a_wrong_value_is_refused_with_the_shape_the_field_takes() {
     assert!(now.contains("combobox \"Size\" value=\"l\""), "{now}");
     assert!(now.contains("option \"Large\" checked"), "{now}");
     assert!(now.contains("option \"Small\" unchecked"), "{now}");
+}
+
+#[test]
+fn what_a_page_does_on_focus_cannot_wipe_what_is_typed() {
+    let (mut s, snap) = open(r#"<input aria-label=Sum value=0 onfocus="this.value=''">"#);
+    let now = after(
+        &mut s,
+        Action::Fill {
+            reference: reference(&snap, "textbox \"Sum\""),
+            text: "42".into(),
+        },
+    );
+    assert!(now.contains("value=\"42\""), "{now}");
+}
+
+#[test]
+fn a_dialog_form_sent_by_script_goes_nowhere() {
+    let (mut s, snap) = open(
+        r#"<dialog open><form method=dialog><input name=q value=1></form></dialog><button id=b>Send</button>
+<p id=out>-</p><script>
+  document.getElementById('b').onclick = () => {
+    document.querySelector('form').requestSubmit();
+    document.getElementById('out').textContent = 'still here';
+  };
+</script>"#,
+    );
+    let out = s
+        .act(Action::Click {
+            reference: reference(&snap, "button \"Send\""),
+        })
+        .unwrap();
+    assert!(!out.navigated, "{out:?}");
+    let now = s.snapshot(10_000).unwrap();
+    assert!(now.contains("still here"), "{now}");
+    assert!(!now.contains("textbox"), "{now}");
+}
+
+#[test]
+fn a_key_on_a_button_is_a_click_without_a_mouse_and_a_key_in_a_field_says_it_typed_nothing() {
+    let (mut s, snap) = open(
+        r#"<button id=b>Go</button><input aria-label=Name value=ab><p id=out>-</p><script>
+  const seen = [];
+  const b = document.getElementById('b');
+  for (const t of ['pointerdown','mousedown','click'])
+    b.addEventListener(t, () => { seen.push(t); document.getElementById('out').textContent = seen.join(' '); });
+</script>"#,
+    );
+    let now = after(
+        &mut s,
+        Action::Press {
+            reference: reference(&snap, "button \"Go\""),
+            key: "Enter".into(),
+        },
+    );
+    assert!(now.contains("\"click\""), "{now}");
+    assert!(!now.contains("mousedown"), "{now}");
+    let refused = s.act(Action::Press {
+        reference: reference(&now, "textbox \"Name\""),
+        key: "Backspace".into(),
+    });
+    assert!(
+        matches!(refused, Err(ActError::NotApplicable(m)) if m.contains("use fill")),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn a_label_round_something_that_is_not_a_field_presses_it_once() {
+    let (mut s, snap) = open(
+        r#"<label for=x><span id=x type=checkbox role=button tabindex=0>Odd</span></label><p id=out>0</p><script>
+  let n = 0;
+  document.getElementById('x').addEventListener('click', () => { document.getElementById('out').textContent = 'heard ' + (++n); });
+</script>"#,
+    );
+    let now = after(
+        &mut s,
+        Action::Click {
+            reference: reference(&snap, "button \"Odd\""),
+        },
+    );
+    assert!(now.contains("heard 1"), "{now}");
+}
+
+#[test]
+fn a_page_loaded_by_an_accepted_click_hears_yes_and_the_reply_says_so() {
+    let (port, _) = app(|r| {
+        if r.path == "/next" {
+            page(
+                "<p id=out>-</p><script>document.getElementById('out').textContent = confirm('Sure?') ? 'said yes' : 'said no';</script>",
+            )
+        } else {
+            page("<a href=/next>Next</a>")
+        }
+    });
+    let mut s = session(&[port]);
+    s.enable_scripts();
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let snap = s.snapshot(10_000).unwrap();
+    s.set_accept_dialogs(true);
+    let now = after(
+        &mut s,
+        Action::Click {
+            reference: reference(&snap, "link \"Next\""),
+        },
+    );
+    assert!(now.contains("said yes"), "{now}");
+    assert!(s.take_dialogs()[0].accepted);
 }

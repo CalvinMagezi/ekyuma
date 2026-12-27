@@ -339,7 +339,14 @@ fn handle(
                     let result = with_dialogs(s, outcome(&o));
                     ok(id, with_usage(s, result))
                 }
-                Err(e) => act_error(id, &e),
+                Err(e) => {
+                    // A pop-up can be why it failed, so the failure carries it.
+                    let mut reply: Value =
+                        serde_json::from_str(&act_error(id, &e)).unwrap_or_default();
+                    let error = with_dialogs(s, reply["error"].take());
+                    reply["error"] = error;
+                    reply.to_string()
+                }
             }
         }
         Op::Wait { ms } => match s.wait(ms) {

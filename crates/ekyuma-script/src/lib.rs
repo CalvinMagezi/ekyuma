@@ -44,7 +44,7 @@ const MAX_ERRORS: usize = 50;
 const MAX_TEXT: usize = 200;
 /// Pop-ups kept from one call, and how much of each.
 const MAX_DIALOGS: usize = 10;
-const MAX_DIALOG_TEXT: usize = 2000;
+const MAX_DIALOG_TEXT: usize = 16 * 1024;
 /// An error report is cut longer than a console line: its stack is what says which function failed.
 const MAX_ERROR_TEXT: usize = 800;
 const MAX_SCRIPTS: usize = 1000;
@@ -224,9 +224,9 @@ pub struct Report {
     pub console: Vec<(String, String)>,
     /// Things the page asked for that this engine does not do, as fixed phrases.
     pub unsupported: Vec<&'static str>,
-    /// `(kind, message)` of each `alert`, `confirm` or `prompt` the page showed. The message is
-    /// page text.
-    pub dialogs: Vec<(&'static str, String)>,
+    /// `(kind, message, accepted)` of each `alert`, `confirm` or `prompt` the page showed. The
+    /// message is page text.
+    pub dialogs: Vec<(&'static str, String, bool)>,
     /// The page set `location` or called `assign`/`replace`.
     pub navigation: Option<String>,
     /// `navigation` came from `location.replace`, which takes the current entry's place.
@@ -926,6 +926,21 @@ impl ScriptRuntime {
         self.pump(net);
         let prevented = v.is_some_and(|v| v.to_boolean());
         (prevented, self.take_report())
+    }
+
+    /// A click made with the keyboard: `click` without the mouse events before it.
+    pub fn click_by_key(&mut self, id: NodeId, net: &mut dyn Net) -> (bool, Report) {
+        let v = self.eval(&format!("__ek.keyClick({})", id.0));
+        self.pump(net);
+        let prevented = v.is_some_and(|v| v.to_boolean());
+        (prevented, self.take_report())
+    }
+
+    /// Give a field the focus, ahead of writing into it.
+    pub fn focus(&mut self, id: NodeId, net: &mut dyn Net) -> Report {
+        self.eval(&format!("__ek.focusField({})", id.0));
+        self.pump(net);
+        self.take_report()
     }
 
     /// Press a key on a node. Returns whether the page dealt with it; the caller does the key's

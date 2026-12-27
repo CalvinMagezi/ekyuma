@@ -158,7 +158,7 @@ impl fmt::Display for ActError {
                 "this login was sent three times without getting in, so it is not tried again",
             ),
             ActError::PageMoved => {
-                f.write_str("the page moved while the login was being typed: look at the page")
+                f.write_str("the page moved while the field was being typed into: look at the page")
             }
             ActError::NotSent => f.write_str("the sign-in form was not sent: look at the page"),
             ActError::Worker => f.write_str("the page's service worker failed the navigation"),
@@ -488,6 +488,9 @@ impl<R: Resolve> Session<R> {
                 self.require_text_field(id)?;
                 self.require_shape(id, text)?;
                 self.log_action("fill", reference);
+                if self.focus_field(id)? {
+                    return Err(ActError::PageMoved);
+                }
                 self.secret_fields.remove(&id);
                 self.typed.insert(id, Value::Text(text.clone()));
                 let navigated = self.script_changed(id)?;
@@ -542,6 +545,9 @@ impl<R: Resolve> Session<R> {
                     .map(|(v, _)| v.clone())
                     .ok_or(ActError::UnknownOption)?;
                 self.log_action("select", reference);
+                if self.focus_field(id)? {
+                    return Err(ActError::PageMoved);
+                }
                 self.typed.insert(id, Value::Text(value));
                 let navigated = self.script_changed(id)?;
                 Ok(self.outcome(navigated))
@@ -585,6 +591,10 @@ impl<R: Resolve> Session<R> {
         shown: &str,
     ) -> Result<bool, ActError> {
         self.require_text_field(id)?;
+        // Before the origin is checked, so the check is of the page the secret is typed into.
+        if self.focus_field(id)? {
+            return Err(ActError::PageMoved);
+        }
         let origin = Origin::of(&self.page_url()?).map_err(|_| ActError::SecretOrigin)?;
         let p = self.profiles.get(profile).ok_or(ActError::UnknownProfile)?;
         if p.secret(secret).is_none() {
@@ -795,6 +805,18 @@ impl<R: Resolve> Session<R> {
                 .or_else(|| doc.attr(form, fallback))
                 .map(str::to_owned)
         };
+        // Sending a dialog's own form shuts the dialog and goes nowhere. With scripts on the
+        // page was already told, and this is not reached.
+        if attr("formmethod", "method").is_some_and(|m| m.eq_ignore_ascii_case("dialog")) {
+            let mut at = doc.parent(form);
+            while let Some(n) = at.filter(|n| doc.tag(*n) != Some("dialog")) {
+                at = doc.parent(n);
+            }
+            if let (Some(dialog), Some(page)) = (at, self.page.as_mut()) {
+                page.document.remove_attr(dialog, "open");
+            }
+            return Ok(self.outcome(false));
+        }
         let enctype = attr("formenctype", "enctype")
             .unwrap_or_default()
             .to_ascii_lowercase();

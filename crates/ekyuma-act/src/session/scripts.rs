@@ -776,6 +776,7 @@ impl<R: Resolve> Session<R> {
                 return Ok(false);
             }
         };
+        rt.set_accept_dialogs(self.accept_dialogs);
         let report = {
             let mut net = self.net();
             let mut r = rt.run_page_scripts(&mut net);
@@ -844,7 +845,7 @@ impl<R: Resolve> Session<R> {
         for (id, c) in fields.checked {
             self.typed.insert(id, Value::Checked(c));
         }
-        for (kind, message) in &report.dialogs {
+        for (kind, message, accepted) in &report.dialogs {
             if self.dialogs.len() >= MAX_DIALOGS {
                 break;
             }
@@ -853,7 +854,7 @@ impl<R: Resolve> Session<R> {
             self.dialogs.push(Dialog {
                 kind,
                 message,
-                accepted: self.accept_dialogs && *kind != "alert",
+                accepted: *accepted,
             });
         }
         self.log_workers();
@@ -928,6 +929,10 @@ impl<R: Resolve> Session<R> {
 
     /// A click from the agent: the page's listeners first, then the default action unless one cancelled it.
     pub(super) fn click(&mut self, id: NodeId) -> Result<Outcome, ActError> {
+        self.click_with(id, false)
+    }
+
+    pub(super) fn click_with(&mut self, id: NodeId, by_key: bool) -> Result<Outcome, ActError> {
         // A browser tells a disabled control nothing: its listeners must not run.
         if let Some(page) = &self.page
             && is_disabled(&page.document, id)
@@ -940,7 +945,11 @@ impl<R: Resolve> Session<R> {
         self.feed_runtime();
         let (prevented, report) = self
             .with_runtime(|rt, net| {
-                let (prevented, mut r) = rt.click(id, net);
+                let (prevented, mut r) = if by_key {
+                    rt.click_by_key(id, net)
+                } else {
+                    rt.click(id, net)
+                };
                 r.merge(rt.settle(SETTLE_ACT_MS, net));
                 r.merge(rt.listen(LISTEN_ACT_MS, net));
                 (prevented, r)
@@ -998,6 +1007,25 @@ impl<R: Resolve> Session<R> {
             return Ok(self.outcome(false));
         }
         self.submit(form, submitter)
+    }
+
+    /// Focus a field before writing into it, and take in what the page did about that. Says
+    /// whether the page went somewhere else.
+    pub(super) fn focus_field(&mut self, id: NodeId) -> Result<bool, ActError> {
+        if self.runtime.is_none() {
+            return Ok(false);
+        }
+        self.feed_runtime();
+        let report = self
+            .with_runtime(|rt, net| {
+                let mut r = rt.focus(id, net);
+                r.merge(rt.settle(SETTLE_ACT_MS, net));
+                r
+            })
+            .expect("checked");
+        let epoch = self.epoch;
+        let navigated = self.after_scripts(report)?;
+        Ok(navigated || self.epoch != epoch)
     }
 
     /// The agent changed a field: tell the page (`input`, `change`) and let it react.

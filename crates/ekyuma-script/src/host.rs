@@ -576,10 +576,14 @@ fn dispatch(
                 _ => "alert",
             };
             if st.report.dialogs.len() < MAX_DIALOGS {
-                let message = log_text.unwrap_or_default();
-                st.report
-                    .dialogs
-                    .push((kind, message.chars().take(MAX_DIALOG_TEXT).collect()));
+                // Never cut: what is left of a secret after a cut would not be recognised when
+                // the message is scrubbed.
+                let mut message = log_text.unwrap_or_default();
+                if message.chars().count() > MAX_DIALOG_TEXT {
+                    message = "(a message too long to pass on)".to_owned();
+                }
+                let accepted = kind != "alert" && st.accept_dialogs;
+                st.report.dialogs.push((kind, message, accepted));
             }
             Ok(JsValue::undefined())
         }
