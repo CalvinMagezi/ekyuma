@@ -1,5 +1,7 @@
+use std::cell::{Ref, RefCell};
 use std::collections::HashMap;
 use std::fmt;
+use std::rc::Rc;
 
 use ekyuma_connect::{Clock, Connector, FetchError, Method, Request};
 use ekyuma_core::{Event, EventLog, Secret, one_line, scrub_all, scrub_cut};
@@ -188,6 +190,7 @@ mod downloads;
 mod history;
 mod picture;
 mod scripts;
+pub(crate) use scripts::EPOCH_BASE_MS;
 mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
@@ -216,7 +219,8 @@ pub struct Session<R: Resolve> {
     door: Door<R>,
     clock: Box<dyn Clock>,
     log: EventLog,
-    jar: CookieJar,
+    /// Shared with the running page, whose `document.cookie` is this jar.
+    jar: Rc<RefCell<CookieJar>>,
     /// While a worker serves a page load: the origin that asked for it, or `Some(None)` for the
     /// agent. `None` at all other times.
     initiator: Option<Option<Origin>>,
@@ -277,7 +281,7 @@ impl<R: Resolve> Session<R> {
             door,
             clock,
             log: EventLog::default(),
-            jar: CookieJar::new(),
+            jar: Rc::default(),
             initiator: None,
             profiles: HashMap::new(),
             page: None,
@@ -325,8 +329,8 @@ impl<R: Resolve> Session<R> {
         &self.log
     }
 
-    pub fn cookies(&self) -> &CookieJar {
-        &self.jar
+    pub fn cookies(&self) -> Ref<'_, CookieJar> {
+        self.jar.borrow()
     }
 
     pub fn page(&self) -> Option<&Page> {
@@ -458,7 +462,10 @@ impl<R: Resolve> Session<R> {
                     req,
                     &*self.clock,
                     &mut self.log,
-                    Some(&mut Lane::new(&mut self.jar, Asking::page_load(from))),
+                    Some(&mut Lane::new(
+                        &mut self.jar.borrow_mut(),
+                        Asking::page_load(from),
+                    )),
                 )
                 .map_err(ActError::Load)?;
                 let file = !is_html(reply.header("content-type")) || reply.is_attachment();

@@ -65,6 +65,7 @@ impl TreeSink for Sink {
             nodes: self.nodes.into_inner(),
             quirks: self.quirks.get() != QuirksMode::NoQuirks,
             revision: 0,
+            scripted: Default::default(),
         }
     }
 
