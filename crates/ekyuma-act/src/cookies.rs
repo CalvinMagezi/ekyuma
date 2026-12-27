@@ -372,6 +372,17 @@ impl CookieJar {
                 continue;
             }
             let mut c = c;
+            // An unencrypted answer can be anyone on the way. It does not replace, delete or
+            // shadow a cookie that was set over HTTPS with `Secure`.
+            let shadows = |o: &Cookie| {
+                o.secure
+                    && o.name == c.name
+                    && (domain_match(&c.domain, &o.domain) || domain_match(&o.domain, &c.domain))
+                    && path_match(&c.path, &o.path)
+            };
+            if url.scheme() != "https" && self.cookies.iter().any(shadows) {
+                continue;
+            }
             let same = |o: &Cookie| {
                 o.name == c.name
                     && o.domain == c.domain
@@ -435,6 +446,31 @@ mod tests {
         fn cookie_header(&self, url: &Url, now_ms: u64) -> Option<String> {
             self.header(url, Method::Get, &Asking::page_load(None), now_ms)
         }
+    }
+
+    #[test]
+    fn plain_http_cannot_replace_delete_or_shadow_a_secure_cookie() {
+        let mut j = CookieJar::new();
+        let safe = u("https://a.example.com/");
+        j.store(&safe, &["sid=real; Secure; Path=/"], 0);
+        for header in [
+            "sid=theirs; Path=/",
+            "sid=; Max-Age=0; Path=/",
+            "sid=theirs; Path=/app",
+            "sid=theirs; Domain=example.com; Path=/",
+        ] {
+            j.store(&u("http://a.example.com/app/x"), &[header], 0);
+            assert_eq!(
+                j.cookie_header(&u("https://a.example.com/app/x"), 0)
+                    .as_deref(),
+                Some("sid=real"),
+                "{header}"
+            );
+        }
+        // Another name is its own cookie, and HTTPS may change its own.
+        j.store(&u("http://a.example.com/"), &["theme=dark"], 0);
+        j.store(&safe, &["sid=; Max-Age=0; Path=/"], 0);
+        assert_eq!(j.cookie_header(&safe, 0).as_deref(), Some("theme=dark"));
     }
 
     #[test]

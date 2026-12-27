@@ -426,7 +426,12 @@ impl Connector {
                     "a redirect wrote a password into its address",
                 ));
             }
+            let left = pinned.url().clone();
             pinned = door.redirect(&pinned, &location, clock.now_ms())?;
+            // A page's own fetch has these worked out by its `Asker`. A navigation does not.
+            if asker.is_none() {
+                redirected_headers(&mut req.headers, &left, pinned.url());
+            }
             // 301, 302 and 303 turn a POST into a GET and drop the body; 307 and 308 keep both.
             let turns_to_get = match resp.status {
                 301 | 302 => req.method == Method::Post,
@@ -559,6 +564,26 @@ impl Connector {
                     (None, HttpError::Bad(m)) => FetchError::Protocol(m),
                 })
             }
+        }
+    }
+}
+
+/// What a redirect of a navigation does to the headers that say where it came from. A browser
+/// works them out again at each hop: another origin is told no more than the origin, so that a
+/// token in a page's address does not follow a redirect off the site, and a form sent on by a third
+/// party says `Origin: null`.
+fn redirected_headers(headers: &mut [(String, String)], left: &Url, to: &Url) {
+    for (name, value) in headers {
+        let Ok(said) = Url::parse(value) else {
+            continue;
+        };
+        if name.eq_ignore_ascii_case("referer") && said.origin() != to.origin() {
+            *value = format!("{}/", said.origin().ascii_serialization());
+        } else if name.eq_ignore_ascii_case("origin")
+            && left.origin() != to.origin()
+            && left.origin() != said.origin()
+        {
+            "null".clone_into(value);
         }
     }
 }
