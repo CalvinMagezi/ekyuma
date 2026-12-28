@@ -21,6 +21,9 @@ exceptions = [
     # The Mozilla root certificate list compiled into webpki-roots is data under a permissive
     # licence. Allowed for this one crate.
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # The Noto fonts in this crate are under the SIL Open Font License, a licence for font files
+    # that lets them ship inside a program (docs/FONTS.md). Allowed for this one crate.
+    { allow = ["OFL-1.1"], crate = "zenith-fonts-fallback" },
 ]
 
 [licenses.private]

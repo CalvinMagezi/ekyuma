@@ -3,9 +3,10 @@
 //!
 //! Liberation has the letter widths of Arial, Times New Roman and Courier New, so a line breaks
 //! where it does in other browsers. DejaVu stands behind them for the symbols and scripts they
-//! lack.
+//! lack, and behind that Noto for Chinese, Japanese, Korean and emoji. Those are kept packed and
+//! read only for a page that has such a character.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use parley::FontContext;
 use parley::fontique::{
@@ -25,7 +26,29 @@ const SCRIPTS: &[&[u8; 4]] = &[
     b"Latn", b"Grek", b"Cyrl", b"Arab", b"Hebr", b"Armn", b"Geor", b"Zyyy", b"Zinh",
 ];
 
-pub(crate) fn context() -> FontContext {
+/// The scripts the packed CJK face draws.
+const WIDE_SCRIPTS: &[&[u8; 4]] = &[b"Hani", b"Hira", b"Kana", b"Hang", b"Bopo"];
+
+/// Packed by `build.rs`.
+const CJK: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/cjk.z"));
+const EMOJI: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/emoji.z"));
+
+/// Whether one of the packed faces draws `c`.
+pub(crate) fn packed_draws(c: char) -> bool {
+    ["NotoSansCJKsc-Fallback.otf", "NotoEmoji-Regular.ttf"]
+        .iter()
+        .filter_map(|file| zenith_fonts_fallback::fallback_face_by_file(file))
+        .any(|face| face.covers(c))
+}
+
+/// A packed face, unpacked once for the life of the program.
+fn unpacked(packed: &[u8], cell: &'static OnceLock<Vec<u8>>) -> &'static [u8] {
+    // Our own bytes: they unpack, and an empty face would only leave the boxes' place blank.
+    cell.get_or_init(|| miniz_oxide::inflate::decompress_to_vec(packed).unwrap_or_default())
+}
+
+/// The fonts to draw `page` with.
+pub(crate) fn context(page: &str) -> FontContext {
     let mut ctx = FontContext {
         source_cache: SourceCache::new_shared(),
         collection: Collection::new(CollectionOptions {
@@ -47,6 +70,18 @@ pub(crate) fn context() -> FontContext {
         ],
     );
 
+    // Latin, Greek and the like never need the packed faces, so most pages do not pay for them.
+    static FACES: [OnceLock<Vec<u8>>; 2] = [OnceLock::new(), OnceLock::new()];
+    let (mut cjk, mut emoji) = (Vec::new(), Vec::new());
+    if page.chars().any(|c| c >= '\u{2600}' && packed_draws(c)) {
+        let faces = [unpacked(CJK, &FACES[0])];
+        cjk = register(&mut ctx.collection, &["Noto Sans CJK SC"], &faces);
+        let faces = [unpacked(EMOJI, &FACES[1])];
+        emoji = register(&mut ctx.collection, &["Noto Emoji"], &faces);
+        ctx.collection
+            .append_generic_families(GenericFamily::Emoji, emoji.iter().copied());
+    }
+
     for (generic, ids) in [
         (GenericFamily::SansSerif, &sans),
         (GenericFamily::SystemUi, &sans),
@@ -62,8 +97,19 @@ pub(crate) fn context() -> FontContext {
     }
     for script in SCRIPTS {
         let key = FallbackKey::new(Script::from_bytes(**script), None);
+        ctx.collection.set_fallbacks(
+            key,
+            sans.iter()
+                .chain(&dejavu)
+                .chain(&emoji)
+                .chain(&cjk)
+                .copied(),
+        );
+    }
+    for script in WIDE_SCRIPTS {
+        let key = FallbackKey::new(Script::from_bytes(**script), None);
         ctx.collection
-            .set_fallbacks(key, sans.iter().chain(&dejavu).copied());
+            .set_fallbacks(key, cjk.iter().chain(&sans).copied());
     }
     ctx
 }

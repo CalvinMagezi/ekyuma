@@ -12,7 +12,11 @@ use ekyuma_snapshot::{Styled, Value};
 
 use super::Session;
 
-/// The stylesheets of one page. Each is asked for once, as a browser would.
+/// Most bytes of pictures and fonts one page holds on to for later drawings.
+const MAX_HELD: usize = 32 << 20;
+
+/// The files one page has been given. Each is asked for once, as a browser would, so that a page
+/// still open keeps its look when the run can no longer ask for anything.
 #[derive(Default)]
 pub(super) struct Sheets {
     /// Where the document was loaded from, which its sheets are named against, wherever a script
@@ -20,6 +24,9 @@ pub(super) struct Sheets {
     base: String,
     /// Shared with the running page, which is laid out from what has been had and asks for nothing.
     got: Rc<RefCell<HashMap<String, Option<Vec<u8>>>>>,
+    /// What a drawing was given besides, by address: pictures, fonts and any sheet it met first.
+    drawn: HashMap<String, Vec<u8>>,
+    held: usize,
 }
 
 impl Sheets {
@@ -27,12 +34,26 @@ impl Sheets {
         Self {
             base: page.document.base_url(&page.url).to_string(),
             got: Rc::default(),
+            drawn: HashMap::new(),
+            held: 0,
         }
     }
 
     /// The sheets had so far, by address.
     pub(super) fn got(&self) -> Rc<RefCell<HashMap<String, Option<Vec<u8>>>>> {
         Rc::clone(&self.got)
+    }
+
+    fn had(&self, url: &str) -> Option<Vec<u8>> {
+        let sheet = self.got.borrow().get(url).cloned().flatten();
+        sheet.or_else(|| self.drawn.get(url).cloned())
+    }
+
+    fn keep(&mut self, url: &str, bytes: &[u8]) {
+        if self.held + bytes.len() <= MAX_HELD {
+            self.held += bytes.len();
+            self.drawn.insert(url.to_owned(), bytes.to_vec());
+        }
     }
 
     pub(super) fn forget_missing(&mut self) {
@@ -92,6 +113,17 @@ impl<R: Resolve> Session<R> {
             dead: styled.dead,
             missing: styled.missing,
         })
+    }
+
+    /// A stylesheet, picture or font for a drawing of the open page: the copy the page already
+    /// has, or one asked for now and kept. One that could not be had is asked for again next time.
+    pub(super) fn page_file(&mut self, url: &str) -> Option<Vec<u8>> {
+        if let Some(bytes) = self.sheets.had(url) {
+            return Some(bytes);
+        }
+        let bytes = self.resource(url)?;
+        self.sheets.keep(url, &bytes);
+        Some(bytes)
     }
 
     /// How a running page's elements are measured: laid out with the sheets this session has

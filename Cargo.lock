@@ -901,6 +901,7 @@ dependencies = [
  "blitz-traits",
  "dejavu",
  "ekyuma-dom",
+ "miniz_oxide 0.8.9",
  "parley",
  "pdf-substitute-fonts",
  "png",
@@ -910,6 +911,7 @@ dependencies = [
  "stylo_static_prefs",
  "stylo_traits",
  "url",
+ "zenith-fonts-fallback",
 ]
 
 [[package]]
@@ -3287,6 +3289,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+
+[[package]]
 name = "uluru"
 version = "3.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3730,6 +3738,15 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure 0.14.0",
+]
+
+[[package]]
+name = "zenith-fonts-fallback"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e2631f3ec3a2ca6f0332458ea532c488b0457ffa30126be2188eb9f3b5547390"
+dependencies = [
+ "ttf-parser",
 ]
 
 [[package]]

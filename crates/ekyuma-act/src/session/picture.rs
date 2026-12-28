@@ -119,7 +119,7 @@ impl<R: Resolve> Session<R> {
         let picture = self.picture()?;
         let shot =
             ekyuma_render::screenshot(&picture.document, &picture.base_url, options, &mut |url| {
-                self.resource(url)
+                self.page_file(url)
             })
             .map_err(|e| match e {
                 RenderError::Size => ActError::BadSize,

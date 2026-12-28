@@ -38,6 +38,12 @@ pub const MAX_HEIGHT: u32 = 8000;
 /// How many stylesheets, images and fonts one picture may ask for.
 pub const MAX_RESOURCES: u32 = 200;
 
+/// Seconds after loading at which a page is looked at. A browser plays a page's animations while
+/// it loads, so one that fades the page in, or slides a cover away, is over by the time anyone
+/// looks. Drawn at time nothing, such a page is blank. One that never ends is caught part way, at
+/// the same point every time.
+const SETTLED: f64 = 10.0;
+
 /// Laying out a page recurses once per level of nesting, and `ekyuma-dom` allows 2,000 levels.
 const STACK_BYTES: usize = 64 << 20;
 
@@ -221,7 +227,7 @@ fn load(
         )),
         base_url: Some(base_url.to_owned()),
         net_provider: Some(queue.clone()),
-        font_ctx: Some(fonts::context()),
+        font_ctx: Some(fonts::context(html)),
         ..Default::default()
     };
     config.ua_stylesheets.extend(
@@ -278,7 +284,9 @@ fn load(
             break;
         }
     }
+    // Animations start when their element is first styled, and are then moved on.
     doc.resolve(0.0);
+    doc.resolve(SETTLED);
     (doc, missing)
 }
 

@@ -22,9 +22,14 @@
 - **Icons from a sprite** are copied into each `svg` that uses them. A sprite kept in another file is
   not fetched.
 - **Fonts.** Liberation stands in for Arial, Helvetica, Times and Courier, with DejaVu Sans behind
-  it for symbols, Arabic and Hebrew. A page that names another font gets the next one it lists,
-  unless it serves the font itself. South and East Asian scripts, Ethiopic and newer emoji draw as
-  boxes, from a fixed list of ranges in `prepare.rs`.
+  it for symbols, Arabic and Hebrew, and Noto for Chinese, Japanese, Korean and emoji (one weight,
+  so no bold, and emoji have no colour). A page that names another font gets the next one it lists,
+  unless it serves the font itself. South Asian scripts, Ethiopic, rarer Chinese characters and
+  emoji newer than the face draw as boxes, from a list of ranges in `prepare.rs`.
+- **Animations** are looked at ten seconds in (`SETTLED` in `lib.rs`), so what fades or slides in
+  is there and a cover that slides away is gone. One that lasts longer is caught part way, one that
+  never ends at a fixed point of its cycle, and a message a stylesheet removes after a few seconds
+  is already removed, in pictures and in snapshots.
 - **Pictures** (`ekyuma-render/src/pictures.rs`). `srcset`, `<picture>` and a video's poster are
   settled before drawing, reading only width queries. AVIF and ICO cannot be decoded, so they show
   their `alt` text unless the page offers another type. `image-set()` in a stylesheet draws nothing.
@@ -44,8 +49,9 @@
   can exhaust memory. The process dies and the host sees the lane end; drawing in a child process
   would turn that into `render_failed`.
 - **Cookies** are sent only to the page's own origin when fetching what a picture needs, so images
-  behind a sign-in on another host are missing. Every picture fetches its resources again, against
-  the lane's request and byte budget.
+  behind a sign-in on another host are missing. A page keeps what its pictures were given, up to
+  32 MB, so a later picture of it asks only for what it has not had. What it never had still counts
+  against the lane's budget and is missing once that is spent.
 - **Cost.** The worker grows by about the size of a style and layout engine. A host that cannot pay
   that builds `ekyuma-tool` without the `screenshot` feature.
 - **Time.** Drawing is bounded by the lane's CPU cap only, and images are decoded without a size
