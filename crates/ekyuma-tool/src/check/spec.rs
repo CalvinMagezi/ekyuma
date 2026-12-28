@@ -19,6 +19,7 @@ struct RawCheck {
     #[serde(default)]
     allow_private: Vec<String>,
     network: Option<String>,
+    time_zone: Option<String>,
     scripts: Option<bool>,
     timeout_ms: Option<u32>,
     max_requests: Option<u32>,
@@ -324,6 +325,8 @@ pub struct Check {
     pub allow: Vec<String>,
     pub allow_private: Vec<String>,
     pub network: Option<String>,
+    /// The IANA zone page scripts run in. UTC when left out.
+    pub time_zone: Option<String>,
     pub scripts: bool,
     pub max_requests: Option<u32>,
     /// The names of the people the check plays, each with a browser of their own. Empty in a
@@ -353,12 +356,18 @@ impl Check {
                 .map_err(|e| format!("step {}: {e}", i + 1))?;
             steps.push(step);
         }
+        if let Some(zone) = &raw.time_zone
+            && !ekyuma_act::known_time_zone(zone)
+        {
+            return Err("time_zone is not a known IANA zone name".to_owned());
+        }
         Ok(Self {
             name: raw.name.unwrap_or_else(|| file_name.to_owned()),
             base: raw.base,
             allow: raw.allow,
             allow_private: raw.allow_private,
             network: raw.network,
+            time_zone: raw.time_zone,
             scripts: raw.scripts.unwrap_or(true),
             max_requests: raw.max_requests,
             people,

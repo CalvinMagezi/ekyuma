@@ -11,5 +11,6 @@ log frame
 log arrived
 > see "Arrived at last": yes
 > click button "Break": done
+log window saw an error
 log after the error
 uncaught error

@@ -27,9 +27,9 @@ when Ekyuma's answers change, whether for the worse or the better.
 |---|---|---|
 | `cannot-use` | a button marked `aria-disabled` can be pressed | a browser fires the click too; only Playwright waits for it |
 | `covered` | a button under an overlay can be pressed | no hit testing yet (`docs/techdebt/reach-limits.md`) |
-| `dom` | ranges, selection, `XMLSerializer`, `window.origin`, named access, `CSS.supports`, `elementFromPoint`, focus, `compareDocumentPosition`, filling an editable box | not built yet |
+| `dom` | an element's `id` is not a name on `window`; an editable box cannot be filled | `docs/techdebt/page-reach-limits.md` |
 | `events` | no `beforeinput`; `change` fires at the fill, not on leaving the field | not built yet |
-| `gaps-in-use` | no canvas, popover or worker from a blob | not built yet |
-| `language` | one locale, no time zones, no word or slash dates, no `crypto.subtle` | not built yet |
+| `gaps-in-use` | no popover or worker from a blob | not built yet |
+| `language` | French and German are written as English, and currencies and lists as `en-US` writes them | English only |
 | `platform` | the names it lists | not built yet |
-| `timing` | a frame runs after a zero timeout; an uncaught error in a listener is not told to `window` | not built yet |
+| `timing` | a frame runs after a zero timeout | not built yet |

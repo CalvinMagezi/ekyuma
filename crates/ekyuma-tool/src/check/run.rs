@@ -136,11 +136,15 @@ pub fn run(
     let tape = how.tape.as_deref();
     let began = Instant::now();
     let open = |policy: Policy| {
-        lane(policy, check.scripts, start, &logins, tape).map_err(|e| match e {
+        let mut s = lane(policy, check.scripts, start, &logins, tape).map_err(|e| match e {
             LaneError::Tls => "could not set up TLS".to_owned(),
             LaneError::Act(e) => e.to_string(),
             LaneError::Profile(m) => m,
-        })
+        })?;
+        if let Some(zone) = &check.time_zone {
+            s.set_time_zone(zone);
+        }
+        Ok::<_, String>(s)
     };
     let report = std::thread::scope(|scope| {
         let mut people = Vec::new();

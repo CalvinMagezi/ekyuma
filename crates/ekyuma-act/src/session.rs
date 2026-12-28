@@ -305,6 +305,8 @@ pub struct Session<R: Resolve> {
     /// Pop-ups shown since the caller last asked, and whether it said to answer them yes.
     dialogs: Vec<Dialog>,
     accept_dialogs: bool,
+    /// The time zone page scripts run in: an input of the run, UTC when not given.
+    time_zone: String,
     /// Use what a person could not, for the next action.
     force: bool,
     /// From the last snapshot's styles: what is hidden, and what a click passes through.
@@ -384,6 +386,7 @@ impl<R: Resolve> Session<R> {
             typed: HashMap::new(),
             dialogs: Vec::new(),
             accept_dialogs: false,
+            time_zone: "UTC".to_owned(),
             force: false,
             out_of_reach: Default::default(),
             secret_fields: HashMap::new(),
@@ -571,7 +574,16 @@ impl<R: Resolve> Session<R> {
         result
     }
 
-    /// `text` with every known secret blanked out. For anything a caller will read.
+    /// The time zone pages from here on run in, by IANA name. `false` for a name there is no zone
+    /// of, which changes nothing.
+    pub fn set_time_zone(&mut self, name: &str) -> bool {
+        let known = ekyuma_script::known_time_zone(name);
+        if known {
+            name.clone_into(&mut self.time_zone);
+        }
+        known
+    }
+
     /// Answer the page's `confirm` and `prompt` with yes until this is called again. They are
     /// answered no otherwise, so nothing a pop-up guards happens unless the caller asked for it.
     pub fn set_accept_dialogs(&mut self, accept: bool) {
@@ -583,6 +595,7 @@ impl<R: Resolve> Session<R> {
         std::mem::take(&mut self.dialogs)
     }
 
+    /// `text` with every known secret blanked out. For anything a caller will read.
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());

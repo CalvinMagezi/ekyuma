@@ -501,6 +501,26 @@ fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
     w.finish();
 }
 
+#[test]
+fn a_run_can_be_given_a_time_zone() {
+    let base = one_page(
+        "<p id=o></p><script>document.getElementById('o').textContent = \
+         'at ' + new Date('2026-03-05T14:07:00Z').toLocaleTimeString('en-GB');</script>"
+            .to_owned(),
+    );
+    let mut w = Worker::start(&[]);
+    let refused = w.call(json!({"id": 0, "op": "init",
+        "policy": {"scope": "listed", "time_zone": "Nowhere/Town"}}));
+    assert_eq!(refused["error"]["code"], "bad_policy", "{refused}");
+    let started = w.call(json!({"id": 1, "op": "init", "policy": {"scope": "listed",
+        "allow_private": [base], "scripts": true, "time_zone": "Africa/Kampala"}}));
+    assert_eq!(started["ok"], true, "{started}");
+    w.call(json!({"id": 2, "op": "open", "url": format!("{base}/")}));
+    let snap = w.text("snapshot");
+    assert!(snap.contains("at 17:07:00"), "{snap}");
+    w.finish();
+}
+
 #[cfg(feature = "screenshot")]
 #[test]
 fn layout_is_told_and_compared_over_the_pipe_without_the_login() {

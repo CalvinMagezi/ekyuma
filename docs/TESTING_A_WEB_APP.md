@@ -112,6 +112,7 @@ size of targets, and a listener added by a script is not seen.
 | `allow_private` | the same, for one on this machine or your network |
 | `network` | the connection the run starts on |
 | `scripts` | page scripts, on unless `false` |
+| `time_zone` | the zone page scripts run in, such as `Africa/Kampala`. UTC unless set |
 | `max_requests` | 1,000 unless set |
 
 A run reaches the origin of `base` and what the file lists, and nothing else. A refused request shows in

@@ -16,11 +16,19 @@ struct Worker {
 
 impl Worker {
     fn start() -> Worker {
-        Worker::on(ekyuma_fixtures::start())
+        Worker::start_in(None)
+    }
+
+    fn start_in(time_zone: Option<&str>) -> Worker {
+        Worker::in_zone_on(ekyuma_fixtures::start(), time_zone)
     }
 
     /// A worker that may reach the app on `port` of this machine.
     fn on(port: u16) -> Worker {
+        Worker::in_zone_on(port, None)
+    }
+
+    fn in_zone_on(port: u16, time_zone: Option<&str>) -> Worker {
         let base = format!("http://127.0.0.1:{port}");
         let mut child = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
             .stdin(Stdio::piped())
@@ -37,8 +45,12 @@ impl Worker {
             base,
         };
         let base = w.base.clone();
+        let mut policy = json!({"scope": "listed", "allow_private": [base], "scripts": true});
+        if let Some(zone) = time_zone {
+            policy["time_zone"] = json!(zone);
+        }
         w.ok(json!({"op": "init",
-            "policy": {"scope": "listed", "allow_private": [base], "scripts": true},
+            "policy": policy,
             "profiles": [{"name": "test", "origins": [base],
                 "secrets": {"user": ekyuma_fixtures::USER, "pass": ekyuma_fixtures::PASSWORD}}]}));
         w
@@ -156,6 +168,22 @@ fn a_saved_run_passes_again_and_after_the_page_has_changed() {
     assert_eq!(code, 0, "{said}");
     let (code, said) = run("rows-moved", &moved(check));
     assert_eq!(code, 0, "{said}");
+}
+
+#[test]
+fn a_run_in_a_time_zone_is_saved_with_it() {
+    let mut w = Worker::start_in(Some("Africa/Kampala"));
+    w.open("/rows");
+    let saved = w.ok(json!({"op": "save_check", "name": "rows",
+        "expect": [{"expect_text": "Call the bank"}]}));
+    assert_eq!(saved["check"]["time_zone"], "Africa/Kampala", "{saved}");
+    let (code, said) = run("rows-zone", &saved["check"]);
+    assert_eq!(code, 0, "{said}");
+    let mut odd = saved["check"].clone();
+    odd["time_zone"] = json!("Nowhere/Town");
+    let (code, said) = run("rows-zone-odd", &odd);
+    assert_ne!(code, 0, "{said}");
+    assert!(said.contains("time_zone"), "{said}");
 }
 
 #[test]

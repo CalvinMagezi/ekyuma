@@ -1,4 +1,4 @@
 log missing = Audio AudioContext DOMMatrix DataTransfer ElementInternals EventSource FontFace ImageData MediaRecorder MediaSource Notification OffscreenCanvas Path2D SharedWorker SpeechSynthesisUtterance 
-log navigator missing = geolocation mediaDevices storage share vibrate credentials locks wakeLock connection
+log navigator missing = geolocation mediaDevices storage share vibrate credentials wakeLock connection
 log element missing = showPopover requestFullscreen computedStyleMap
 log document missing = execCommand startViewTransition exitFullscreen evaluate

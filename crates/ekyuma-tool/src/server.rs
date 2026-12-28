@@ -564,11 +564,19 @@ fn handle(
         let scripts = policy.scripts;
         let network_name = policy.network.clone();
         let downloads = policy.downloads;
+        let time_zone = policy.time_zone.clone();
+        if time_zone
+            .as_deref()
+            .is_some_and(|name| !ekyuma_act::known_time_zone(name))
+        {
+            return err(id, "bad_policy", "time_zone is not a known IANA zone name");
+        }
         let setup = Setup {
             scripts,
             allow_private: policy.allow_private.clone(),
             max_requests: policy.max_requests,
             network: policy.network.clone(),
+            time_zone: time_zone.clone(),
         };
         if session.is_some() {
             return err(id, "already_initialized", "init was already sent");
@@ -590,6 +598,9 @@ fn handle(
             Err(LaneError::Act(e)) => return act_error(id, &e),
             Err(LaneError::Profile(m)) => return err(id, "bad_profile", &m),
         };
+        if let Some(name) = &time_zone {
+            s.set_time_zone(name);
+        }
         if let Some(w) = window
             && let Err(e) = s.set_window(window_of(w.width, w.height))
         {

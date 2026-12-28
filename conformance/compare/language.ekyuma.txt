@@ -1,13 +1,13 @@
 log date iso = 2026-03-05T14:07:09.000Z
-log date words = false
-log date long words = false
-log date slashes = false
+log date words = true
+log date long words = true
+log date slashes = true
 log toDateString = Thu Mar 05 2026
 log toLocaleDateString = 3/5/2026
 log toLocaleDateString long = March 5, 2026
-log toLocaleDateString gb = 3/5/2026
+log toLocaleDateString gb = 05/03/2026
 log toLocaleDateString fr = March
-log zone = 14:07
+log zone = 17
 log number = 1,234,567.5
 log number de = 1,234,567.5
 log currency = -$3.50
@@ -48,7 +48,7 @@ log base64 = hi
 log encoder = 195,169
 log uuid = 36
 log random bytes = 4
-log subtle threw TypeError
+log subtle = function
 log json date = {"d":"2026-03-05T14:07:09.000Z"}
 log weakref = object
 log bigint = 18446744073709551616

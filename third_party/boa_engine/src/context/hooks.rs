@@ -205,6 +205,12 @@ pub trait HostHooks {
             .map_or(0, UtcOffset::whole_seconds)
     }
 
+    /// Ekyuma: the offset in force at a local time, given as if its digits were UTC. Around a
+    /// change of the clocks this is not the offset at that UTC moment.
+    fn local_to_utc_offset_seconds(&self, local_seconds: i64) -> i32 {
+        self.local_timezone_offset_seconds(local_seconds)
+    }
+
     /// Gets the maximum size in bits that can be allocated for an `ArrayBuffer` or a
     /// `SharedArrayBuffer`.
     ///

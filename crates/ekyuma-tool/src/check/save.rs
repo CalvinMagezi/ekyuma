@@ -24,6 +24,7 @@ pub(crate) struct Setup {
     pub allow_private: Vec<String>,
     pub max_requests: Option<u32>,
     pub network: Option<String>,
+    pub time_zone: Option<String>,
 }
 
 /// What a caller asks to have saved.
@@ -405,6 +406,10 @@ pub(crate) fn save(
     }
     if let Some(network) = &setup.network {
         check.insert("network".into(), json!(network));
+    }
+    // A run in a zone reads its own dates, so a later run needs the same one.
+    if let Some(time_zone) = &setup.time_zone {
+        check.insert("time_zone".into(), json!(time_zone));
     }
     let all: Vec<Value> = steps
         .iter()

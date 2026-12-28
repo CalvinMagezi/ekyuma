@@ -160,7 +160,6 @@ const LACKS: &[&str] = &[
     "Path2D",
     "SharedWorker",
     "SpeechSynthesisUtterance",
-    "XMLSerializer",
     "speechSynthesis",
 ];
 

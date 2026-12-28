@@ -1255,6 +1255,8 @@ fn a_page_that_measures_for_ever_stops_being_laid_out() {
 }
 
 mod idb;
+mod platform;
+mod reach;
 mod slow;
 mod workers;
 
@@ -1288,6 +1290,7 @@ fn an_arrow_in_an_arrow_keeps_the_methods_this() {
 mod compat;
 mod cssom;
 mod custom;
+mod dates;
 mod documents;
 mod elements;
 mod shadow;

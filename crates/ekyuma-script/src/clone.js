@@ -11,6 +11,7 @@
   const stringify = JSON.stringify;
   const parse = JSON.parse;
   const define = Object.defineProperty;
+  const Key = g.CryptoKey;
 
   const MAX_LENGTH = 1000000; // elements of one array that is copied or used as a key
   const fail = (name, message) => new DOMException(message || name, name);
@@ -63,7 +64,7 @@
       if (typeof v !== 'object' || proxies.has(v)) throw fail('DataCloneError', 'This value cannot be copied');
       let id = seen.get(v);
       if (id === undefined) {
-        if (v === g || v instanceof EventTarget || (Node && v instanceof Node) || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet) {
+        if (v === g || v instanceof EventTarget || (Node && v instanceof Node) || v instanceof Promise || v instanceof WeakMap || v instanceof WeakSet || (Key && v instanceof Key)) {
           throw fail('DataCloneError', 'This object cannot be copied');
         }
         id = nodes.length;

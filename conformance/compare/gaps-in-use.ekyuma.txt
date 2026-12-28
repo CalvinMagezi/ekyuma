@@ -1,5 +1,5 @@
 > click button "Draw": done
-uncaught error
+log drew
 > click button "Use tip": done
 log tip used
 > click button "Show tip": done

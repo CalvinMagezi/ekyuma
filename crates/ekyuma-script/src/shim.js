@@ -76,6 +76,8 @@
     return { get: (k) => of(k).get(k), set: (k, v) => { of(k).set(k, v); }, eachNumbered: (f) => { eachEntry(numbered, f); } };
   };
   const listeners = byTarget();
+  // Told of each error nothing caught, once `reach.js` has said how.
+  let uncaught = null;
   // An error nothing caught, told as a browser's console tells it: its kind and where it was thrown.
   const say = (x) => {
     let told = 'an error that could not be read';
@@ -87,6 +89,7 @@
       } else told = String(x && x.message || x);
     } catch (_e) { /* the page's own error object would not say */ }
     ek('error', told);
+    if (uncaught) uncaught(x);
   };
   let now = 0;
   let nextTimer = 1;
@@ -533,8 +536,6 @@ class EventTarget {
       }
       N('defaultclick', this.__id, form ? form.__id : -1);
     }
-    focus() {}
-    blur() {}
     scrollIntoView() {}
     getBoundingClientRect() { const b = boxOf(this); return b ? new g.DOMRect(b.x, b.y, b.width, b.height) : new g.DOMRect(); }
     getClientRects() { const b = boxOf(this); return b && b.shown ? [new g.DOMRect(b.x, b.y, b.width, b.height)] : []; }
@@ -680,7 +681,6 @@ class EventTarget {
     get URL() { return g.location.href; }
     get location() { return beside(this) ? null : g.location; }
     get defaultView() { return beside(this) ? null : g; }
-    get activeElement() { return this.body; }
     get currentScript() { return beside(this) ? null : currentScript; }
     createElement(t) { const made = wrap(N('create', String(t))); return beside(this) ? owned(this, made) : upgraded(made); }
     createElementNS(ns, t) {
@@ -693,8 +693,6 @@ class EventTarget {
     // A copy for another document runs no element's code; one for the page is upgraded.
     importNode(n, deep) { const copy = wrap(N('clone', n.__id, !!deep)); return beside(this) ? owned(this, copy) : upgraded(copy); }
     adoptNode(n) { if (n.parentNode) n.remove(); if (beside(this)) madeBy.set(n, this); else madeBy.delete(n); return n; }
-    elementFromPoint() { return null; }
-    createRange() { return { setStart() {}, setEnd() {}, selectNodeContents() {}, collapse() {}, detach() {}, getBoundingClientRect: () => ({ top: 0, left: 0, right: 0, bottom: 0, width: 0, height: 0 }), createContextualFragment: (h) => { const t = document.createElement('template'); t.innerHTML = String(h); return t.content; } }; }
     createTextNode(s) { return owned(this, wrap(N('textnode', String(s)))); }
     createComment(s) { return owned(this, wrap(N('commentnode', String(s)))); }
     createDocumentFragment() { return owned(this, wrap(N('fragment'))); }
@@ -1473,7 +1471,6 @@ class EventTarget {
     def(E, 'normalize', { value() {} });
     def(E, 'isSameNode', { value(o) { return this === o; } });
     def(E, 'isEqualNode', { value(o) { return !!o && this.nodeType === o.nodeType && this.nodeType === 1 ? this.outerHTML === o.outerHTML : this === o || (!!o && this.nodeValue === o.nodeValue && this.nodeType === o.nodeType); } });
-    def(E, 'compareDocumentPosition', { value(o) { if (this === o) return 0; if (this.contains(o)) return 20; if (o.contains(this)) return 10; const all = document.querySelectorAll('*'); const a = all.indexOf(this); const b = all.indexOf(o); return (a < b ? 4 : 2) | 32; } });
     def(E, 'contentEditable', { get() { return this.getAttribute('contenteditable') || 'inherit'; }, set(v) { this.setAttribute('contenteditable', String(v)); } });
     def(E, 'isContentEditable', { get() { const v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; } });
     def(E, 'draggable', { get() { return this.getAttribute('draggable') === 'true'; }, set(v) { this.setAttribute('draggable', v ? 'true' : 'false'); } });
@@ -1566,10 +1563,8 @@ class EventTarget {
     defd('scripts', { get() { return D.querySelectorAll('script'); } });
     defd('fonts', { get() { return { ready: Promise.resolve(), status: 'loaded', load() { return Promise.resolve([]); }, check() { return true; }, addEventListener() {}, removeEventListener() {}, forEach() {} }; } });
     if (!D.getElementsByName) D.getElementsByName = (n) => D.querySelectorAll('[name="' + String(n).replace(/"/g, '') + '"]');
-    if (!D.elementsFromPoint) D.elementsFromPoint = () => [];
     if (!D.getSelection) D.getSelection = () => g.getSelection();
   }
-  g.getSelection = () => ({ rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null, anchorOffset: 0, focusOffset: 0, toString: () => '', removeAllRanges() {}, addRange() {}, removeRange() {}, collapse() {}, getRangeAt() { throw new Error('IndexSizeError'); } });
   g.reportError = (e) => { say(e); };
   g.print = () => {};
   g.open = () => null;
@@ -2077,31 +2072,12 @@ class EventTarget {
     }
     return out.join('');
   };
-  g.crypto = {
-    getRandomValues(a) { for (let i = 0; i < a.length; i++) a[i] = Math.floor(Math.random() * 256 ** (a.BYTES_PER_ELEMENT || 1)); return a; },
-    randomUUID() { const h = () => Math.floor(Math.random() * 65536).toString(16).padStart(4, '0'); return h() + h() + '-' + h() + '-4' + h().slice(1) + '-a' + h().slice(1) + '-' + h() + h() + h(); },
-  };
-  g.BroadcastChannel = class BroadcastChannel { constructor(n) { this.name = n; } postMessage() {} close() {} addEventListener() {} removeEventListener() {} };
   g.Event.prototype.initEvent = function (t, b, c) { this.type = t; this.bubbles = !!b; this.cancelable = !!c; };
-  g.CSS = { supports: () => false, escape: (s) => String(s) };
+  g.CSS = { escape: (s) => String(s) };
   g.postMessage = function (data) { g.setTimeout(() => { const ev = new Event('message'); ev.data = data; ev.origin = g.location.origin; g.dispatchEvent(ev); }, 0); };
   // A small English-only Intl: enough for apps that format dates and numbers, never a source of
   // locale-dependent behaviour (a run is the same on every machine).
   if (typeof g.Intl === 'undefined') {
-    const pad = (n, w = 2) => String(n).padStart(w, '0');
-    const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
-    class DateTimeFormat {
-      constructor(_l, o) { this.o = o || {}; }
-      format(d) {
-        const x = d === undefined ? new Date() : new Date(d); const o = this.o;
-        if (o.month === 'long' || o.month === 'short') { const m = MONTHS[x.getUTCMonth()]; return (o.month === 'short' ? m.slice(0, 3) : m) + (o.day ? ' ' + x.getUTCDate() : '') + (o.year ? ', ' + x.getUTCFullYear() : ''); }
-        if (o.hour || o.timeStyle) return pad(x.getUTCHours()) + ':' + pad(x.getUTCMinutes());
-        return x.getUTCFullYear() + '-' + pad(x.getUTCMonth() + 1) + '-' + pad(x.getUTCDate());
-      }
-      formatToParts(d) { return [{ type: 'literal', value: this.format(d) }]; }
-      resolvedOptions() { return { locale: 'en', calendar: 'gregory', numberingSystem: 'latn', timeZone: 'UTC' }; }
-      static supportedLocalesOf() { return ['en']; }
-    }
     // English numbers, as `en-US` writes them. Other locales are not told apart.
     const SYMBOLS = { __proto__: null, USD: '$', EUR: '€', GBP: '£', JPY: '¥', INR: '₹', KRW: '₩', VND: '₫', ILS: '₪', CNY: 'CN¥', CAD: 'CA$', AUD: 'A$', NZD: 'NZ$', HKD: 'HK$', MXN: 'MX$', BRL: 'R$', TWD: 'NT$', XAF: 'FCFA', XCD: 'EC$' };
     const PLACES = { __proto__: null, BIF: 0, CLP: 0, DJF: 0, GNF: 0, ISK: 0, JPY: 0, KMF: 0, KRW: 0, PYG: 0, RWF: 0, UGX: 0, VND: 0, VUV: 0, XAF: 0, XOF: 0, XPF: 0, BHD: 3, IQD: 3, JOD: 3, KWD: 3, LYD: 3, OMR: 3, TND: 3 };
@@ -2177,42 +2153,10 @@ class EventTarget {
     }
     class ListFormat { constructor(_l, o) { this.o = o || {}; } format(l) { l = [...l]; const w = this.o.type === 'disjunction' ? 'or' : 'and'; return l.length < 3 ? l.join(' ' + w + ' ') : l.slice(0, -1).join(', ') + ', ' + w + ' ' + l[l.length - 1]; } static supportedLocalesOf() { return ['en']; } }
     class Segmenter { segment(s) { const out = Array.from(String(s)).map((c, i) => ({ segment: c, index: i, input: s })); return out; } static supportedLocalesOf() { return ['en']; } }
-    // Boa has no locale data: Date's locale methods would print the long `toString` form. These give
-    // the English forms a page expects, in UTC (the run has no time zone of its own).
-    const clock12 = (x, o) => {
-      const h = x.getUTCHours();
-      const twentyFour = o.hour12 === false || o.hourCycle === 'h23' || o.hourCycle === 'h24';
-      const hh = twentyFour ? pad(h) : (o.hour === '2-digit' ? pad(h % 12 || 12) : String(h % 12 || 12));
-      return hh + ':' + pad(x.getUTCMinutes()) + (twentyFour ? '' : (h < 12 ? ' AM' : ' PM'));
-    };
-    const dayText = (x, o) => {
-      if (o.month === 'long' || o.month === 'short') {
-        const m = MONTHS[x.getUTCMonth()];
-        return (o.weekday ? ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][x.getUTCDay()] + ', ' : '') + (o.month === 'short' ? m.slice(0, 3) : m) + (o.day ? ' ' + x.getUTCDate() : '') + (o.year ? ', ' + x.getUTCFullYear() : '');
-      }
-      return (x.getUTCMonth() + 1) + '/' + x.getUTCDate() + '/' + x.getUTCFullYear();
-    };
-    // Browsers also read `2026-12-09 02:10:52` (a space, no zone: SQLite's form) and any number of fraction digits. Boa does not.
-    const NativeDate = g.Date;
-    const fixDate = (v) => {
-      if (typeof v !== 'string') return v;
-      const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$/.exec(v.trim());
-      if (!m) return v;
-      // Three fractional digits is all Boa reads; a space or a missing zone means UTC here.
-      return m[1] + 'T' + m[2] + (m[3] ? '.' + (m[3] + '00').slice(0, 3) : '') + (m[4] || 'Z');
-    };
-    const PatchedDate = new Proxy(NativeDate, {
-      construct(t, a, nt) { return Reflect.construct(t, a.length === 1 ? [fixDate(a[0])] : a, nt === PatchedDate ? t : nt); },
-      get(t, k, r) { return k === 'parse' ? (v) => t.parse(fixDate(String(v))) : Reflect.get(t, k, t); },
-    });
-    g.Date = PatchedDate;
-    const dp = Date.prototype;
-    Object.defineProperty(dp, 'toLocaleTimeString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : clock12(this, o || {}); } });
-    Object.defineProperty(dp, 'toLocaleDateString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}); } });
-    Object.defineProperty(dp, 'toLocaleString', { configurable: true, writable: true, value(_l, o) { return Number.isNaN(this.getTime()) ? 'Invalid Date' : dayText(this, o || {}) + ', ' + clock12(this, o || {}); } });
+    // `Intl.DateTimeFormat` and the locale methods of `Date` are in `dates.js`.
     Object.defineProperty(Number.prototype, 'toLocaleString', { configurable: true, writable: true, value(l, o) { return new NumberFormat(l, o).format(Number.prototype.valueOf.call(this)); } });
     Object.defineProperty(BigInt.prototype, 'toLocaleString', { configurable: true, writable: true, value() { const text = String(BigInt.prototype.valueOf.call(this)); return text[0] === '-' ? '-' + thousands(text.slice(1)) : thousands(text); } });
-    g.Intl = { DateTimeFormat, NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
+    g.Intl = { NumberFormat, Collator, PluralRules, RelativeTimeFormat, ListFormat, Segmenter, getCanonicalLocales: (l) => [].concat(l || []), supportedValuesOf: () => [] };
   }
   // Deterministic Math.random: the seed is a run input.
   Math.random = () => { seed ^= seed << 13; seed >>>= 0; seed ^= seed >>> 17; seed ^= seed << 5; seed >>>= 0; return seed / 4294967296; };
@@ -2417,6 +2361,9 @@ class EventTarget {
       accepts: () => ek('accepts'),
     },
   });
+  Object.defineProperty(g, '__dateBridge', { configurable: true, value: (name, seconds) => ek('zone', name, seconds) });
+  Object.defineProperty(g, '__reachBridge', { configurable: true, value: { boxOf, isProperty, onUncaught: (f) => { uncaught = f; Object.defineProperty(g.__ek, 'uncaught', { value: f }); } } });
+  Object.defineProperty(g, '__cryptoBridge', { configurable: true, value: (...a) => ek('webcrypto', ...a) });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,
     value: {
