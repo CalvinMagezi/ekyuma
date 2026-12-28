@@ -27,7 +27,7 @@ pub use connector::{
     CacheUse, Connector, CookieStore, FetchError, Method, Request, Response, Step,
 };
 pub use cors::{Asker, Blocked, Credentials, Mode, Tainting, forbidden_header};
-pub use ledger::Spent;
+pub use ledger::{Keeping, Spent, address_key};
 pub use system_resolver::SystemResolver;
 pub use tape::{Exchange, Failure, Frame, Heard, Tape};
 pub use text::decode;

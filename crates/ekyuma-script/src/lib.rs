@@ -925,6 +925,12 @@ impl ScriptRuntime {
         self.take_report()
     }
 
+    /// The modules fetched ahead that the page has not imported: the parts it loads only when it
+    /// needs them, which a browser would not have asked for yet.
+    pub fn unimported_modules(&self) -> Vec<String> {
+        self.modules.unused()
+    }
+
     /// `<link rel="modulepreload" href=...>`: the page names the modules it is about to need, which
     /// is the one place a router's lazy route chunk (behind a long table of dynamic imports that
     /// are not fetched ahead) is spelled out. Each one is fetched with the static graph under it.

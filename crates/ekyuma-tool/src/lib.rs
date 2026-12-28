@@ -15,6 +15,7 @@ mod check;
 mod layout;
 mod protocol;
 mod server;
+mod speed;
 mod supervise;
 mod tape;
 mod worker;

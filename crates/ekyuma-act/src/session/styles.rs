@@ -30,6 +30,11 @@ impl Sheets {
         }
     }
 
+    /// The sheets had so far, by address.
+    pub(super) fn got(&self) -> Rc<RefCell<HashMap<String, Option<Vec<u8>>>>> {
+        Rc::clone(&self.got)
+    }
+
     pub(super) fn forget_missing(&mut self) {
         self.got.borrow_mut().retain(|_, sheet| sheet.is_some());
     }

@@ -1,5 +1,6 @@
 use crate::branches::{self, Branches, Forked, ToTrunk};
 use crate::layout;
+use crate::speed::{self, Baseline};
 use crate::supervise::time_for_branch;
 use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
@@ -108,6 +109,37 @@ fn usage(s: &Live) -> Value {
         "from_cache": a.from_cache,
         "heaviest": heaviest,
     })
+}
+
+/// The window a page is measured at when none is named: a phone's.
+const PHONE_WIDTH: u32 = 390;
+
+fn speed_of(
+    s: &mut Live,
+    id: &Value,
+    url: Option<&str>,
+    width: u32,
+    pictures: bool,
+    baseline: Option<&Value>,
+) -> (String, bool) {
+    // Read first, so that a mistake costs no data.
+    let before = match baseline.map(Baseline::read) {
+        Some(None) => {
+            let why = "baseline is the `baseline` of an earlier speed answer";
+            return (err(id, "bad_value", why), false);
+        }
+        read => read.flatten(),
+    };
+    let visit = s.visit(url, width, pictures);
+    let loaded = reached(&visit);
+    let reply = match visit {
+        Ok(visit) => {
+            let result = scrubbed(s, speed::report(&visit, before.as_ref()));
+            ok(id, with_dialogs(s, result))
+        }
+        Err(e) => act_error(id, &e),
+    };
+    (reply, loaded)
 }
 
 pub(crate) fn act_error(id: &Value, e: &ActError) -> String {
@@ -600,6 +632,27 @@ fn handle(
             }
             Err(e) => act_error(id, &e),
         },
+        Op::Speed {
+            url,
+            width,
+            pictures,
+            baseline,
+        } => {
+            // Read before the visit: a page's script may move it on.
+            let address = url.or_else(|| s.page().map(|p| p.url.to_string()));
+            let (reply, loaded) = speed_of(
+                s,
+                id,
+                address.as_deref(),
+                width.unwrap_or(PHONE_WIDTH),
+                pictures.unwrap_or(true),
+                baseline.as_ref(),
+            );
+            if let Some(url) = address.filter(|_| loaded) {
+                kept.journal.push(began, Entry::Open { url });
+            }
+            reply
+        }
         Op::Download { file: number } => match s.download(number) {
             Ok(got) => {
                 use base64::Engine as _;

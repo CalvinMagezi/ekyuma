@@ -147,6 +147,22 @@ pub enum Op {
     /// What the run has spent: data, requests, cache reuses and the heaviest addresses. What
     /// broke is `problems`.
     Usage,
+    /// Why a page is slow or heavy. Loads `url`, or the open page again, as a first visit (nothing
+    /// cached, no service worker, cookies and storage kept), and answers with what it asked for,
+    /// what blocks the first paint, what to fix and how long it would take on a slow connection.
+    /// `baseline` is the `baseline` of an earlier answer (or that whole answer), to say what
+    /// changed. `pictures` (default true) also fetches the pictures and fonts a browser would.
+    /// `width` is the window's (default 390, a phone).
+    Speed {
+        #[serde(default)]
+        url: Option<String>,
+        #[serde(default)]
+        width: Option<u32>,
+        #[serde(default)]
+        pictures: Option<bool>,
+        #[serde(default)]
+        baseline: Option<serde_json::Value>,
+    },
     /// The event log from entry `since` (default 0).
     Log {
         #[serde(default)]

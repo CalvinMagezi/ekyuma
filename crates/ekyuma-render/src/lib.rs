@@ -151,6 +151,28 @@ pub fn screenshot(
     on_big_stack(fetch, move |fetch| draw(&html, base_url, options, fetch))
 }
 
+/// Ask `fetch` for everything a drawing of the page at this window `width` would, and draw
+/// nothing. For weighing a page: its pictures, fonts and the files its stylesheets name.
+pub fn fetch_named(
+    document: &Document,
+    base_url: &str,
+    width: u32,
+    fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Result<(), RenderError> {
+    let options = Options {
+        width,
+        ..Options::default()
+    };
+    if !(MIN_SIDE..=MAX_WIDTH).contains(&width) {
+        return Err(RenderError::Size);
+    }
+    let html = prepare::html(document, width);
+    on_big_stack(fetch, move |fetch| {
+        load(&html, base_url, options, &[UA_EXTRA], fetch);
+        Ok(())
+    })
+}
+
 /// Run the engine on its own thread for the larger stack. Fetching stays on the caller's, where the
 /// session and its door live.
 fn on_big_stack<T: Send>(

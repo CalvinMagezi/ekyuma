@@ -42,6 +42,12 @@ send it to that copy, which starts with the page as it stood: what was typed, wh
 memory, cookies and storage. `{"op":"close","branch":"b1"}` ends one. Linux and Android. What is not
 copied is in [docs/techdebt/branch-limits.md](docs/techdebt/branch-limits.md).
 
+## Why is this app slow?
+
+`{"op":"speed"}` visits the open page as a first-time visitor and says what it weighs, what holds
+back the first paint, what to fix, how long it would take on 3g and 2g, and what changed since an
+earlier look. See [docs/SPEED.md](docs/SPEED.md).
+
 ## Catching visual changes
 
 `{"op":"layout"}` looks at the open page at phone and wide widths (390 and 1280, or `widths`) and says

@@ -5,7 +5,7 @@
 //! page's back.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -30,6 +30,10 @@ pub(crate) const MAX_MODULE_BYTES: usize = 16 * 1024 * 1024;
 pub(crate) struct PageModules {
     sources: RefCell<HashMap<String, String>>,
     parsed: RefCell<HashMap<String, Module>>,
+    /// Fetched ahead for an `import()` alone: no static import reaches them.
+    lazy: RefCell<HashSet<String>>,
+    /// Asked for by the page: a static import, or an `import()` that ran.
+    asked: RefCell<HashSet<String>>,
 }
 
 fn type_error(m: impl Into<String>) -> JsError {
@@ -56,6 +60,18 @@ impl PageModules {
         self.sources.borrow_mut().insert(url.to_owned(), source);
     }
 
+    /// Fetched ahead for an `import()` that has not run. A file that failed to parse is not one:
+    /// only how it was reached and whether it was asked for count.
+    pub(crate) fn unused(&self) -> Vec<String> {
+        let asked = self.asked.borrow();
+        self.lazy
+            .borrow()
+            .iter()
+            .filter(|url| !asked.contains(*url))
+            .cloned()
+            .collect()
+    }
+
     pub(crate) fn count(&self) -> usize {
         self.sources.borrow().len()
     }
@@ -66,6 +82,7 @@ impl PageModules {
 
     /// Parse (once) the module at `url` from the fetched sources.
     pub(crate) fn module_at(&self, url: &str, ctx: &mut Context) -> JsResult<Module> {
+        self.asked.borrow_mut().insert(url.to_owned());
         if let Some(m) = self.parsed.borrow().get(url) {
             return Ok(m.clone());
         }
@@ -255,7 +272,7 @@ pub(crate) fn prefetch(
                 .iter()
                 .filter(|(_, d)| *d)
                 .map(|(spec, _)| spec.as_str())
-                .collect::<std::collections::HashSet<_>>()
+                .collect::<HashSet<_>>()
                 .len()
                 > MAX_DYNAMIC_PER_FILE;
             for (spec, dynamic) in found {
@@ -266,6 +283,10 @@ pub(crate) fn prefetch(
                     continue;
                 };
                 if loader.has(&next) {
+                    // Reached by a static import after all.
+                    if round == 0 && !dynamic {
+                        loader.lazy.borrow_mut().remove(&next);
+                    }
                     continue;
                 }
                 if dynamic && (round == 0 || many_dynamic) {
@@ -292,6 +313,9 @@ pub(crate) fn prefetch(
                 }) {
                     Ok(r) if (200..300).contains(&r.status) => {
                         loader.insert(&next, r.body.clone());
+                        if round == 1 {
+                            loader.lazy.borrow_mut().insert(next.clone());
+                        }
                         queue.push((next, r.body));
                     }
                     _ => {}
