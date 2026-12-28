@@ -141,8 +141,7 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
     // `check [options] FILE...` runs check files instead: see `docs/TESTING_A_WEB_APP.md`.
     let mut args = args.peekable();
     if args.next_if(|a| a == "check").is_some() {
-        let args: Vec<String> = args.collect();
-        return quietly(|| crate::check::run(args.iter().cloned()));
+        return crate::check::run(args);
     }
 
     let (cpu, mem, tape, request, resident) = match parse_args(args) {
@@ -189,11 +188,6 @@ pub fn run_worker(args: impl Iterator<Item = String>) -> u8 {
 /// Runs a lane's work on a stack deep enough for nested page scripts, and keeps what a panic was
 /// working on out of its message.
 pub(crate) fn guarded(mem: Option<u64>, work: impl Fn() -> u8) -> u8 {
-    quietly(|| on_stack(stack_bytes(mem), &work))
-}
-
-/// Runs `work` with a panic saying only where it happened.
-fn quietly(work: impl FnOnce() -> u8) -> u8 {
     // A panic's message can quote what it was working on, which may be a page's text.
     let before = std::panic::take_hook();
     std::panic::set_hook(Box::new(|info| {
@@ -201,7 +195,7 @@ fn quietly(work: impl FnOnce() -> u8) -> u8 {
         // Not `eprintln!`: it panics when nobody reads, and a panic in here ends the process.
         let _ = writeln!(stderr(), "ekyuma: internal fault at {place}");
     }));
-    let code = work();
+    let code = on_stack(stack_bytes(mem), work);
     // The host that called this may have its own.
     std::panic::set_hook(before);
     code

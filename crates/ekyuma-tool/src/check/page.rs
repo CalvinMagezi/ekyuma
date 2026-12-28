@@ -50,6 +50,15 @@ impl Node {
         out
     }
 
+    /// The name to match with, secrets blanked. An account name is still in it.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn parent(&self) -> Option<usize> {
+        self.parent
+    }
+
     pub fn holds(&self, value: &str) -> bool {
         self.value == words(value)
     }
@@ -67,11 +76,47 @@ pub struct View {
     text: String,
 }
 
-fn words(text: &str) -> String {
+/// `name` without a count in brackets at either end of it.
+pub(super) fn without_count(name: &str) -> String {
+    let count = |w: &str| {
+        let inside = w
+            .strip_prefix('(')
+            .and_then(|w| w.strip_suffix(')'))
+            .or_else(|| w.strip_prefix('[').and_then(|w| w.strip_suffix(']')));
+        inside.is_some_and(|n| {
+            let n = n.strip_suffix('+').unwrap_or(n);
+            !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())
+        })
+    };
+    let mut all: Vec<&str> = name.split_whitespace().collect();
+    while all.first().is_some_and(|w| count(w)) {
+        all.remove(0);
+    }
+    while all.last().is_some_and(|w| count(w)) {
+        all.pop();
+    }
+    all.join(" ")
+}
+
+pub(super) fn words(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 impl View {
+    /// The page as it is now.
+    pub fn now(s: &mut Live) -> Result<Self, String> {
+        let tree = s.tree().map_err(|e| s.scrub(&e.to_string()))?;
+        let text = s.shown_text().map_err(|e| s.scrub(&e.to_string()))?;
+        Ok(Self::of(s, &tree, &text))
+    }
+
+    /// The things on the page as it stands, taking in nothing that has arrived since: reading a
+    /// step down must not change what the step finds.
+    pub fn standing(s: &mut Live) -> Option<Self> {
+        let tree = s.tree_as_it_stands().ok()?;
+        Some(Self::of(s, &tree, ""))
+    }
+
     pub fn of(s: &Live, tree: &Snapshot, text: &str) -> Self {
         let mut view = Self {
             nodes: Vec::new(),
@@ -136,13 +181,31 @@ impl View {
         out
     }
 
-    fn matches(node: &Node, target: &Target) -> bool {
+    /// Whether `at`, or anything inside it, has exactly `words` as its name or its value.
+    fn holds(&self, at: usize, words: &str) -> bool {
+        let says = |n: &Node| n.name == words || n.value == words;
+        says(&self.nodes[at])
+            || (at + 1..self.nodes.len())
+                .take_while(|&i| self.inside(i, &[at]))
+                .any(|i| !self.nodes[i].hidden && says(&self.nodes[i]))
+    }
+
+    fn matches(&self, at: usize, target: &Target) -> bool {
+        let node = &self.nodes[at];
         target.role.as_deref().is_none_or(|r| r == node.role)
             && target.name.as_deref().is_none_or(|n| words(n) == node.name)
             && target
                 .name_has
                 .as_deref()
                 .is_none_or(|p| node.name.contains(&words(p)))
+            && target
+                .name_counted
+                .as_deref()
+                .is_none_or(|n| words(n) == without_count(&node.name))
+            && target
+                .holding
+                .as_deref()
+                .is_none_or(|h| self.holds(at, &words(h)))
     }
 
     fn inside(&self, at: usize, outer: &[usize]) -> bool {
@@ -160,7 +223,7 @@ impl View {
     fn all(&self, target: &Target) -> Vec<usize> {
         let outer = target.within.as_ref().map(|w| self.find(w));
         (0..self.nodes.len())
-            .filter(|&i| Self::matches(&self.nodes[i], target))
+            .filter(|&i| self.matches(i, target))
             .filter(|&i| outer.as_ref().is_none_or(|o| self.inside(i, o)))
             .collect()
     }
@@ -170,6 +233,7 @@ impl View {
         let mut found = self.all(target);
         found.retain(|&i| !self.nodes[i].hidden);
         match target.nth {
+            Some(_) if target.of.is_some_and(|of| of != found.len()) => Vec::new(),
             Some(n) => found.get(n - 1).copied().into_iter().collect(),
             None => found,
         }
@@ -204,9 +268,24 @@ impl View {
                 closest: Vec::new(),
             };
         }
+        if let Some(of) = target.of {
+            let mut any = target.clone();
+            (any.nth, any.of) = (None, None);
+            let there = self.find(&any).len();
+            if there != of && there > 0 {
+                return Missing {
+                    why: format!(
+                        "there are {there} such things, not {of}: {}",
+                        target.describe()
+                    ),
+                    closest: Vec::new(),
+                };
+            }
+        }
         let wanted = target
             .name
             .as_ref()
+            .or(target.name_counted.as_ref())
             .or(target.name_has.as_ref())
             .map(|n| words(n).to_lowercase());
         let mut close: Vec<(u8, usize)> = (0..self.nodes.len())
