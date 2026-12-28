@@ -1,7 +1,7 @@
 //! A check file: where the app is, and the steps a person would take in it, with what they should
 //! see. Every mistake in a file is reported before anything runs.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TIMEOUT_MS: u32 = 5_000;
 const MAX_TIMEOUT_MS: u32 = 30_000;
@@ -16,6 +16,7 @@ struct RawCheck {
     #[serde(default)]
     allow_private: Vec<String>,
     network: Option<String>,
+    time_zone: Option<String>,
     scripts: Option<bool>,
     timeout_ms: Option<u32>,
     max_requests: Option<u32>,
@@ -100,17 +101,31 @@ const ROLES: &[&str] = &[
 ];
 
 /// Something on the page, named the way a snapshot names it.
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Target {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     /// The whole name.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// A part of the name.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name_has: Option<String>,
+    /// The whole name, a count in brackets aside: "Cart" is also "Cart (3)".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name_counted: Option<String>,
+    /// Words that it, or something inside it, says: the row or list item that says "milk".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holding: Option<String>,
     /// Which one, counting from 1, when several match.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub nth: Option<usize>,
+    /// How many must match for `nth` to count: with more or fewer, nothing is meant.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub of: Option<usize>,
     /// Look only inside this.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub within: Option<Box<Target>>,
 }
 
@@ -123,8 +138,17 @@ impl Target {
         if let Some(part) = &self.name_has {
             out.push_str(&format!(" with \"{part}\" in its name"));
         }
+        if let Some(name) = &self.name_counted {
+            out.push_str(&format!(" \"{name}\""));
+        }
+        if let Some(words) = &self.holding {
+            out.push_str(&format!(" holding the words \"{words}\""));
+        }
         if let Some(nth) = self.nth {
-            out.push_str(&format!(" (number {nth})"));
+            match self.of {
+                Some(of) => out.push_str(&format!(" (number {nth} of {of})")),
+                None => out.push_str(&format!(" (number {nth})")),
+            }
         }
         if let Some(within) = &self.within {
             out.push_str(&format!(" in {}", within.describe()));
@@ -139,8 +163,16 @@ impl Target {
         {
             return Err(format!("there is no role \"{role}\""));
         }
-        if self.role.is_none() && self.name.is_none() && self.name_has.is_none() {
-            return Err("name what you mean with role, name or name_has".to_owned());
+        if self.role.is_none()
+            && self.name.is_none()
+            && self.name_has.is_none()
+            && self.name_counted.is_none()
+            && self.holding.is_none()
+        {
+            return Err("name what you mean with role, name, name_has or holding".to_owned());
+        }
+        if self.of.is_some() && self.nth.is_none() {
+            return Err("of goes with nth".to_owned());
         }
         if self.nth == Some(0) {
             return Err("nth counts from 1".to_owned());
@@ -245,6 +277,7 @@ struct RawStep {
     expect_no_problems: Option<bool>,
     expect_accessible: Option<bool>,
     // What goes with one of the above.
+    accept_dialogs: Option<bool>,
     text: Option<String>,
     login: Option<String>,
     secret: Option<String>,
@@ -267,10 +300,14 @@ pub struct Check {
     pub allow: Vec<String>,
     pub allow_private: Vec<String>,
     pub network: Option<String>,
+    /// The IANA zone page scripts run in. UTC when left out.
+    pub time_zone: Option<String>,
     pub scripts: bool,
     pub max_requests: Option<u32>,
     /// Each step and how long it may wait for what it names.
     pub steps: Vec<(Step, u32)>,
+    /// The steps, counting from 0, whose pop-ups that ask are answered yes.
+    pub accepting: Vec<usize>,
 }
 
 impl Check {
@@ -282,15 +319,38 @@ impl Check {
         }
         let timeout = raw.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         let mut steps = Vec::new();
+        let mut accepting = Vec::new();
         for (i, value) in raw.steps.into_iter().enumerate() {
             let step = serde_json::from_value::<RawStep>(value)
                 .map_err(|e| e.to_string())
                 .and_then(|mut s| {
                     let wait = s.timeout_ms.take().unwrap_or(timeout).min(MAX_TIMEOUT_MS);
-                    Ok((step(s)?, wait))
+                    let accept = s.accept_dialogs.take() == Some(true);
+                    let step = step(s)?;
+                    if accept {
+                        let acts = matches!(
+                            step,
+                            Step::Click(_)
+                                | Step::Press(..)
+                                | Step::Submit(_)
+                                | Step::Set(..)
+                                | Step::Fill(..)
+                                | Step::Select(..)
+                        );
+                        if !acts {
+                            return Err("accept_dialogs goes with a step that acts".to_owned());
+                        }
+                        accepting.push(i);
+                    }
+                    Ok((step, wait))
                 })
                 .map_err(|e| format!("step {}: {e}", i + 1))?;
             steps.push(step);
+        }
+        if let Some(zone) = &raw.time_zone
+            && !ekyuma_act::known_time_zone(zone)
+        {
+            return Err("time_zone is not a known IANA zone name".to_owned());
         }
         Ok(Self {
             name: raw.name.unwrap_or_else(|| file_name.to_owned()),
@@ -298,9 +358,11 @@ impl Check {
             allow: raw.allow,
             allow_private: raw.allow_private,
             network: raw.network,
+            time_zone: raw.time_zone,
             scripts: raw.scripts.unwrap_or(true),
             max_requests: raw.max_requests,
             steps,
+            accepting,
         })
     }
 
@@ -441,7 +503,7 @@ mod tests {
     fn a_mistake_is_named_with_its_step() {
         for (bad, says) in [
             (r#"{"clik":{"name":"a"}}"#, "unknown field"),
-            (r#"{"click":{}}"#, "role, name or name_has"),
+            (r#"{"click":{}}"#, "role, name, name_has or holding"),
             (r#"{"click":{"name":"a"},"text":"x"}"#, "text does not go"),
             (r#"{"click":{"name":"a"},"open":"/"}"#, "give one of"),
             (r#"{"fill":{"name":"a"}}"#, "needs text"),

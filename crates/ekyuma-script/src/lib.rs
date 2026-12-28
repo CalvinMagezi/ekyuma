@@ -24,6 +24,7 @@ mod worker;
 mod zone;
 
 pub use cache::{CacheHandle, CacheStore};
+pub use ekyuma_dom::Window;
 pub use net::{FetchRequest, FetchResponse, FormPart, HeldFile, Net, WsEvent};
 pub use worker::{Answer, Known, PageCall, PageEvent, Service, Worker, WorkerId, WorkerRequest};
 pub use zone::known_time_zone;
@@ -95,6 +96,8 @@ pub struct Config {
     pub history_state: Option<String>,
     /// The address shown before the last move through history.
     pub history_from: String,
+    /// The size of the window the page is shown in.
+    pub window: Window,
     /// Where the page's elements are. Without it everything measures zero.
     pub layout: Option<Layout>,
     /// Service workers and caches.
@@ -225,6 +228,7 @@ impl Default for Config {
             history_index: 0,
             history_state: None,
             history_from: String::new(),
+            window: Window::default(),
             layout: None,
             service: Service::default(),
             cookies: None,
@@ -1161,6 +1165,20 @@ impl ScriptRuntime {
         let mut r = self.take_report();
         r.merge(lost);
         r
+    }
+
+    /// The window changed size, as when a phone is turned: what the page is told of it follows,
+    /// its media queries are asked again and it hears `resize`.
+    pub fn resize(&mut self, window: Window, net: &mut dyn Net) -> Report {
+        STATE.with(|s| {
+            if let Some(st) = s.borrow_mut().as_mut() {
+                st.cfg.window = window;
+                st.boxes_of = None;
+            }
+        });
+        self.eval("__ek.resize()");
+        self.pump(net);
+        self.take_report()
     }
 
     /// The session moved to another entry of this same document: show its address and state, and

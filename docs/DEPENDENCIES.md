@@ -15,7 +15,7 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 | `rcgen` (dev only) | `ekyuma-connect` tests | Makes a throwaway authority and certificate for the TLS tests. |
 | `html5ever` | `ekyuma-dom` | The HTML parsing algorithm from the standard, as browsers run it. Used through its tree-builder interface into our own arena. Its cost grows faster than nesting depth, so `ekyuma-dom` refuses pages nested over 2,000 deep before parsing. |
 | `encoding_rs` | `ekyuma-dom` | Character set decoding from the Encoding Standard. |
-| `serde`, `serde_json` | `ekyuma-tool` | The line protocol between HQ and a lane: one JSON object per line. Typed requests, so a malformed line is a refusal, not a guess. |
+| `serde`, `serde_json` | `ekyuma-tool`, `ekyuma-render` | The line protocol between HQ and a lane: one JSON object per line. Typed requests, so a malformed line is a refusal, not a guess. A look at a page's layout travels on it, and may be handed back from an earlier run. |
 | `nix` (Linux and Android only) | `ekyuma-fork` | `fork`, to branch a lane, and the safe calls to wait for a branch, end it and cut its stdin and stdout off. |
 | `stacker` | `ekyuma-tool` | Gives the lane a large stack on its own thread, so deeply nested script runs and the process can still be copied. It brings `psm`, a few lines of assembly per processor. |
 | `rustix` (Linux and Android only) | `ekyuma-tool`, `ekyuma-fork` | The safe call that ends a lane with the process that started it, and a branch with its trunk, without a second thread. |

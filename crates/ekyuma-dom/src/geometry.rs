@@ -19,3 +19,37 @@ pub struct ElementBox {
     /// Its computed `visibility` is `visible`.
     pub visible: bool,
 }
+
+/// The size of the window a page is shown in, in CSS pixels. Styles, scripts, element boxes and
+/// pictures all go by it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for Window {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 800,
+        }
+    }
+}
+
+impl Window {
+    /// Whether a page can be laid out and drawn at this size.
+    pub fn is_drawable(&self) -> bool {
+        (100..=1920).contains(&self.width) && (100..=8000).contains(&self.height)
+    }
+
+    /// The height a screen of this width usually has: a phone, a tablet or a desktop.
+    pub fn of_width(width: u32) -> Self {
+        let height = match width {
+            0..600 => 844,
+            600..1000 => 1024,
+            _ => 800,
+        };
+        Self { width, height }
+    }
+}

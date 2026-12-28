@@ -23,6 +23,30 @@ const MAX_MILLIS: u64 = 300_000;
 /// A login the person running the check has set up. The check file only names it, so a file cannot
 /// send a password anywhere its owner did not say.
 pub fn login(name: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<ProfileSpec, String> {
+    let [origins_key, user_key, pass_key] = login_variables(name);
+    let get = |key: String| {
+        var(&key)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("the login \"{name}\" needs the variable {key}"))
+    };
+    let origins = get(origins_key)?
+        .split(',')
+        .map(|o| o.trim().to_owned())
+        .filter(|o| !o.is_empty())
+        .collect();
+    let secrets = BTreeMap::from([
+        ("user".to_owned(), get(user_key)?),
+        ("pass".to_owned(), get(pass_key)?),
+    ]);
+    Ok(ProfileSpec {
+        name: name.to_owned(),
+        origins,
+        secrets,
+    })
+}
+
+/// The variables a login is read from: its origins, its user and its password.
+pub fn login_variables(name: &str) -> [String; 3] {
     let stem: String = name
         .chars()
         .map(|c| {
@@ -33,26 +57,7 @@ pub fn login(name: &str, var: &dyn Fn(&str) -> Option<String>) -> Result<Profile
             }
         })
         .collect();
-    let get = |part: &str| {
-        let key = format!("EKYUMA_LOGIN_{stem}_{part}");
-        var(&key)
-            .filter(|v| !v.is_empty())
-            .ok_or_else(|| format!("the login \"{name}\" needs the variable {key}"))
-    };
-    let origins = get("ORIGINS")?
-        .split(',')
-        .map(|o| o.trim().to_owned())
-        .filter(|o| !o.is_empty())
-        .collect();
-    let secrets = BTreeMap::from([
-        ("user".to_owned(), get("USER")?),
-        ("pass".to_owned(), get("PASS")?),
-    ]);
-    Ok(ProfileSpec {
-        name: name.to_owned(),
-        origins,
-        secrets,
-    })
+    ["ORIGINS", "USER", "PASS"].map(|part| format!("EKYUMA_LOGIN_{stem}_{part}"))
 }
 
 /// The check may go to its app and to what it lists. An app on this machine or its network is
@@ -115,12 +120,17 @@ pub fn run(
         LaneError::Act(e) => e.to_string(),
         LaneError::Profile(m) => m,
     })?;
+    if let Some(zone) = &check.time_zone {
+        s.set_time_zone(zone);
+    }
 
     let mut report = Report::new(&check.name);
     let began = Instant::now();
     for (i, (step, wait)) in check.steps.iter().enumerate() {
         let from = s.events().events().len();
+        s.set_accept_dialogs(check.accepting.contains(&i));
         let result = take(&mut s, &base, step, Duration::from_millis(u64::from(*wait)));
+        s.set_accept_dialogs(false);
         let problems = Problems::read(&s.events().events()[from..]);
         let failed = result.is_err();
         report.steps.push(StepReport {
@@ -184,9 +194,7 @@ fn picture(_: &mut Live, _: &std::path::Path) -> Result<(), String> {
 }
 
 fn view(s: &mut Live) -> Result<View, String> {
-    let tree = s.tree().map_err(|e| s.scrub(&e.to_string()))?;
-    let text = s.shown_text().map_err(|e| s.scrub(&e.to_string()))?;
-    Ok(View::of(s, &tree, &text))
+    View::now(s)
 }
 
 /// The address, to match and to show. A hash router's screen is in the fragment, which is left
@@ -201,6 +209,25 @@ fn address(s: &Live, fragment: bool) -> (String, String) {
         url.push_str(f);
     }
     (s.scrub_for_matching(&url), s.scrub(&url))
+}
+
+/// Whether the page, as it is at this moment, gives what a step expects of it. Nothing is done to
+/// the page and nothing is waited for.
+pub(super) fn holds(s: &mut Live, step: &Step) -> Result<(), Missing> {
+    match step {
+        Step::Expect(..)
+        | Step::ExpectGone(_)
+        | Step::ExpectText(_)
+        | Step::ExpectNoText(_)
+        | Step::ExpectUrl(_)
+        | Step::ExpectNoProblems { .. }
+        | Step::ExpectAccessible { .. } => {
+            let base = s.page().map(|p| p.url.clone());
+            let base = base.ok_or_else(|| Missing::from("no page is open".to_owned()))?;
+            take(s, &base, step, Duration::ZERO)
+        }
+        _ => Err(Missing::from("not an expectation".to_owned())),
+    }
 }
 
 /// Why the browser could not do something. Its words can quote what a server sent.

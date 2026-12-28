@@ -424,6 +424,8 @@ fn dispatch(
         "epoch" => Ok(JsValue::from(st.cfg.epoch_ms as f64)),
         "useragent" => Ok(string(&st.cfg.user_agent)),
         "online" => Ok(JsValue::from(st.cfg.online)),
+        "windowwidth" => Ok(JsValue::from(st.cfg.window.width)),
+        "windowheight" => Ok(JsValue::from(st.cfg.window.height)),
         "storedkey" | "storedvalue" => {
             let store = match one().as_str() {
                 "local" => &st.cfg.storage.local,

@@ -910,6 +910,7 @@ impl<R: Resolve> Session<R> {
         let service = self.workers.service(&page.url);
         let cfg = Config {
             layout,
+            window: self.window.get(),
             service,
             epoch_ms: EPOCH_BASE_MS + self.clock.page_ms() as i64,
             time_zone: self.time_zone.clone(),
