@@ -18,7 +18,7 @@ pub use ekyuma_dom::LoadError;
 #[cfg(feature = "screenshot")]
 pub use ekyuma_render::{Options as ShotOptions, Shot, pdf::Pdf};
 pub use ekyuma_script::known_time_zone;
-pub use ekyuma_snapshot::RefError;
+pub use ekyuma_snapshot::{Finding, RefError, SnapNode, Snapshot};
 pub use profile::{Profile, ProfileError};
 pub use session::{
     Account, ActError, Action, Allowance, DEFAULT_DOWNLOAD_BYTES, Dialog, DownloadInfo,

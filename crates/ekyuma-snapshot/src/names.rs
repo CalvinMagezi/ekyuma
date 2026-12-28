@@ -68,7 +68,7 @@ pub(crate) fn words(cx: &Ctx, id: NodeId, skip_fields: bool) -> String {
         }
         _ => gather(cx, id, cx.unseen(id), skip_fields, 0, &mut out),
     }
-    clip(collapse(&out))
+    clip(cx.overrides.whole, collapse(&out))
 }
 
 /// Past this much text a name is cut anyway.
@@ -129,7 +129,7 @@ fn labelled_by(cx: &Ctx, e: &Element) -> Option<String> {
         .map(|n| collapse(&cx.doc.text_content(n)))
         .filter(|t| !t.is_empty())
         .collect();
-    (!text.is_empty()).then(|| clip(text.join(" ")))
+    (!text.is_empty()).then(|| clip(cx.overrides.whole, text.join(" ")))
 }
 
 /// The name the page gives outright, with `aria-label` or `aria-labelledby`.
@@ -137,7 +137,7 @@ pub(crate) fn given(cx: &Ctx, e: &Element) -> Option<String> {
     e.attr("aria-label")
         .map(collapse)
         .filter(|s| !s.is_empty())
-        .map(clip)
+        .map(|s| clip(cx.overrides.whole, s))
         .or_else(|| labelled_by(cx, e))
 }
 
@@ -186,7 +186,10 @@ pub(crate) fn name_of(cx: &Ctx, id: NodeId, e: &Element) -> String {
     if !content.is_empty() {
         return content;
     }
-    clip(fallback.map(collapse).unwrap_or_default())
+    clip(
+        cx.overrides.whole,
+        fallback.map(collapse).unwrap_or_default(),
+    )
 }
 
 /// The longest hint given. A longer one is left out, never cut: a cut secret is one the scrubber

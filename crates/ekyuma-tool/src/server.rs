@@ -14,6 +14,9 @@ use serde_json::{Value, json};
 
 use crate::protocol::{FileSpec, Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
 
+/// The most an audit lists.
+pub(crate) const MAX_FINDINGS: usize = 50;
+
 /// What the worker will accept. Anything over a limit is refused, not truncated.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
@@ -234,6 +237,53 @@ fn build_profile(spec: &ProfileSpec) -> Result<Profile, String> {
     Ok(p)
 }
 
+/// Why a lane could not be made.
+pub(crate) enum LaneError {
+    Tls,
+    Act(ActError),
+    Profile(String),
+}
+
+/// One run's browser, under `policy`, with its logins and, when there is one, its recording.
+pub(crate) fn lane(
+    policy: Policy,
+    scripts: bool,
+    network: Option<Network>,
+    profiles: &[ProfileSpec],
+    tape: Option<&TapeFile>,
+) -> Result<Live, LaneError> {
+    let mut connector = Connector::new().map_err(|_| LaneError::Tls)?;
+    if let Some(tape) = tape {
+        connector = connector.with_tape(tape.tape());
+    }
+    let names = tape.map_or(Names::System(SystemResolver), TapeFile::resolver);
+    if let Some(tape) = tape {
+        tape.keep_out(
+            profiles
+                .iter()
+                .flat_map(|p| &p.secrets)
+                .map(|(label, value)| Secret::new(label.clone(), value.clone()))
+                .collect(),
+        );
+    }
+    // A recorded run keeps its own time, so that its replay can keep the same.
+    let clock: Box<dyn Clock> = match tape {
+        Some(_) => Box::new(SteppedClock::new()),
+        None => Box::new(MonotonicClock::new()),
+    };
+    let mut s = Session::new(connector, Door::new(policy, names, 0), clock);
+    if scripts {
+        s.enable_scripts();
+    }
+    if let Some(network) = network {
+        s.set_network(network).map_err(LaneError::Act)?;
+    }
+    for spec in profiles {
+        s.add_profile(build_profile(spec).map_err(LaneError::Profile)?);
+    }
+    Ok(s)
+}
+
 /// Run the protocol until `close`, end of input, or an unreadable line. Returns the exit reason.
 pub fn serve<R: BufRead, W: Write>(input: R, output: W, limits: Limits) -> std::io::Result<()> {
     serve_taped(input, output, limits, None)
@@ -414,7 +464,7 @@ fn with_downloads(s: &mut Live, reply: String) -> String {
 }
 
 /// An event as it is answered: a page's address can repeat a login, so every string is scrubbed.
-fn scrubbed(s: &Live, v: Value) -> Value {
+pub(crate) fn scrubbed(s: &Live, v: Value) -> Value {
     match v {
         Value::String(t) => Value::String(s.scrub(&t)),
         Value::Array(a) => Value::Array(a.into_iter().map(|v| scrubbed(s, v)).collect()),
@@ -472,48 +522,17 @@ fn handle(
             },
             None => None,
         };
-        let mut connector = match Connector::new() {
-            Ok(c) => c,
-            Err(_) => return err(id, "tls_unavailable", "could not set up TLS"),
+        let mut s = match lane(policy, scripts, network, &profiles, tape) {
+            Ok(s) => s,
+            Err(LaneError::Tls) => return err(id, "tls_unavailable", "could not set up TLS"),
+            Err(LaneError::Act(e)) => return act_error(id, &e),
+            Err(LaneError::Profile(m)) => return err(id, "bad_profile", &m),
         };
-        if let Some(tape) = tape {
-            connector = connector.with_tape(tape.tape());
-        }
-        let names = tape.map_or(Names::System(SystemResolver), TapeFile::resolver);
-        if let Some(tape) = tape {
-            tape.keep_out(
-                profiles
-                    .iter()
-                    .flat_map(|p| &p.secrets)
-                    .map(|(label, value)| Secret::new(label.clone(), value.clone()))
-                    .collect(),
-            );
-        }
-        // A recorded run keeps its own time, so that its replay can keep the same.
-        let clock: Box<dyn Clock> = match tape {
-            Some(_) => Box::new(SteppedClock::new()),
-            None => Box::new(MonotonicClock::new()),
-        };
-        let mut s = Session::new(connector, Door::new(policy, names, 0), clock);
         if let Some(name) = &time_zone {
             s.set_time_zone(name);
         }
-        if scripts {
-            s.enable_scripts();
-        }
         if let Some(d) = downloads {
             s.allow_downloads(DownloadLimits::new(d.max_bytes, d.max_files));
-        }
-        if let Some(network) = network
-            && let Err(e) = s.set_network(network)
-        {
-            return act_error(id, &e);
-        }
-        for spec in &profiles {
-            match build_profile(spec) {
-                Ok(p) => s.add_profile(p),
-                Err(m) => return err(id, "bad_profile", &m),
-            }
         }
         let given = files.len();
         for spec in files {
@@ -632,6 +651,18 @@ fn handle(
             result["next"] = json!(events.len());
             ok(id, result)
         }
+        Op::Audit {} => match s.audit() {
+            Ok(found) => {
+                let left_out = found.len().saturating_sub(MAX_FINDINGS);
+                let findings: Vec<Value> = found
+                    .iter()
+                    .take(MAX_FINDINGS)
+                    .map(|f| json!({ "rule": f.rule, "element": f.element, "why": f.why }))
+                    .collect();
+                ok(id, json!({ "findings": findings, "left_out": left_out }))
+            }
+            Err(e) => act_error(id, &e),
+        },
         Op::Init { .. } | Op::Close {} | Op::Fork { .. } => unreachable!("handled above"),
     }
 }

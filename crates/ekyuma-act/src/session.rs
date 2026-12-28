@@ -420,6 +420,56 @@ impl<R: Resolve> Session<R> {
         self.navigate(url, Request::get(), Arrival::New, None)
     }
 
+    /// The page as a tree, for code that looks things up in it. Its strings are the page's own:
+    /// pass them through [`Session::scrub`] before comparing them or showing them.
+    pub fn tree(&mut self) -> Result<Snapshot, ActError> {
+        self.drain_sockets()?;
+        self.build(true)
+    }
+
+    /// Every word in view, uncut. The page's own words: scrub them like those of [`Session::tree`].
+    pub fn shown_text(&mut self) -> Result<String, ActError> {
+        #[cfg(feature = "screenshot")]
+        let styled = self.styled();
+        #[cfg(not(feature = "screenshot"))]
+        let styled = None;
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        Ok(ekyuma_snapshot::shown_text(&page.document, styled.as_ref()))
+    }
+
+    /// What on the page cannot be made out or reached, see [`ekyuma_snapshot::audit`]. Every
+    /// secret is blanked and each element cut to a readable length.
+    pub fn audit(&mut self) -> Result<Vec<ekyuma_snapshot::Finding>, ActError> {
+        const MAX_ELEMENT: usize = 200;
+        #[cfg(feature = "screenshot")]
+        let styled = self.styled();
+        #[cfg(not(feature = "screenshot"))]
+        let styled = None;
+        let page = self.page.as_ref().ok_or(ActError::NoPage)?;
+        let mut found = ekyuma_snapshot::audit(&page.document, styled.as_ref(), &|t| self.scrub(t));
+        for f in &mut found {
+            // Its values were blanked one by one, before any was shortened.
+            if let Some((at, _)) = f.element.char_indices().nth(MAX_ELEMENT) {
+                f.element.truncate(at);
+                f.element.push('…');
+            }
+        }
+        Ok(found)
+    }
+
+    /// Like [`Session::scrub`], but an account name stays. For comparing a page's words with what
+    /// someone expects of them, never for showing: a test account is often called `admin`.
+    pub fn scrub_for_matching(&self, text: &str) -> String {
+        let secrets: Vec<&Secret> = self
+            .profiles
+            .values()
+            .flat_map(Profile::secrets)
+            .filter(|s| s.name() != "user")
+            .collect();
+        let scrubbed = scrub_all(&secrets, text.as_bytes());
+        scripts::hide_placeholders(&String::from_utf8_lossy(&scrubbed))
+    }
+
     /// The page as an agent reads it, within `max_chars`, with every known secret scrubbed out.
     pub fn snapshot(&mut self, max_chars: usize) -> Result<String, ActError> {
         self.snapshot_part(max_chars, 0, None)
@@ -433,7 +483,7 @@ impl<R: Resolve> Session<R> {
         find: Option<&str>,
     ) -> Result<String, ActError> {
         self.drain_sockets()?;
-        let snap = self.build()?;
+        let snap = self.build(false)?;
         // Scrubbed whole and then searched, so that a search finds nothing a reader could not see.
         let whole = self.scrub(&full(&snap));
         self.previous = Some(snap);
@@ -450,7 +500,7 @@ impl<R: Resolve> Session<R> {
     /// What changed since the last snapshot of this page, or the full snapshot after a navigation.
     pub fn snapshot_diff(&mut self, max_chars: usize) -> Result<String, ActError> {
         self.drain_sockets()?;
-        let snap = self.build()?;
+        let snap = self.build(false)?;
         let out = match &self.previous {
             Some(prev) if prev.epoch == snap.epoch => {
                 let d: Diff = diff(prev, &snap);
@@ -523,11 +573,12 @@ impl<R: Resolve> Session<R> {
         Overrides {
             values,
             styled: None,
+            whole: false,
             listening: Default::default(),
         }
     }
 
-    fn build(&mut self) -> Result<Snapshot, ActError> {
+    fn build(&mut self, whole: bool) -> Result<Snapshot, ActError> {
         #[cfg(feature = "screenshot")]
         let styled = self.styled();
         #[cfg(not(feature = "screenshot"))]
@@ -536,6 +587,7 @@ impl<R: Resolve> Session<R> {
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let overrides = Overrides {
             styled,
+            whole,
             listening,
             ..self.overrides()
         };
@@ -798,7 +850,7 @@ impl<R: Resolve> Session<R> {
     }
 
     fn resolve(&mut self, reference: &str) -> Result<NodeId, ActError> {
-        self.build()?.resolve(reference).map_err(ActError::Ref)
+        self.build(false)?.resolve(reference).map_err(ActError::Ref)
     }
 
     fn require_text_field(&self, id: NodeId) -> Result<(), ActError> {

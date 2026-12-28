@@ -23,6 +23,12 @@ gate each one must pass, and [docs/DESIGN.md](docs/DESIGN.md) for why it is buil
 - **Honest.** A truthful user agent, no fingerprint spoofing, no bot-challenge evasion, no telemetry.
   Pages it cannot handle are reported as unsupported, not faked.
 
+## Testing a web app
+
+`ekyuma check flow.json` walks your app by the names on the screen and says pass, or why not: what was
+looked for, what was near, the page as it was, and the errors and failed requests on the way.
+[docs/TESTING_A_WEB_APP.md](docs/TESTING_A_WEB_APP.md) has the file format.
+
 ## Record and replay
 
 `ekyuma --record run.jsonl` keeps what a run is answered, and `ekyuma --replay run.jsonl` runs the same

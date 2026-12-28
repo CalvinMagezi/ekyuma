@@ -121,6 +121,9 @@ pub enum Op {
         #[serde(default)]
         since: usize,
     },
+    /// What on the page a screen reader or a keyboard could not make out or reach: controls with
+    /// no name, images with no `alt`, broken labels, and so on.
+    Audit {},
     /// What went wrong since log entry `since` (default 0): console errors and warnings, broken
     /// requests, and what the engine could not do for the page.
     Problems {

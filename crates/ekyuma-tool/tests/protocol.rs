@@ -454,6 +454,29 @@ fn one_page(body: String) -> String {
 }
 
 #[test]
+fn the_audit_op_lists_what_cannot_be_made_out() {
+    let base = format!("http://127.0.0.1:{}", ekyuma_fixtures::start());
+    let mut w = Worker::start(&[]);
+    let r = w.call(
+        json!({"id": 1, "op": "init", "policy": {"scope": "listed", "allow_private": [base]}}),
+    );
+    assert_eq!(r["ok"], true, "{r}");
+    let r = w.call(json!({"id": 2, "op": "audit"}));
+    assert_eq!(r["ok"], false, "{r}");
+    let r = w.call(json!({"id": 3, "op": "open", "url": format!("{base}/faulty")}));
+    assert_eq!(r["ok"], true, "{r}");
+    let r = w.call(json!({"id": 4, "op": "audit"}));
+    let found = r["result"]["findings"].as_array().unwrap();
+    assert!(
+        found
+            .iter()
+            .any(|f| f["rule"] == "img-alt" && f["element"] == "<img src=\"/logo.png\">"),
+        "{r}"
+    );
+    assert_eq!(r["result"]["left_out"], 0, "{r}");
+}
+
+#[test]
 fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
     let base = one_page(
         "<input type=checkbox aria-label=Agree onclick=\"return confirm('Sure?')\">".to_owned(),
