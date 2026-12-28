@@ -38,6 +38,8 @@ pub enum Op {
         /// The files this lane may upload.
         #[serde(default)]
         files: Vec<FileSpec>,
+        /// The window the pages are shown in. 1280 by 800 when left out.
+        window: Option<WindowSpec>,
     },
     Open {
         url: String,
@@ -84,6 +86,30 @@ pub enum Op {
     Pdf {
         #[serde(default)]
         width: Option<u32>,
+    },
+    /// Show pages in a window of this size from now on, as `init`'s `window` does. An open page is
+    /// told, and its scripts hear `resize`. Without `height`, the usual one for that width.
+    Window {
+        width: u32,
+        #[serde(default)]
+        height: Option<u32>,
+    },
+    /// Look at how the page sits at each of `widths` (390 and 1280 when left out, at most 3): what
+    /// is wrong there now, and the look is kept to compare a later one with. `data` also returns
+    /// the looks, to hand to `layout_diff` in a later run.
+    Layout {
+        #[serde(default)]
+        widths: Option<Vec<u32>>,
+        #[serde(default)]
+        data: bool,
+    },
+    /// Look again, at the widths of the looks in `before` (or of the last `layout`), and say what
+    /// broke, changed and was put right.
+    LayoutDiff {
+        #[serde(default)]
+        before: Option<serde_json::Value>,
+        #[serde(default)]
+        data: bool,
     },
     /// A file the run kept, in base64. `file` is its number from a `downloads` list in a reply.
     Download {
@@ -152,6 +178,13 @@ pub enum Op {
     /// (`returned`).
     // With braces so that an unknown field is refused: a misspelt `branch` must not end the run.
     Close {},
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+pub struct WindowSpec {
+    pub width: u32,
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Deserialize)]

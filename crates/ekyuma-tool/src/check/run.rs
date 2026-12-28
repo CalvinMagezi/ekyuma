@@ -16,7 +16,7 @@ use super::spec::{Check, Planned, State, Step};
 use crate::protocol::ProfileSpec;
 use crate::server::{LaneError, Live, lane};
 use crate::tape::TapeFile;
-use crate::worker::stack_bytes;
+use crate::worker::{stack_bytes, taken_mb};
 
 /// How long one look at a waiting page lasts.
 const LOOK_MS: u32 = 250;
@@ -130,7 +130,9 @@ pub fn run(
     // Every browser holds every login, so that what one person's page shows of another's secret
     // is blanked like its own.
     let browsers = check.people.len().max(1);
-    let stack = stack_bytes(how.memory_mb.map(|mb| mb / browsers as u64));
+    // The cap and what is already held of it are shared out between the browsers.
+    let share = browsers as u64;
+    let stack = stack_bytes(how.memory_mb.map(|mb| mb / share), taken_mb() / share);
     let tape = how.tape.as_deref();
     let began = Instant::now();
     let open = |policy: Policy| {

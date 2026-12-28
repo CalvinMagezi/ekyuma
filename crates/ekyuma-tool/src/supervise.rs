@@ -58,8 +58,25 @@ pub(crate) fn is_lane() -> bool {
         return false;
     }
     end_with(parent);
+    give_way_first();
     true
 }
+
+/// When the whole machine runs short of memory, the system ends a process of its choosing. A lane
+/// should be that one before the host or anything else running beside it: a lane can be started
+/// again. Any process may raise its own score, and a lane's branches inherit it.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn give_way_first() {
+    const SCORE: &str = "/proc/self/oom_score_adj";
+    let read = std::fs::read_to_string(SCORE).ok();
+    if let Some(now) = read.and_then(|s| s.trim().parse::<i32>().ok()) {
+        let _ = std::fs::write(SCORE, (now + 500).min(1000).to_string());
+    }
+}
+
+/// macOS has no such score to set.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn give_way_first() {}
 
 /// The system is asked to do it, so that the lane stays one thread. The second look covers a parent
 /// that was gone before the asking.
@@ -275,13 +292,21 @@ impl Lane {
     }
 }
 
+/// What a bad access to a page of memory ends a process with: SIGSEGV, or SIGBUS on a Mac.
+const BAD_ACCESS: &[i32] = if cfg!(target_vendor = "apple") {
+    &[10, 11]
+} else {
+    &[11]
+};
+
 fn why(status: Option<ExitStatus>, fault: Option<Fault>) -> &'static str {
     // SIGKILL is 9 and SIGXCPU 24 wherever this builds. A processor time cap ends with either.
     let signal = status.and_then(|s| s.signal());
     match (fault, signal) {
         (Some(Fault::Memory), _) => "it needed more memory than it could have",
-        // A stack grown by hand ends in a bare bad access (SIGSEGV is 11), with nothing said.
-        (Some(Fault::Stack), _) | (None, Some(11)) => "it nested deeper than the engine can follow",
+        // A stack grown by hand ends in a bare bad access, with nothing said.
+        (Some(Fault::Stack), _) => "it nested deeper than the engine can follow",
+        (None, Some(s)) if BAD_ACCESS.contains(&s) => "it nested deeper than the engine can follow",
         (None, Some(9 | 24)) => "the system stopped it for using too much processor time or memory",
         _ => "the engine stopped on it",
     }

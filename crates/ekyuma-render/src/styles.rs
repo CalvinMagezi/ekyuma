@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 
 use blitz_html::HtmlDocument;
-use ekyuma_dom::{Document, ElementBox, NodeId};
+use ekyuma_dom::{Document, ElementBox, NodeId, Window};
 use style::computed_values::visibility::T as Visibility;
 use style::values::specified::ui::CursorKind;
 use style_traits::ToCss as _;
@@ -35,22 +35,30 @@ pub struct Unseen {
     pub missing: u32,
 }
 
-/// Style `document`, served from `base_url`, in the default window. `fetch` gets the address of
+/// Style `document`, served from `base_url`, in `window`. `fetch` gets the address of
 /// each stylesheet and returns its bytes, or `None` when it may not or could not be had. Nothing
 /// else the page names is asked for. `None` when nothing on the page could style it.
 pub fn unseen_by_style(
     document: &Document,
     base_url: &str,
+    window: Window,
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Option<Unseen>, RenderError> {
-    laid_out(document, base_url, fetch, None, |doc, ids, missing| {
-        let (hidden, pointer) = collect(doc, ids);
-        Unseen {
-            hidden,
-            pointer,
-            missing,
-        }
-    })
+    laid_out(
+        document,
+        base_url,
+        window,
+        fetch,
+        None,
+        |doc, ids, missing| {
+            let (hidden, pointer) = collect(doc, ids);
+            Unseen {
+                hidden,
+                pointer,
+                missing,
+            }
+        },
+    )
 }
 
 /// Lay `document` out as [`unseen_by_style`] styles it, and say where each element is. A page with
@@ -58,11 +66,17 @@ pub fn unseen_by_style(
 pub fn element_boxes(
     document: &Document,
     base_url: &str,
+    window: Window,
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<HashMap<NodeId, ElementBox>, RenderError> {
-    laid_out(document, base_url, fetch, Some(UA_EXTRA), |doc, ids, _| {
-        boxes(doc, ids)
-    })
+    laid_out(
+        document,
+        base_url,
+        window,
+        fetch,
+        Some(UA_EXTRA),
+        move |doc, ids, _| boxes(doc, ids, window),
+    )
     .map(Option::unwrap_or_default)
 }
 
@@ -71,6 +85,7 @@ pub fn element_boxes(
 fn laid_out<T: Send>(
     document: &Document,
     base_url: &str,
+    window: Window,
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
     // Given for measuring: the picture's own defaults, and a page with no styles is laid out too.
     measuring: Option<&'static str>,
@@ -195,7 +210,11 @@ fn laid_out<T: Send>(
         let (doc, _) = load(
             &html,
             base_url,
-            Options::default(),
+            Options {
+                width: window.width,
+                height: window.height,
+                full_page: false,
+            },
             measuring.as_slice(),
             &mut only_sheets,
         );
@@ -398,8 +417,7 @@ fn collect(doc: &HtmlDocument, ids: &[NodeId]) -> (HashSet<NodeId>, HashSet<Node
 }
 
 /// Every tagged element's box. The root element answers for the window, as it does in a browser.
-fn boxes(doc: &HtmlDocument, ids: &[NodeId]) -> HashMap<NodeId, ElementBox> {
-    let window = Options::default();
+fn boxes(doc: &HtmlDocument, ids: &[NodeId], window: Window) -> HashMap<NodeId, ElementBox> {
     let root = doc.root_element().id;
     let mut out = HashMap::new();
     let mut inline = 0;
