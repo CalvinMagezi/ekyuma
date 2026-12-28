@@ -1186,13 +1186,26 @@ class EventTarget {
     go(n) { N('go', Number(n) || 0); },
   };
   g.navigator = { userAgent: N('useragent'), language: 'en', languages: ['en'], platform: '', onLine: N('online'), cookieEnabled: N('cookies'), webdriver: false };
-  // The window is one desktop screen that never changes, so a media query has one answer for the
-  // whole run. An answer is true, false, or null for a question not known here, which never matches,
+  // The window is the size the host gives it, and changes only when the host says so. A media
+  // query is answered true, false, or null for a question not known here, which never matches,
   // negated or not.
-  const MEDIA_SIZES = { width: 1280, height: 800, 'device-width': 1280, 'device-height': 800, resolution: 1, '-webkit-device-pixel-ratio': 1, 'aspect-ratio': 1.6, 'device-aspect-ratio': 1.6, color: 8, 'color-index': 0, monochrome: 0, grid: 0 };
-  const MEDIA_WORDS = { orientation: 'landscape', 'prefers-color-scheme': 'light', 'prefers-reduced-motion': 'no-preference', 'prefers-reduced-transparency': 'no-preference', 'prefers-contrast': 'no-preference', 'forced-colors': 'none', pointer: 'fine', 'any-pointer': 'fine', hover: 'hover', 'any-hover': 'hover', 'display-mode': 'browser', update: 'fast', scripting: 'enabled', 'color-gamut': 'srgb', 'dynamic-range': 'standard', 'overflow-block': 'scroll', 'overflow-inline': 'scroll' };
+  let winW = N('windowwidth'), winH = N('windowheight');
+  const MEDIA_SIZES = { resolution: 1, '-webkit-device-pixel-ratio': 1, color: 8, 'color-index': 0, monochrome: 0, grid: 0 };
+  const MEDIA_WORDS = { 'prefers-color-scheme': 'light', 'prefers-reduced-motion': 'no-preference', 'prefers-reduced-transparency': 'no-preference', 'prefers-contrast': 'no-preference', 'forced-colors': 'none', pointer: 'fine', 'any-pointer': 'fine', hover: 'hover', 'any-hover': 'hover', 'display-mode': 'browser', update: 'fast', scripting: 'enabled', 'color-gamut': 'srgb', 'dynamic-range': 'standard', 'overflow-block': 'scroll', 'overflow-inline': 'scroll' };
   // How many CSS pixels one of each length is, and how many dots per pixel one of each resolution.
-  const MEDIA_LENGTHS = { px: 1, em: 16, rem: 16, ch: 8, ex: 8, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6, vw: 12.8, vh: 8, vmin: 8, vmax: 12.8 };
+  const MEDIA_LENGTHS = { px: 1, em: 16, rem: 16, ch: 8, ex: 8, pt: 4 / 3, pc: 16, in: 96, cm: 96 / 2.54, mm: 96 / 25.4, q: 96 / 101.6 };
+  // Everything a media query reads that follows the window's size.
+  function sizeMedia() {
+    MEDIA_SIZES.width = MEDIA_SIZES['device-width'] = winW;
+    MEDIA_SIZES.height = MEDIA_SIZES['device-height'] = winH;
+    MEDIA_SIZES['aspect-ratio'] = MEDIA_SIZES['device-aspect-ratio'] = winW / winH;
+    MEDIA_WORDS.orientation = winW > winH ? 'landscape' : 'portrait';
+    MEDIA_LENGTHS.vw = winW / 100;
+    MEDIA_LENGTHS.vh = winH / 100;
+    MEDIA_LENGTHS.vmin = Math.min(winW, winH) / 100;
+    MEDIA_LENGTHS.vmax = Math.max(winW, winH) / 100;
+  }
+  sizeMedia();
   const MEDIA_DENSITIES = { dppx: 1, x: 1, dpi: 1 / 96, dpcm: 2.54 / 96 };
   const known = (table, name) => Object.prototype.hasOwnProperty.call(table, name);
   // NaN for a value the feature does not take: a length needs its unit, a count must have none.
@@ -1289,21 +1302,69 @@ class EventTarget {
     if (rest.length) answer = rest[0].word === 'and' && !rest.some((t) => t.word === 'or') ? mediaAll([type, mediaCondition(rest.slice(1), 0)]) : null;
     return negate ? mediaNot(answer) : answer;
   }
+  // The queries somebody listens to, to be told when the window changes their answer.
+  const listened = [];
+  const MAX_LISTENED = 500;
+  function answerOf(media) {
+    const text = media.slice(0, 1000).replace(/\/\*[\s\S]*?\*\//g, ' ').toLowerCase().trim();
+    // A comma means "or". An empty query matches.
+    return !text || text.split(',').some((q) => mediaQuery(q.trim()) === true);
+  }
   class MediaQueryList {
     constructor(media) {
       this.media = String(media);
-      const text = this.media.slice(0, 1000).replace(/\/\*[\s\S]*?\*\//g, ' ').toLowerCase().trim();
-      // A comma means "or". An empty query matches.
-      this.matches = !text || text.split(',').some((q) => mediaQuery(q.trim()) === true);
-      this.onchange = null;
+      this.__onchange = null;
+      this.__listeners = [];
+      this.__last = answerOf(this.media);
     }
-    addEventListener() {}
-    removeEventListener() {}
-    addListener() {}
-    removeListener() {}
+    get matches() { return answerOf(this.media); }
+    get onchange() { return this.__onchange; }
+    set onchange(f) { this.__onchange = typeof f === 'function' ? f : null; if (this.__onchange) listen(this); }
+    addEventListener(type, f) { if (type === 'change') this.addListener(f); }
+    removeEventListener(type, f) { if (type === 'change') this.removeListener(f); }
+    addListener(f) {
+      if ((typeof f !== 'function' && !(f && typeof f.handleEvent === 'function')) || this.__listeners.includes(f)) return;
+      this.__listeners.push(f);
+      listen(this);
+    }
+    removeListener(f) {
+      const at = this.__listeners.indexOf(f);
+      if (at >= 0) this.__listeners.splice(at, 1);
+    }
   }
-  g.screen = { width: 1280, height: 800, availWidth: 1280, availHeight: 800, colorDepth: 24 };
-  g.innerWidth = 1280; g.innerHeight = 800; g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
+  function listen(list) {
+    if (listened.length < MAX_LISTENED && !listened.includes(list)) {
+      list.__last = list.matches;
+      listened.push(list);
+    }
+  }
+  function tellMedia() {
+    for (let i = 0; i < listened.length; i += 1) {
+      const list = listened[i];
+      const now = list.matches;
+      if (now === list.__last) continue;
+      list.__last = now;
+      const event = new Event('change');
+      event.matches = now;
+      event.media = list.media;
+      const all = [list.__onchange];
+      for (let j = 0; j < list.__listeners.length; j += 1) all.push(list.__listeners[j]);
+      for (let j = 0; j < all.length; j += 1) {
+        const f = all[j];
+        if (!f) continue;
+        try { if (typeof f === 'function') f.call(list, event); else f.handleEvent(event); } catch (e) { g.reportError(e); }
+      }
+    }
+  }
+  const screen = { colorDepth: 24 };
+  const visual = { scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, addEventListener() {}, removeEventListener() {} };
+  function sizeWindow() {
+    screen.width = screen.availWidth = visual.width = g.innerWidth = g.outerWidth = winW;
+    screen.height = screen.availHeight = visual.height = g.innerHeight = g.outerHeight = winH;
+  }
+  g.screen = screen;
+  sizeWindow();
+  g.devicePixelRatio = 1; g.scrollX = 0; g.scrollY = 0;
   g.scrollTo = g.scroll = g.scrollBy = g.focus = g.blur = () => {};
   // Only what layout says: whether an element is shown, and how it is placed.
   // What the host knows of an element's style: what layout found, then what the element says
@@ -1513,7 +1574,7 @@ class EventTarget {
   g.print = () => {};
   g.open = () => null;
   g.close = () => {};
-  g.visualViewport = { width: 1280, height: 800, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, addEventListener() {}, removeEventListener() {} };
+  g.visualViewport = visual;
   g.DOMRect = class DOMRect { constructor(x = 0, y = 0, w = 0, h = 0) { this.x = x; this.y = y; this.width = w; this.height = h; this.top = Math.min(y, y + h); this.left = Math.min(x, x + w); this.right = Math.max(x, x + w); this.bottom = Math.max(y, y + h); } toJSON() { return { ...this }; } };
   g.NodeFilter = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xffffffff, SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_COMMENT: 128 };
   for (const [name, base] of [['FocusEvent', 'UIEvent'], ['WheelEvent', 'MouseEvent'], ['TouchEvent', 'UIEvent'], ['DragEvent', 'MouseEvent'], ['CompositionEvent', 'UIEvent'], ['ClipboardEvent', 'Event'], ['StorageEvent', 'Event'], ['HashChangeEvent', 'Event'], ['PopStateEvent', 'Event'], ['ErrorEvent', 'Event'], ['ProgressEvent', 'Event']]) {
@@ -2265,6 +2326,16 @@ class EventTarget {
         histIndex = N('histindex') || 0;
         histState = revive(N('histstate'));
         moved(N('histfrom'));
+      },
+      resize() {
+        const w = N('windowwidth'), h = N('windowheight');
+        if (w === winW && h === winH) return;
+        winW = w;
+        winH = h;
+        sizeMedia();
+        sizeWindow();
+        tellMedia();
+        g.dispatchEvent(new Event('resize'));
       },
       setOnline(v) {
         if (g.navigator.onLine === v) return;

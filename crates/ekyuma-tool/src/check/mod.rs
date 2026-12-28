@@ -1,10 +1,16 @@
 //! `ekyuma check`: run check files against a web app and say, for each, that it passed or why not.
 //! The format is in `docs/TESTING_A_WEB_APP.md`.
 
+mod journal;
 mod page;
+mod private;
 mod report;
 mod run;
+mod save;
 mod spec;
+
+pub(crate) use journal::{Entry, Journal};
+pub(crate) use save::{Ask, Setup, save};
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

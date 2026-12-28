@@ -62,7 +62,8 @@ impl<R: Resolve> Session<R> {
             }
         }
         let sheets = std::mem::take(&mut self.sheets);
-        let styled = ekyuma_render::unseen_by_style(&copy, &sheets.base, &mut |url| {
+        let window = self.window.get();
+        let styled = ekyuma_render::unseen_by_style(&copy, &sheets.base, window, &mut |url| {
             let had = sheets.got.borrow().get(url).cloned();
             had.unwrap_or_else(|| {
                 // An address that carries a secret is not one to send anywhere.
@@ -94,9 +95,10 @@ impl<R: Resolve> Session<R> {
         let base = self.sheets.base.clone();
         let got = Rc::clone(&self.sheets.got);
         let had = Rc::clone(&self.sheets.got);
+        let window = Rc::clone(&self.window);
         ekyuma_script::Layout {
             lay_out: Rc::new(move |document| {
-                ekyuma_render::element_boxes(document, &base, &mut |url| {
+                ekyuma_render::element_boxes(document, &base, window.get(), &mut |url| {
                     got.borrow().get(url).cloned().flatten()
                 })
                 .ok()

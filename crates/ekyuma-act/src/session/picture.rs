@@ -104,7 +104,7 @@ impl<R: Resolve> Session<R> {
         Ok(())
     }
 
-    fn shows_secret(&self, text: &str) -> bool {
+    pub(super) fn shows_secret(&self, text: &str) -> bool {
         self.scrub(text) != text
             || self
                 .profiles
@@ -137,7 +137,7 @@ impl<R: Resolve> Session<R> {
     #[cfg(feature = "screenshot")]
     pub fn pdf(&mut self, width: Option<u32>) -> Result<(Shot, Pdf), ActError> {
         let defaults = ShotOptions::default();
-        let width = width.unwrap_or(defaults.width);
+        let width = width.unwrap_or(self.window().width);
         let shot = self.screenshot(ShotOptions {
             width,
             // Never a window taller than a sheet, or a short page would run onto a second one.

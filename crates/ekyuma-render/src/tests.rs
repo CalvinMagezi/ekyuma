@@ -1,4 +1,5 @@
 use super::*;
+use ekyuma_dom::Window;
 
 const BASE: &str = "http://example.com/page";
 
@@ -293,10 +294,15 @@ fn hostile_nesting_does_not_take_the_process_down() {
 fn unseen(page: &str, sheet: &str) -> (Unseen, Vec<String>, ekyuma_dom::Document) {
     let doc = ekyuma_dom::parse_html(page).expect("parses");
     let mut asked = Vec::new();
-    let unseen = unseen_by_style(&doc, "https://example.com/x", &mut |url| {
-        asked.push(url.to_owned());
-        (!url.ends_with("lost.css")).then(|| sheet.as_bytes().to_vec())
-    })
+    let unseen = unseen_by_style(
+        &doc,
+        "https://example.com/x",
+        Window::default(),
+        &mut |url| {
+            asked.push(url.to_owned());
+            (!url.ends_with("lost.css")).then(|| sheet.as_bytes().to_vec())
+        },
+    )
     .unwrap()
     .unwrap();
     (unseen, asked, doc)
@@ -368,7 +374,12 @@ fn a_print_sheet_hides_nothing_and_a_page_without_styles_is_not_styled() {
     assert!(!hidden(&unseen, &doc, "a"));
     let plain = ekyuma_dom::parse_html("<p>a</p>").expect("parses");
     assert_eq!(
-        unseen_by_style(&plain, "https://example.com/", &mut |_| None),
+        unseen_by_style(
+            &plain,
+            "https://example.com/",
+            Window::default(),
+            &mut |_| None
+        ),
         Ok(None)
     );
 }
@@ -428,7 +439,10 @@ fn elements_are_where_a_browser_would_put_them() {
         <div id=gone><p id=inside>x</p></div><div id=faint></div><p><span id=word>hello</span></p>
         <div id=tall><div></div></div>"#;
     let doc = ekyuma_dom::parse_html(html).unwrap();
-    let boxes = crate::element_boxes(&doc, "http://example.com/", &mut |_| None).unwrap();
+    let boxes = crate::element_boxes(&doc, "http://example.com/", Window::default(), &mut |_| {
+        None
+    })
+    .unwrap();
     let of = |id: &str| {
         let node = doc
             .descendants(doc.root())
@@ -468,7 +482,7 @@ fn fields_and_boxless_elements_measure_as_in_a_browser() {
         "<select id=s><option>Alpha<option>Beta</select><div id=c style='display:contents'><p id=in>x</p></div>\
          <button id=b style='width:100px;height:40px'>Go</button>",
     );
-    let boxes = crate::element_boxes(&doc, BASE, &mut |_| None).unwrap();
+    let boxes = crate::element_boxes(&doc, BASE, Window::default(), &mut |_| None).unwrap();
     let of = |id: &str| {
         let node = doc
             .descendants(doc.root())

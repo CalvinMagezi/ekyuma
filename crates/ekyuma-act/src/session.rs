@@ -1,4 +1,4 @@
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use crate::form::{self, FieldValue};
 use crate::profile::Profile;
 use crate::upload::{MAX_UPLOAD_BYTES, Upload};
 use uploads::Part;
+pub use window::{MAX_WIDTHS, Window};
 
 /// What an agent can ask for. Things are named by snapshot references, secrets by profile and label.
 #[derive(Debug, Clone, PartialEq)]
@@ -264,6 +265,7 @@ mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod uploads;
+mod window;
 mod workers;
 pub use account::{Account, Line};
 use downloads::Downloads;
@@ -344,6 +346,11 @@ pub struct Session<R: Resolve> {
     /// The stylesheets of the open page.
     #[cfg(feature = "screenshot")]
     sheets: styles::Sheets,
+    /// Shared with the running page's way of measuring itself.
+    window: Rc<Cell<Window>>,
+    /// The last looks asked for, to compare a later one with.
+    #[cfg(feature = "screenshot")]
+    kept_looks: Vec<ekyuma_render::Look>,
 }
 
 /// What a run has put on its connection.
@@ -397,6 +404,9 @@ impl<R: Resolve> Session<R> {
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
+            window: Rc::default(),
+            #[cfg(feature = "screenshot")]
+            kept_looks: Vec::new(),
         }
     }
 
@@ -435,6 +445,12 @@ impl<R: Resolve> Session<R> {
     /// pass them through [`Session::scrub`] before comparing them or showing them.
     pub fn tree(&mut self) -> Result<Snapshot, ActError> {
         self.drain_sockets()?;
+        self.build(true)
+    }
+
+    /// [`Session::tree`] of the page as it stands: what its WebSockets have brought since the last
+    /// look is left waiting.
+    pub fn tree_as_it_stands(&mut self) -> Result<Snapshot, ActError> {
         self.build(true)
     }
 
@@ -860,6 +876,17 @@ impl<R: Resolve> Session<R> {
             .insert(id, (profile.to_owned(), secret.to_owned()));
         self.typed.insert(id, Value::Secret(secret.to_owned()));
         self.script_changed(id)
+    }
+
+    /// Whether a reference names a password box, so that what is typed there is never written down.
+    pub fn is_password_box(&mut self, reference: &str) -> bool {
+        let Ok(id) = self.resolve(reference) else {
+            return false;
+        };
+        let element = self.page.as_ref().and_then(|p| p.document.element(id));
+        element
+            .and_then(|e| e.attr("type"))
+            .is_some_and(|t| t.eq_ignore_ascii_case("password"))
     }
 
     fn resolve(&mut self, reference: &str) -> Result<NodeId, ActError> {

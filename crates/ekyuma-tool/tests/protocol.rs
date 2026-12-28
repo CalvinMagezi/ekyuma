@@ -500,3 +500,42 @@ fn a_reply_lists_the_pop_ups_even_when_the_action_failed() {
     assert_eq!(done["result"]["dialogs"][0]["answered"], "yes", "{done}");
     w.finish();
 }
+
+#[cfg(feature = "screenshot")]
+#[test]
+fn layout_is_told_and_compared_over_the_pipe_without_the_login() {
+    let base = format!("http://127.0.0.1:{}", ekyuma_fixtures::start());
+    let mut w = Worker::start(&[]);
+    init(&mut w, &base, &base);
+    let done = w.call(json!({"id": 1, "op": "sign_in", "url": format!("{base}/login")}));
+    assert_eq!(done["result"]["outcome"], "signed_in", "{done}");
+    let early = w.call(json!({"id": 2, "op": "layout_diff"}));
+    assert_eq!(early["error"]["code"], "bad_request", "{early}");
+
+    let first = w.call(json!({"id": 3, "op": "layout", "data": true}));
+    assert_eq!(first["result"]["looks"][0]["width"], 390, "{first}");
+    assert_eq!(first["result"]["looks"][1]["width"], 1280, "{first}");
+    let kept = first["result"]["looks"].clone();
+    for again in [
+        json!({"id": 4, "op": "layout_diff"}),
+        json!({"id": 5, "op": "layout_diff", "before": kept}),
+    ] {
+        let told = w.call(again);
+        assert_eq!(told["result"]["verdict"], "same", "{told}");
+        assert!(told["result"]["report"].as_str().unwrap().contains("phone"));
+    }
+    let resized = w.call(json!({"id": 6, "op": "window", "width": 390}));
+    assert!(resized["error"].is_null(), "{resized}");
+    let odd = w.call(json!({"id": 7, "op": "window", "width": 5}));
+    assert_eq!(odd["error"]["code"], "bad_size", "{odd}");
+    let nonsense = w.call(json!({"id": 8, "op": "layout_diff", "before": "yesterday"}));
+    assert_eq!(nonsense["error"]["code"], "bad_request", "{nonsense}");
+
+    let (seen, err) = w.finish();
+    for text in seen.iter().chain([&err]) {
+        assert!(
+            !text.contains(ekyuma_fixtures::PASSWORD) && !text.contains(ekyuma_fixtures::USER),
+            "{text}"
+        );
+    }
+}

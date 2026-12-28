@@ -904,6 +904,8 @@ dependencies = [
  "parley",
  "pdf-substitute-fonts",
  "png",
+ "serde",
+ "serde_json",
  "stylo",
  "stylo_static_prefs",
  "stylo_traits",

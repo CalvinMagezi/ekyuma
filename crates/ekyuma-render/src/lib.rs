@@ -6,7 +6,9 @@
 //! would.
 
 mod adjust;
+pub mod compare;
 mod fonts;
+mod measure;
 pub mod pdf;
 mod pictures;
 mod prefs;
@@ -14,6 +16,7 @@ mod prepare;
 mod stand_ins;
 mod styles;
 
+pub use measure::{Fault, Item, Kind, Look, MAX_ITEMS, measure};
 pub use styles::{Unseen, element_boxes, unseen_by_style};
 
 use std::fmt;
@@ -62,6 +65,17 @@ pub struct Options {
     pub height: u32,
     /// Draw down to the end of the page (up to [`MAX_HEIGHT`]), not just the first screen.
     pub full_page: bool,
+}
+
+impl Options {
+    fn check(&self) -> Result<(), RenderError> {
+        if !(MIN_SIDE..=MAX_WIDTH).contains(&self.width)
+            || !(MIN_SIDE..=MAX_HEIGHT).contains(&self.height)
+        {
+            return Err(RenderError::Size);
+        }
+        Ok(())
+    }
 }
 
 impl Default for Options {
@@ -132,11 +146,8 @@ pub fn screenshot(
     options: Options,
     fetch: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Shot, RenderError> {
-    let Options { width, height, .. } = options;
-    if !(MIN_SIDE..=MAX_WIDTH).contains(&width) || !(MIN_SIDE..=MAX_HEIGHT).contains(&height) {
-        return Err(RenderError::Size);
-    }
-    let html = prepare::html(document, width);
+    options.check()?;
+    let html = prepare::html(document, options.width);
     on_big_stack(fetch, move |fetch| draw(&html, base_url, options, fetch))
 }
 

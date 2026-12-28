@@ -41,7 +41,10 @@ There are no CSS selectors: what a check can find, a person can find.
 | `role` | what kind of thing |
 | `name` | its whole name |
 | `name_has` | a part of its name |
+| `name_counted` | its whole name, a count in brackets aside: `Basket` is also `Basket (3)` |
+| `holding` | words that it, or something inside it, says exactly: the list item that says `Buy milk` |
 | `nth` | which one, from 1, when several match |
+| `of` | with `nth`: how many must match, so that a page with more or fewer of them fails |
 | `within` | look only inside this, itself named the same way |
 
 A step that acts needs exactly one match. A step that expects something of the page waits up to
@@ -57,7 +60,7 @@ reads an image's `alt`, an `aria-label`, a button's value and the hint in an emp
 | Step | With |
 |---|---|
 | `{"open": "/path"}` | `status`, when the page should answer something else than a success |
-| `{"click": thing}` | |
+| `{"click": thing}` | `accept_dialogs`: true answers yes to a pop-up that asks, as on any step that acts |
 | `{"fill": thing}` | `text` |
 | `{"select": thing}` | `option` |
 | `{"set": thing}` | `checked`: true or false |
@@ -139,6 +142,53 @@ into the app can learn from what comes back blanked
 
 `--record FILE` keeps what a run was answered and `--replay FILE` runs the same check with no network.
 [Recording limits](techdebt/replay-limits.md) says what the file holds. It is private.
+
+## Saving a run as a check
+
+After an agent has walked through the app, or found a fault, the worker can write what it did as a
+check file:
+
+```json
+{"id": 9, "op": "save_check", "name": "add a todo", "expect": [{"expect_text": "1 left"}]}
+```
+
+`expect` says what the app should show at the end, as steps of a check file. At least one is needed.
+For a fault, say what should happen: the saved check then fails until the fault is fixed.
+
+The reply holds:
+
+| Key | What |
+|---|---|
+| `check` | the file, for `ekyuma check`. Write it where the app's other tests are |
+| `now` | whether each expectation holds on the page at this moment, and why not |
+| `steps` | each step saved, with its number in the run |
+| `made_up` | the steps where made-up words stand for what was typed |
+| `needs` | the variables a login the check names is read from |
+
+Nothing is done to the app while a check is saved. Run the saved file once before you keep it.
+
+Leave dead ends out with `skip` (step numbers) or `since` (the first step to save).
+
+### It finds its way after small changes
+
+Each thing is written down by its role and whole name. When that is not enough, by the part of the
+page it is in, or the words beside it (the `Done` button in the list item that says `Call the bank`),
+and only last by its place among its likes, which then must be as many as before. New wrappers,
+styles, items and counts do not break it. A renamed button does, which is what a check is for.
+
+### It holds nothing private
+
+What was typed is replaced by made-up words, everywhere in the file, and a password box's content
+always is. A login is only named. A name, an expectation or an address that carries an email address,
+a long number, a key, a credential, a login or part of what was typed is not written: the op refuses
+with `not_saved` and says which step. Words of one or two letters and numbers of up to three digits
+are kept.
+
+`keep` lists words or addresses that may be written as they are, such as a search term the app's test
+data holds. It never keeps what was typed into a password box.
+
+This looks at shapes and at what the run typed. It cannot know that a word on a page is a person's
+name. [Read the file](techdebt/saved-checks.md) before you commit it.
 
 ## Looking for a fault with the worker
 
