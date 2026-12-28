@@ -481,7 +481,6 @@ impl<R: Resolve> Session<R> {
         result
     }
 
-    /// `text` with every known secret blanked out. For anything a caller will read.
     /// The time zone pages from here on run in, by IANA name. `false` for a name there is no zone
     /// of, which changes nothing.
     pub fn set_time_zone(&mut self, name: &str) -> bool {
@@ -503,6 +502,7 @@ impl<R: Resolve> Session<R> {
         std::mem::take(&mut self.dialogs)
     }
 
+    /// `text` with every known secret blanked out. For anything a caller will read.
     pub fn scrub(&self, text: &str) -> String {
         let secrets: Vec<&Secret> = self.profiles.values().flat_map(Profile::secrets).collect();
         let scrubbed = scrub_all(&secrets, text.as_bytes());

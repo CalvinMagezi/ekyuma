@@ -177,3 +177,50 @@ fn written_dates_are_read() {
          2026-03-05T00:00 2026-03-05T00:00 2026-03-05T11:00 2026-03-05T14:07 NaN NaN"
     );
 }
+
+#[test]
+fn local_times_are_right_on_the_days_the_clocks_change() {
+    // Hours after a change, an hour the clocks skip and one they pass twice. As Chrome.
+    let said = says_in(
+        "America/New_York",
+        "for (const [m, d, h, min] of [[2,8,6,0],[10,1,5,0],[2,8,2,30],[10,1,1,30]]) { const t = new Date(2026, m, d, h, min); say(t.getHours(), t.getUTCHours()); }",
+    );
+    assert_eq!(said, "6 10;5 10;3 7;1 5;");
+}
+
+#[test]
+fn canada_south_africa_and_australia_write_their_own_figures() {
+    check(&[
+        ("en-CA", "{}", "2026-03-05"),
+        ("en-CA", "{month:'short',day:'numeric'}", "Mar 5"),
+        ("en-CA", "{timeStyle:'short'}", "5:07 p.m."),
+        ("en-ZA", "{}", "2026/03/05"),
+        ("en-ZA", "{dateStyle:'medium'}", "05 Mar 2026"),
+        ("en-AU", "{dateStyle:'short'}", "5/3/26"),
+        ("en-u-hc-h23", "{hour:'2-digit',minute:'2-digit'}", "17:07"),
+    ]);
+}
+
+#[test]
+fn a_date_method_writes_a_date_and_refuses_what_it_cannot() {
+    let said = says_in(
+        "UTC",
+        "say(d.toLocaleDateString('en-US', {hour: 'numeric'}));\
+         for (const f of [() => d.toLocaleDateString('en-US', {dateStyle: 'short', timeStyle: 'short'}), () => d.toLocaleDateString('en_US'), () => d.toLocaleDateString(null)]) { try { f(); say('written'); } catch (e) { say(e.name); } }\
+         say(new Date().constructor === Date);",
+    );
+    assert_eq!(said, "3/5/2026, 2 PM;TypeError;RangeError;TypeError;true;");
+}
+
+#[test]
+fn written_forms_are_read_as_a_browser_reads_them() {
+    let said = says_in(
+        "Africa/Kampala",
+        "for (const s of ['2026-3-5', '03-05-2026', '3/5/26', 'March 2026', '2026-03-05 2:07 PM', '2026-03-05 14:07:09 UTC', '2026-03-05T14:07:00+0300', 'Thu Mar 05 2026 14:07:09 GMT+0300 (East Africa Time)', 'March 5th, 2026', 'March 5, 2026 at 2:07 PM']) {\
+           const t = Date.parse(s); say(Number.isNaN(t) ? 'NaN' : new Date(t).toISOString().slice(0, 16)); }",
+    );
+    assert_eq!(
+        said,
+        "2026-03-04T21:00;2026-03-04T21:00;2026-03-04T21:00;2026-02-28T21:00;2026-03-05T11:07;2026-03-05T14:07;2026-03-05T11:07;2026-03-05T11:07;NaN;NaN;"
+    );
+}

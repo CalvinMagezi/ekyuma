@@ -22,3 +22,7 @@ is something an ordinary library does:
   `DataView` being set.
 - A buffer shrunk by `valueOf` inside `ArrayBuffer.prototype.slice` or an `Atomics` call.
 - A proxy that is its own prototype overflows the stack.
+
+Seen on 2026-12-28: a throw caught in the same long-running function, through a call that threw, does
+not give its stack back until that function returns. A few thousand of them in one loop (a few
+hundred for invalid dates given to `Intl`) end in "maximum stack size", and later scripts fail too.

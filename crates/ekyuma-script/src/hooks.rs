@@ -22,6 +22,10 @@ impl HostHooks for RejectionTracker {
         crate::zone::offset_seconds(&self.zone, unix_time_seconds)
     }
 
+    fn local_to_utc_offset_seconds(&self, local_seconds: i64) -> i32 {
+        crate::zone::offset_of_local(&self.zone, local_seconds)
+    }
+
     fn promise_rejection_tracker(
         &self,
         promise: &JsObject<Promise>,

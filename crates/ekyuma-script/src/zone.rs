@@ -53,6 +53,16 @@ pub(crate) fn offset_seconds(zone: &TimeZone, seconds: i64) -> i32 {
     zone.to_offset(moment(seconds)).seconds()
 }
 
+/// The offset in force at a time of day in `zone`, given in seconds as if it were UTC. A time the
+/// clocks skip is read as after the change, and one they pass twice as the first, as browsers do.
+pub(crate) fn offset_of_local(zone: &TimeZone, local_seconds: i64) -> i32 {
+    let digits = Offset::UTC.to_datetime(moment(local_seconds));
+    match zone.to_ambiguous_timestamp(digits).compatible() {
+        Ok(at) => (moment(local_seconds).as_second() - at.as_second()) as i32,
+        Err(_) => offset_seconds(zone, local_seconds),
+    }
+}
+
 /// `args` are `"zone"`, a name (empty for the run's own) and a moment in seconds. Answers
 /// `[name, offset in seconds, abbreviation]`, or `null` for a name there is no zone of.
 pub(crate) fn op(args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {

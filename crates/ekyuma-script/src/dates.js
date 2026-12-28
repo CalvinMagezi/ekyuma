@@ -1,6 +1,6 @@
 // Dates as a browser writes them: `Intl.DateTimeFormat`, the `toLocale…` methods of `Date`, and the
-// written forms `Date` reads. English only, in two shapes: American (`en-US`, also what an unknown
-// locale gets) and the day-first one other English locales use. The run has one time zone, UTC unless
+// written forms `Date` reads. English only: American (`en-US`, also what an unknown locale gets), the
+// day-first shape other English locales use, and what `en-CA`, `en-ZA`, `en-AU` and `en-IN` change. The run has one time zone, UTC unless
 // it was given another. `zone.rs` holds the rules of every zone.
 (function (g) {
   'use strict';
@@ -31,16 +31,23 @@
   const NativeDate = g.Date;
   const pad = (n, w = 2) => String(n).padStart(w, '0');
 
+  // The locale to write in, and the hour cycle the tag asks for (`-u-hc-h23`), if it does.
   const localeOf = (locales) => {
+    if (locales === null) throw new TypeError('locales cannot be null');
     for (const given of locales === undefined ? [] : [].concat(locales)) {
+      if (typeof given !== 'string' && (typeof given !== 'object' || given === null)) throw new TypeError('a locale is a string');
       const tag = String(given);
-      if (!/^[a-zA-Z]{2,8}([-_][a-zA-Z0-9]{1,8})*$/.test(tag)) throw new RangeError('Incorrect locale information provided');
-      const [language, ...rest] = tag.replace(/_/g, '-').split('-');
-      if (language.toLowerCase() !== 'en') continue;
-      const region = rest.find((part) => /^([a-zA-Z]{2}|\d{3})$/.test(part));
-      return region && region.toUpperCase() !== 'US' ? 'en-' + region.toUpperCase() : 'en-US';
+      if (!/^[a-zA-Z]{2,8}(-[a-zA-Z0-9]{1,8})*$/.test(tag)) throw new RangeError('Incorrect locale information provided');
+      const [language, ...rest] = tag.toLowerCase().split('-');
+      if (language !== 'en') continue;
+      // Past a single letter are extensions, not the region.
+      const single = rest.findIndex((part) => part.length === 1);
+      const region = (single < 0 ? rest : rest.slice(0, single)).find((part) => /^([a-z]{2}|\d{3})$/.test(part));
+      const at = rest.indexOf('hc');
+      const cycle = single >= 0 && at > single && /^h(11|12|23|24)$/.test(rest[at + 1]) ? rest[at + 1] : undefined;
+      return [region && region !== 'us' ? 'en-' + region.toUpperCase() : 'en-US', cycle];
     }
-    return 'en-US';
+    return ['en-US', undefined];
   };
   const american = (locale) => locale === 'en-US';
   const twelveHour = (locale) => ['en-US', 'en-IN', 'en-AU', 'en-NZ', 'en-CA', 'en-PH', 'en-PK'].includes(locale);
@@ -77,7 +84,7 @@
   // What to write, from the options. `wanted` is what a `Date` method asks for when the options
   // name none of it: 'date', 'time' or 'any' (date and time).
   const resolve = (locales, options, wanted, method) => {
-    const locale = localeOf(locales);
+    const [locale, asked] = localeOf(locales);
     if (options === null) throw new TypeError('options cannot be null');
     const given = options === undefined ? {} : Object(options);
     const fields = {};
@@ -97,15 +104,15 @@
     let { dateStyle, timeStyle } = fields;
     const named = DATE_FIELDS.concat(TIME_FIELDS).some((n) => fields[n] !== undefined);
     if ((dateStyle || timeStyle) && (named || fields.timeZoneName)) throw new TypeError('dateStyle and timeStyle cannot be mixed with other date fields');
-    if (method && wanted === 'date' && timeStyle && !dateStyle) throw new TypeError('timeStyle cannot be used for a date');
-    if (method && wanted === 'time' && dateStyle && !timeStyle) throw new TypeError('dateStyle cannot be used for a time');
+    if (method && wanted === 'date' && timeStyle) throw new TypeError('timeStyle cannot be used for a date');
+    if (method && wanted === 'time' && dateStyle) throw new TypeError('dateStyle cannot be used for a time');
     const us = american(locale);
     const styled = !!(dateStyle || timeStyle);
     if (dateStyle === 'full') Object.assign(fields, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' });
     if (dateStyle === 'long') Object.assign(fields, { year: 'numeric', month: 'long', day: 'numeric' });
     if (dateStyle === 'medium') Object.assign(fields, { year: 'numeric', month: 'short', day: 'numeric' });
     if (dateStyle === 'short') {
-      Object.assign(fields, us ? { year: '2-digit', month: 'numeric', day: 'numeric' }
+      Object.assign(fields, us || locale === 'en-AU' ? { year: '2-digit', month: 'numeric', day: 'numeric' }
         : { year: locale === 'en-IN' ? '2-digit' : 'numeric', month: '2-digit', day: '2-digit' });
     }
     if (timeStyle) Object.assign(fields, { hour: us || twelveHour(locale) ? 'numeric' : '2-digit', minute: '2-digit' });
@@ -115,12 +122,13 @@
     if (!styled) {
       const hasDate = DATE_FIELDS.some((n) => fields[n] !== undefined);
       const hasTime = TIME_FIELDS.some((n) => fields[n] !== undefined);
-      const addDate = wanted === 'time' ? false : !hasDate && !hasTime;
+      // `toLocaleDateString` writes a date even when only times are asked for.
+      const addDate = wanted === 'time' ? false : method && wanted === 'date' ? !hasDate : !hasDate && !hasTime;
       const addTime = wanted === 'time' ? !hasTime : wanted === 'any' && !hasDate && !hasTime;
       if (addDate) Object.assign(fields, { year: 'numeric', month: 'numeric', day: 'numeric' });
       if (addTime) Object.assign(fields, { hour: us || twelveHour(locale) ? 'numeric' : '2-digit', minute: '2-digit', second: '2-digit' });
     }
-    let cycle = fields.hourCycle || (twelveHour(locale) ? 'h12' : 'h23');
+    let cycle = fields.hourCycle || asked || (twelveHour(locale) ? 'h12' : 'h23');
     const twelve = given.hour12 === undefined ? undefined : !!given.hour12;
     if (twelve !== undefined) cycle = twelve ? 'h12' : 'h23';
     return { locale, zone: found[0], fields, cycle, dateStyle, timeStyle };
@@ -148,29 +156,37 @@
     const addYear = () => add('year', f.year === '2-digit' ? pad(year % 100) : year <= 0 ? 1 - year : year);
 
     const worded = f.month === 'long' || f.month === 'short' || f.month === 'narrow';
+    // Canada and South Africa write a date in figures year first.
+    const yearFirst = locale === 'en-CA' ? '-' : locale === 'en-ZA' ? '/' : '';
+    // South Africa pads the day beside a written month.
+    const paddedDay = locale === 'en-ZA' && (f.month === 'short' || how.dateStyle);
     if (f.weekday) {
       add('weekday', named(DAYS, at.getUTCDay(), f.weekday));
       // The day-first shape puts no comma before a short date with no year.
-      if (f.month || f.day || f.year) text(!us && locale === 'en-GB' && worded && !f.year ? ' ' : ', ');
+      const bare = (locale === 'en-GB' && worded && !f.year) || (locale === 'en-AU' && f.weekday === 'long' && !how.dateStyle);
+      if (f.month || f.day || f.year) text(bare ? ' ' : ', ');
     }
     if (worded) {
       const addMonth = () => add('month', named(MONTHS, month, f.month));
-      if (us) {
+      if (us || locale === 'en-CA') {
         addMonth();
         if (f.day) { text(' '); add('day', two(day, f.day)); }
         if (f.year) { text(f.day ? ', ' : ' '); addYear(); }
       } else {
-        if (f.day) { add('day', two(day, f.day)); text(' '); }
+        if (f.day) { add('day', paddedDay ? pad(day) : two(day, f.day)); text(' '); }
         addMonth();
         if (f.year) { text(' '); addYear(); }
       }
     } else {
       // Outside America a numeric day or month next to another field is written with two digits.
       const many = [f.year, f.month, f.day].filter(Boolean).length > 1;
-      const wide = (width) => (!us && many && locale !== 'en-IN' ? '2-digit' : width);
-      const order = (us ? ['month', 'day', 'year'] : ['day', 'month', 'year']).filter((n) => f[n]);
+      const short = locale === 'en-AU' && (!f.year || how.dateStyle === 'short');
+      const plain = locale === 'en-IN' && f.year;
+      const wide = (width) => (!us && many && !plain && !short ? '2-digit' : width);
+      const names = us || (yearFirst && !f.year) ? ['month', 'day', 'year'] : yearFirst ? ['year', 'month', 'day'] : ['day', 'month', 'year'];
+      const order = names.filter((n) => f[n]);
       order.forEach((name, i) => {
-        if (i) text('/');
+        if (i) text(locale === 'en-CA' ? '-' : '/');
         if (name === 'year') addYear();
         else add(name, two(name === 'month' ? month + 1 : day, wide(f[name])));
       });
@@ -194,7 +210,8 @@
         if (f.second) text('.');
         add('fractionalSecond', pad(at.getUTCMilliseconds(), 3).slice(0, f.fractionalSecondDigits));
       }
-      if (f.hour && half) { text(' '); add('dayPeriod', h < 12 ? (us ? 'AM' : 'am') : (us ? 'PM' : 'pm')); }
+      const periods = us ? ['AM', 'PM'] : locale === 'en-CA' ? ['a.m.', 'p.m.'] : ['am', 'pm'];
+      if (f.hour && half) { text(' '); add('dayPeriod', periods[h < 12 ? 0 : 1]); }
     }
     if (f.timeZoneName) {
       const long = f.timeZoneName.startsWith('long');
@@ -259,24 +276,28 @@
     const i = WORD.indexOf(word.slice(0, 3).toLowerCase());
     return i >= 0 && MONTHS[i].toLowerCase().startsWith(word.toLowerCase().replace(/^sept$/, 'sep')) ? i : -1;
   };
-  const CLOCK = '(?:[ ,]+(?:at )?(\\d{1,2}):(\\d\\d)(?::(\\d\\d)(?:\\.(\\d+))?)?(?: ?([ap])\\.?m\\.?)?)?(?: ?(Z|GMT|UTC)?(?:([+-])(\\d\\d):?(\\d\\d))?)?$';
+  const CLOCK = '(?:[ ,]+(\\d{1,2}):(\\d\\d)(?::(\\d\\d)(?:\\.(\\d+))?)?(?: ?([ap])\\.?m\\.?)?)?(?: ?(Z|GMT|UTC)?(?:([+-])(\\d\\d):?(\\d\\d))?)?$';
   const FORMS = [
     // Mar 5, 2026
-    [new RegExp('^([a-z]+)\\.? (\\d{1,2})(?:st|nd|rd|th)?,? (\\d{4})' + CLOCK, 'i'), (m) => [m[3], monthOf(m[1]), m[2]]],
+    [new RegExp('^([a-z]+)\\.? (\\d{1,2}),? (\\d{4})' + CLOCK, 'i'), (m) => [m[3], monthOf(m[1]), m[2]]],
+    // March 2026
+    [new RegExp('^([a-z]+)\\.? (\\d{4})' + CLOCK, 'i'), (m) => [m[2], monthOf(m[1]), 1]],
     // 5 March 2026, 5-Mar-2026
     [new RegExp('^(\\d{1,2})[ -]([a-z]+)\\.?[ ,-]+(\\d{4})' + CLOCK, 'i'), (m) => [m[3], monthOf(m[2]), m[1]]],
-    // 2026/03/05
-    [new RegExp('^(\\d{4})[/](\\d{1,2})[/](\\d{1,2})' + CLOCK, 'i'), (m) => [m[1], m[2] - 1, m[3]]],
-    // 3/5/2026
-    [new RegExp('^(\\d{1,2})[/](\\d{1,2})[/](\\d{4})' + CLOCK, 'i'), (m) => [m[3], m[1] - 1, m[2]]],
+    // 2026/03/05, 2026-3-5
+    [new RegExp('^(\\d{4})[/-](\\d{1,2})[/-](\\d{1,2})' + CLOCK, 'i'), (m) => [m[1], m[2] - 1, m[3]]],
+    // 3/5/2026, 03-05-2026, 3/5/26
+    [new RegExp('^(\\d{1,2})[/-](\\d{1,2})[/-](\\d{4}|\\d\\d)' + CLOCK, 'i'), (m) => [m[3].length > 2 ? m[3] : Number(m[3]) + (m[3] < 50 ? 2000 : 1900), m[1] - 1, m[2]]],
   ];
   const written = (text) => {
-    const s = text.trim().replace(/^(sun|mon|tue|wed|thu|fri|sat)[a-z]*,? +/i, '').replace(/ +/g, ' ');
+    // Without a weekday before it or a zone's name in brackets after it.
+    const s = text.trim().replace(/^(sun|mon|tue|wed|thu|fri|sat)[a-z]*,? +/i, '').replace(/ *\([^()]*\)$/, '').replace(/ +/g, ' ');
     for (const [form, date] of FORMS) {
       const m = form.exec(s);
       if (!m) continue;
       const [year, month, day] = date(m).map(Number);
-      const [hour, minute, second, fraction, half, utc, sign, zh, zm] = m.slice(4);
+      // The clock's groups are the last nine, however many the date before it has.
+      const [hour, minute, second, fraction, half, utc, sign, zh, zm] = m.slice(-9);
       let h = Number(hour || 0);
       if (half) { if (h < 1 || h > 12) return NaN; h = h % 12 + (half.toLowerCase() === 'p' ? 12 : 0); }
       const min = Number(minute || 0);
@@ -295,8 +316,8 @@
   };
   // A space for the `T`, and any number of fraction digits, as SQLite and many servers write them.
   const fix = (v) => {
-    const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$/.exec(v.trim());
-    return m ? m[1] + 'T' + m[2] + (m[3] ? '.' + (m[3] + '00').slice(0, 3) : '') + (m[4] || '') : v;
+    const m = /^(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d)?)(?:\.(\d+))?(Z|[+-]\d\d:?\d\d)?$/.exec(v);
+    return m ? m[1] + 'T' + m[2] + (m[3] ? '.' + (m[3] + '00').slice(0, 3) : '') + (m[4] || '').replace(/^([+-]\d\d)(\d\d)$/, '$1:$2') : v;
   };
   const parse = (v) => {
     const text = String(v);
@@ -309,5 +330,6 @@
     },
     get(target, key, receiver) { return key === 'parse' ? parse : Reflect.get(target, key, receiver); },
   });
+  Object.defineProperty(NativeDate.prototype, 'constructor', { value: PatchedDate, writable: true, configurable: true });
   g.Date = PatchedDate;
 })(globalThis);

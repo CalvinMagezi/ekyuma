@@ -328,7 +328,10 @@ pub(super) fn utc_t(t: f64, hooks: &dyn HostHooks) -> f64 {
         return f64::NAN;
     }
 
-    t - f64::from(local_timezone_offset_seconds(t, hooks)) * MS_PER_SECOND
+    // Ekyuma: `t` is a time of day where the run is, so the zone's rules are asked about that, not
+    // about the moment with the same digits in UTC.
+    let seconds = (t / MS_PER_SECOND).floor() as i64;
+    t - f64::from(hooks.local_to_utc_offset_seconds(seconds)) * MS_PER_SECOND
 }
 
 /// Abstract operation `MakeTime ( hour, min, sec, ms )`
