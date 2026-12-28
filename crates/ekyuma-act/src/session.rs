@@ -446,6 +446,14 @@ impl<R: Resolve> Session<R> {
         self.navigate(url, Request::get(), Arrival::New, None)
     }
 
+    /// Fetch the open page's address again, as a person pressing reload does: what was typed and
+    /// what scripts held are gone, cookies and storage stay, and `back` still goes where it did.
+    /// The address is asked for, never a form sent a second time.
+    pub fn reload(&mut self) -> Result<Outcome, ActError> {
+        let url = self.page.as_ref().ok_or(ActError::NoPage)?.url.clone();
+        self.navigate(url.as_str(), Request::get(), Arrival::Replace, None)
+    }
+
     /// The page as a tree, for code that looks things up in it. Its strings are the page's own:
     /// pass them through [`Session::scrub`] before comparing them or showing them.
     pub fn tree(&mut self) -> Result<Snapshot, ActError> {
@@ -1020,12 +1028,19 @@ impl<R: Resolve> Session<R> {
                 let mut there = target.clone();
                 here.set_fragment(None);
                 there.set_fragment(None);
-                if here == there {
-                    if target.fragment().is_some() && target != page.url {
+                // Only an address with a fragment stays on the page. A link back to the page's
+                // own address loads it again, in place of the history entry it had.
+                if here == there && target.fragment().is_some() {
+                    if target != page.url {
                         return self.follow_fragment(target);
                     }
                     return Ok(self.outcome(false));
                 }
+                let arrival = if target == page.url {
+                    Arrival::Replace
+                } else {
+                    Arrival::New
+                };
                 let from = self.page_origin();
                 // As in a browser, `download` is honoured only for a file of the same origin.
                 if let Some(name) = e.attr("download")
@@ -1037,7 +1052,7 @@ impl<R: Resolve> Session<R> {
                     return self.save_link(target, &name);
                 }
                 let req = self.with_referer(Request::get(), &target);
-                self.navigate(target.as_str(), req, Arrival::New, from)
+                self.navigate(target.as_str(), req, arrival, from)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
                 let Some(form) = form::owner(doc, id) else {

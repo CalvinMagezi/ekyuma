@@ -11,7 +11,7 @@ use url::Url;
 use super::journal::{Act, Entry, Journal, shortened};
 use super::private::{Screen, decoded, private_host_label};
 use super::run;
-use super::spec::{Check, Step, Target};
+use super::spec::{Check, Target};
 use crate::server::Live;
 
 /// The most other origins a check names.
@@ -49,10 +49,14 @@ const EXPECTS: &[&str] = &[
     "expect_accessible",
 ];
 
+/// A saved check keeps `{run}` as written, for the run that reads it to name.
+const UNNAMED_RUN: &str = "{run}";
+
 fn parse(steps: &[Value], base: &str) -> Result<Check, String> {
     Check::parse(
         &json!({ "base": base, "steps": steps }).to_string(),
         "check",
+        UNNAMED_RUN,
     )
 }
 
@@ -410,13 +414,13 @@ pub(crate) fn save(
     check.insert("steps".into(), json!(all));
     let check = Value::Object(check);
     // What is handed out is a file that reads.
-    let read = Check::parse(&check.to_string(), "check")
+    let read = Check::parse(&check.to_string(), "check", UNNAMED_RUN)
         .map_err(|e| format!("not saved: the check would not read: {e}"))?;
 
     let does: Vec<Value> = steps
         .iter()
         .zip(&read.steps)
-        .map(|((n, _), (step, _))| json!({ "step": n, "does": step.describe() }))
+        .map(|((n, _), planned)| json!({ "step": n, "does": planned.step.describe() }))
         .collect();
     let needs: Vec<String> = read
         .logins()
@@ -427,9 +431,9 @@ pub(crate) fn save(
         .steps
         .iter()
         .zip(&read.steps[steps.len()..])
-        .map(|((asked, _), (written, _)): (&(Step, u32), _)| {
-            let mut out = json!({ "expects": written.describe(), "holds": true });
-            if let Err(missing) = run::holds(s, asked) {
+        .map(|(asked, written)| {
+            let mut out = json!({ "expects": written.step.describe(), "holds": true });
+            if let Err(missing) = run::holds(s, &asked.step) {
                 out["holds"] = json!(false);
                 out["why"] = json!(s.scrub(&missing.why));
             }

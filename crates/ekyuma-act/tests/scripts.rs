@@ -607,3 +607,41 @@ fn a_button_a_library_puts_in_clicks_and_takes_out_still_sends_the_form_and_says
         .collect();
     assert_eq!(posted, ["x=1&action=delete"]);
 }
+
+#[test]
+fn waiting_on_a_polling_page_keeps_its_timers_to_real_time() {
+    let (port, log) = app(|r: &Req| match r.path.as_str() {
+        "/poll" => page("x"),
+        _ => {
+            page("<title>p</title><p>hi</p><script>setInterval(() => fetch('/poll'), 200)</script>")
+        }
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/")).unwrap();
+    let before = log.lock().unwrap().len();
+    let began = std::time::Instant::now();
+    while began.elapsed().as_millis() < 1_000 {
+        s.wait(250).unwrap();
+    }
+    // About five in a second. A timer run ahead of the clock made hundreds.
+    let polls = log.lock().unwrap().len() - before;
+    assert!((2..=10).contains(&polls), "{polls}");
+}
+
+#[test]
+fn a_link_to_the_page_s_own_address_loads_it_again() {
+    let loads = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let seen = loads.clone();
+    let (port, _) = app(move |_: &Req| {
+        let n = seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        page(&format!(
+            "<title>n</title><p>load {n}</p><a href=/n>Again</a>"
+        ))
+    });
+    let mut s = scripted_session(port);
+    s.open(&format!("http://127.0.0.1:{port}/n")).unwrap();
+    click(&mut s, "link \"Again\"");
+    let snap = s.snapshot(10_000).unwrap();
+    assert!(snap.contains("load 2"), "{snap}");
+    assert!(s.act(Action::Back).is_err(), "it was not a step forward");
+}

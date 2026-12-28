@@ -3,9 +3,14 @@
 //!
 //! The "secrets" below are public test values. They exist so a canary can be searched for.
 
+mod shop;
+
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::thread;
+
+use shop::Shop;
+pub use shop::{BUYER, BUYER_PASSWORD, SELLER, SELLER_PASSWORD};
 
 pub const USER: &str = "fixture-user@example.com";
 pub const PASSWORD: &str = "fixture-pass-CANARY-1";
@@ -22,6 +27,14 @@ fn escape(s: &str) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
+}
+
+fn header<'a>(headers: &'a [(String, String)], name: &str) -> &'a str {
+    headers
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+        .unwrap_or("")
 }
 
 fn route(method: &str, path: &str, headers: &[(String, String)], body: &str) -> String {
@@ -292,7 +305,7 @@ fn rows(later: bool) -> String {
     )
 }
 
-fn handle(mut c: TcpStream) {
+fn handle(mut c: TcpStream, shop: Option<&Shop>) {
     let mut buf = Vec::new();
     let mut b = [0u8; 1];
     while !buf.ends_with(b"\r\n\r\n") && buf.len() < 65_536 {
@@ -315,29 +328,57 @@ fn handle(mut c: TcpStream) {
         .find(|(k, _)| k == "content-length")
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
-    if path.split('?').next() == Some("/ws")
+    let path_only = path.split('?').next().unwrap_or(path);
+    let socket = if shop.is_some() { "/chat/ws" } else { "/ws" };
+    if path_only == socket
         && let Some((_, key)) = headers.iter().find(|(k, _)| k == "sec-websocket-key")
     {
         let accept = ekyuma_connect::ws_accept_key(key);
         let _ = c.write_all(
             format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").as_bytes(),
         );
-        ws_session(c);
+        match shop {
+            Some(shop) => {
+                let who = if header(&headers, "cookie").contains("shop=seller") {
+                    "seller"
+                } else {
+                    "buyer"
+                };
+                if let Ok(write) = c.try_clone() {
+                    shop.join(&mut c, Box::new(write), who);
+                }
+            }
+            None => ws_session(c),
+        }
         return;
     }
     let mut body = vec![0u8; len.min(1 << 20)];
     let _ = c.read_exact(&mut body);
-    let reply = route(method, path, &headers, &String::from_utf8_lossy(&body));
+    let body = String::from_utf8_lossy(&body);
+    let reply = match shop {
+        Some(shop) => shop.route(method, path_only, header(&headers, "cookie"), &body),
+        None => route(method, path, &headers, &body),
+    };
     let _ = c.write_all(reply.as_bytes());
 }
 
 /// Start the app on a free loopback port and return the port. It runs until the process ends.
 pub fn start() -> u16 {
+    serve(None)
+}
+
+/// Start the app two people use at once, with books of its own.
+pub fn start_shop() -> u16 {
+    serve(Some(Shop::default()))
+}
+
+fn serve(shop: Option<Shop>) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
     let port = listener.local_addr().expect("local addr").port();
     thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            thread::spawn(move || handle(conn));
+            let shop = shop.clone();
+            thread::spawn(move || handle(conn, shop.as_ref()));
         }
     });
     port
@@ -355,36 +396,33 @@ fn ws_frame(opcode: u8, payload: &[u8]) -> Vec<u8> {
     f
 }
 
+/// The next frame a browser sent, unmasked, or nothing once the connection is over.
+fn ws_read(c: &mut impl Read) -> Option<(u8, Vec<u8>)> {
+    let mut head = [0u8; 2];
+    c.read_exact(&mut head).ok()?;
+    let opcode = head[0] & 0x0f;
+    let mut len = usize::from(head[1] & 0x7f);
+    if len == 126 {
+        let mut l = [0u8; 2];
+        c.read_exact(&mut l).ok()?;
+        len = usize::from(u16::from_be_bytes(l));
+    }
+    let mut mask = [0u8; 4];
+    c.read_exact(&mut mask).ok()?;
+    let mut payload = vec![0u8; len];
+    c.read_exact(&mut payload).ok()?;
+    for (i, b) in payload.iter_mut().enumerate() {
+        *b ^= mask[i % 4];
+    }
+    Some((opcode, payload))
+}
+
 /// The socket behind `/ws`: says `hello` on open, answers `echo:<text>`, answers `three` with three
 /// messages in one write (so a reader sees them together), answers `bye` by closing, and drops the
 /// connection without a closing handshake on `drop`.
 fn ws_session(mut c: TcpStream) {
     let _ = c.write_all(&ws_frame(0x1, b"hello"));
-    loop {
-        let mut head = [0u8; 2];
-        if c.read_exact(&mut head).is_err() {
-            return;
-        }
-        let opcode = head[0] & 0x0f;
-        let mut len = usize::from(head[1] & 0x7f);
-        if len == 126 {
-            let mut l = [0u8; 2];
-            if c.read_exact(&mut l).is_err() {
-                return;
-            }
-            len = usize::from(u16::from_be_bytes(l));
-        }
-        let mut mask = [0u8; 4];
-        if c.read_exact(&mut mask).is_err() {
-            return;
-        }
-        let mut payload = vec![0u8; len];
-        if c.read_exact(&mut payload).is_err() {
-            return;
-        }
-        for (i, b) in payload.iter_mut().enumerate() {
-            *b ^= mask[i % 4];
-        }
+    while let Some((opcode, payload)) = ws_read(&mut c) {
         match opcode {
             0x1 => {
                 let text = String::from_utf8_lossy(&payload).into_owned();

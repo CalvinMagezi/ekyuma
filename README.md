@@ -27,6 +27,8 @@ gate each one must pass, and [docs/DESIGN.md](docs/DESIGN.md) for why it is buil
 
 `ekyuma check flow.json` walks your app by the names on the screen and says pass, or why not: what was
 looked for, what was near, the page as it was, and the errors and failed requests on the way.
+One file can play several people at once, each with their own login and browser, and have one wait
+for what another did.
 [docs/TESTING_A_WEB_APP.md](docs/TESTING_A_WEB_APP.md) has the file format.
 
 ## Record and replay
