@@ -124,6 +124,23 @@ pub enum Op {
     /// What on the page a screen reader or a keyboard could not make out or reach: controls with
     /// no name, images with no `alt`, broken labels, and so on.
     Audit {},
+    /// The run so far as a check file that `ekyuma check` runs again, with nothing private in it.
+    /// Nothing is done to the app. See `docs/TESTING_A_WEB_APP.md`.
+    SaveCheck {
+        name: String,
+        /// Expectation steps, as a check file writes them: what the app should show at the end.
+        #[serde(default)]
+        expect: Vec<serde_json::Value>,
+        /// Typed words, page words or addresses that may go into the file as they are.
+        #[serde(default)]
+        keep: Vec<String>,
+        /// The first step of the run to save, counting from 1.
+        #[serde(default)]
+        since: usize,
+        /// Steps to leave out, by number.
+        #[serde(default)]
+        skip: Vec<usize>,
+    },
     /// What went wrong since log entry `since` (default 0): console errors and warnings, broken
     /// requests, and what the engine could not do for the page.
     Problems {

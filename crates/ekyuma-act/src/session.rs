@@ -424,6 +424,12 @@ impl<R: Resolve> Session<R> {
         self.build(true)
     }
 
+    /// [`Session::tree`] of the page as it stands: what its WebSockets have brought since the last
+    /// look is left waiting.
+    pub fn tree_as_it_stands(&mut self) -> Result<Snapshot, ActError> {
+        self.build(true)
+    }
+
     /// Every word in view, uncut. The page's own words: scrub them like those of [`Session::tree`].
     pub fn shown_text(&mut self) -> Result<String, ActError> {
         #[cfg(feature = "screenshot")]
@@ -834,6 +840,17 @@ impl<R: Resolve> Session<R> {
             .insert(id, (profile.to_owned(), secret.to_owned()));
         self.typed.insert(id, Value::Secret(secret.to_owned()));
         self.script_changed(id)
+    }
+
+    /// Whether a reference names a password box, so that what is typed there is never written down.
+    pub fn is_password_box(&mut self, reference: &str) -> bool {
+        let Ok(id) = self.resolve(reference) else {
+            return false;
+        };
+        let element = self.page.as_ref().and_then(|p| p.document.element(id));
+        element
+            .and_then(|e| e.attr("type"))
+            .is_some_and(|t| t.eq_ignore_ascii_case("password"))
     }
 
     fn resolve(&mut self, reference: &str) -> Result<NodeId, ActError> {
