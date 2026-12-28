@@ -1,0 +1,25 @@
+> click button "Plain disabled": refused
+> click button "In a locked group": refused
+> fill textbox "Locked field": refused
+> click button "Marked disabled": done
+log pressed aria disabled
+> fill textbox "Fixed value": refused
+> fill textbox "Short": done
+log short is abc
+> fill spinbutton "Count": refused
+> fill textbox "Day": refused
+> click button "Inside inert": refused
+> click button "No pointer": refused
+> click button "Gone by class": absent
+> click button "Invisible": absent
+> click button "Hidden one": absent
+> click button "Phone only": absent
+> click button "In a hidden box": absent
+> click button "Inside details": absent
+> click button "Confirm": absent
+> click button "Open dialog": done
+> click button "Behind the dialog": refused
+> click button "Confirm": done
+log confirmed
+> click button "Behind the dialog": done
+log pressed behind

@@ -93,6 +93,8 @@ pub enum ActError {
     /// The page needs something this engine does not do yet (scripts, file upload, multipart).
     Unsupported(&'static str),
     Disabled,
+    /// It is there and a person could not use it, and why.
+    Blocked(&'static str),
     /// The field does not take what was typed. Says the form it takes.
     BadValue(&'static str),
     UnknownProfile,
@@ -153,6 +155,11 @@ impl fmt::Display for ActError {
             ActError::Unsupported(m) => write!(f, "not supported yet: {m}"),
             ActError::Disabled => f.write_str(
                 "the control is disabled; the page may want another field or box filled first",
+            ),
+            ActError::Blocked(why) => write!(
+                f,
+                "a person could not use this: {why}. This is Ekyuma's reading of the page; if it \
+                 is wrong, send the action again with force"
             ),
             ActError::BadValue(m) => write!(f, "the field does not take that: {m}"),
             ActError::UnknownProfile => f.write_str("no such profile"),
@@ -251,6 +258,7 @@ fn cut(text: &str, max_chars: usize) -> String {
 mod history;
 mod keys;
 mod picture;
+mod reach;
 mod scripts;
 pub(crate) use scripts::EPOCH_BASE_MS;
 mod sign_in;
@@ -295,6 +303,10 @@ pub struct Session<R: Resolve> {
     /// Pop-ups shown since the caller last asked, and whether it said to answer them yes.
     dialogs: Vec<Dialog>,
     accept_dialogs: bool,
+    /// Use what a person could not, for the next action.
+    force: bool,
+    /// From the last snapshot's styles: what is hidden, and what a click passes through.
+    out_of_reach: (HashSet<NodeId>, HashSet<NodeId>),
     secret_fields: HashMap<NodeId, (String, String)>,
     history: history::History,
     previous: Option<Snapshot>,
@@ -368,6 +380,8 @@ impl<R: Resolve> Session<R> {
             typed: HashMap::new(),
             dialogs: Vec::new(),
             accept_dialogs: false,
+            force: false,
+            out_of_reach: Default::default(),
             secret_fields: HashMap::new(),
             history: history::History::default(),
             previous: None,
@@ -593,7 +607,11 @@ impl<R: Resolve> Session<R> {
         #[cfg(feature = "screenshot")]
         let styled = self.styled();
         #[cfg(not(feature = "screenshot"))]
-        let styled = None;
+        let styled: Option<ekyuma_snapshot::Styled> = None;
+        self.out_of_reach = styled
+            .as_ref()
+            .map(|s| (s.hidden.clone(), s.dead.clone()))
+            .unwrap_or_default();
         let listening = self.listening();
         let page = self.page.as_ref().ok_or(ActError::NoPage)?;
         let overrides = Overrides {
@@ -693,6 +711,7 @@ impl<R: Resolve> Session<R> {
         self.handed.clear();
         self.previous = None;
         let epoch = self.epoch;
+        self.note_what_is_not_loaded();
         self.start_scripts()?;
         // Not when the page's scripts have already moved on: the next page looks for itself.
         if self.epoch == epoch {
@@ -719,11 +738,13 @@ impl<R: Resolve> Session<R> {
             }
             Action::Click { reference } => {
                 let id = self.resolve(reference)?;
+                self.require_reach(id, true)?;
                 self.log_action("click", reference);
                 self.click(id)
             }
             Action::Fill { reference, text } => {
                 let id = self.resolve(reference)?;
+                self.require_reach(id, false)?;
                 self.require_text_field(id)?;
                 self.require_shape(id, text)?;
                 self.log_action("fill", reference);
@@ -731,7 +752,8 @@ impl<R: Resolve> Session<R> {
                     return Err(ActError::PageMoved);
                 }
                 self.secret_fields.remove(&id);
-                self.typed.insert(id, Value::Text(text.clone()));
+                let text = self.within_length(id, text);
+                self.typed.insert(id, Value::Text(text));
                 let navigated = self.script_changed(id)?;
                 Ok(self.outcome(navigated))
             }
@@ -741,11 +763,13 @@ impl<R: Resolve> Session<R> {
                 secret,
             } => {
                 let id = self.resolve(reference)?;
+                self.require_reach(id, false)?;
                 let navigated = self.type_secret(id, profile, secret, reference)?;
                 Ok(self.outcome(navigated))
             }
             Action::Select { reference, option } => {
                 let id = self.resolve(reference)?;
+                self.require_reach(id, false)?;
                 let page = self.page.as_ref().ok_or(ActError::NoPage)?;
                 let doc = &page.document;
                 if doc.tag(id) != Some("select") {
@@ -799,6 +823,7 @@ impl<R: Resolve> Session<R> {
             }
             Action::Check { reference, checked } => {
                 let id = self.resolve(reference)?;
+                self.require_reach(id, true)?;
                 self.log_action("check", reference);
                 self.check(id, *checked)
             }
@@ -813,6 +838,7 @@ impl<R: Resolve> Session<R> {
                     "that key; use Enter, Escape, Space, Tab, Backspace, Delete, an arrow, Home, \
                      End, PageUp, PageDown or one character",
                 ))?;
+                self.require_reach(id, false)?;
                 self.log_action("press", reference);
                 self.press(id, &key)
             }
@@ -1029,7 +1055,7 @@ impl<R: Resolve> Session<R> {
                         Err(ActError::NotApplicable("a submit button outside a form"))
                     };
                 };
-                self.submit(form, Some(id))
+                self.request_submit(form, Some(id))
             }
             // A running page ticked the box itself, around its listeners.
             "input" if self.runtime.is_some() && matches!(ty.as_str(), "checkbox" | "radio") => {

@@ -1,0 +1,6 @@
+[
+ {"click": ["button", "Run"]},
+ {"click": ["button", "Load later"]},
+ {"see": "Arrived at last"},
+ {"click": ["button", "Break"]}
+]

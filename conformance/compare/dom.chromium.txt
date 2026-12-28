@@ -1,0 +1,34 @@
+log dataset = 7
+log classList = b
+log textContent = One hidden twoThree
+log innerText = One two
+
+Three
+log innerText shape = "l1\n  l2\nSum"
+log innerText deep = deep
+log outerHTML = <p>Three</p>
+log closest = box
+log matches = true
+log scope = 2
+log template = 1
+log insertAdjacentHTML = 2
+log range text = Three
+log selection = Three
+log serializer = <p xmlns="http://www.w3.org/1999/xhtml">Three</p>
+log domparser = x
+log origin = true
+log named access = object
+log computed color = rgb(0, 0, 0)
+log computed display = none
+log offsetWidth = true
+log rect = true
+log matchMedia = true
+log css supports = true
+log elementFromPoint = true
+log activeElement = true
+log isConnected = true
+log compare position = 4
+> fill textbox "Editor": done
+log edit is new
+> see "hidden": no
+> see "Three": yes

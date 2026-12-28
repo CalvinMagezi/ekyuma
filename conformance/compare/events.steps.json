@@ -1,0 +1,16 @@
+[
+ {"click": ["button", "Inner"]},
+ {"click": ["button", "Inner"]},
+ {"click": ["checkbox", "Vetoed"]},
+ {"click": ["checkbox", "Plain box"]},
+ {"check": ["checkbox", "Plain box"], "checked": true},
+ {"click": ["radio", "Paid"]},
+ {"press": ["textbox", "Search"], "key": "Enter"},
+ {"press": ["textbox", "Blocked"], "key": "Enter"},
+ {"fill": ["textbox", "Second"], "text": "b"},
+ {"click": ["button", "Save all"]},
+ {"press": ["textbox", "First"], "key": "Enter"},
+ {"click": ["button", "Reset all"]},
+ {"click": ["button", "Save all"]},
+ {"click": ["link", "Jump"]}
+]

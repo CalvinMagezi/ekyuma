@@ -297,6 +297,7 @@ struct RawStep {
     #[serde(rename = "as")]
     who: Option<String>,
     reloading: Option<bool>,
+    force: Option<bool>,
 }
 
 /// A step as the file plans it.
@@ -312,6 +313,8 @@ pub struct Planned {
     pub reloading: bool,
     /// Answer yes to a pop-up that asks while this step runs.
     pub accept_dialogs: bool,
+    /// Act on a control Ekyuma reads as one a person could not use.
+    pub force: bool,
 }
 
 #[derive(Debug)]
@@ -424,6 +427,7 @@ fn planned(mut s: RawStep, people: &[String], timeout: u32) -> Result<Planned, S
     let who = s.who.take();
     let reloading = s.reloading.take().unwrap_or(false);
     let accept_dialogs = s.accept_dialogs.take() == Some(true);
+    let force = s.force.take();
     let step = step(s)?;
     let acts = matches!(
         step,
@@ -436,6 +440,19 @@ fn planned(mut s: RawStep, people: &[String], timeout: u32) -> Result<Planned, S
     );
     if accept_dialogs && !acts {
         return Err("accept_dialogs goes with a step that acts".to_owned());
+    }
+    // A submit is not held back by how the control reads, and takes no `force`.
+    let forceable = matches!(
+        step,
+        Step::Click(_)
+            | Step::Fill(..)
+            | Step::FillSecret(..)
+            | Step::Select(..)
+            | Step::Set(..)
+            | Step::Press(..)
+    );
+    if force.is_some() && !forceable {
+        return Err("force does not go with this step".to_owned());
     }
     let judges = matches!(
         step,
@@ -470,6 +487,7 @@ fn planned(mut s: RawStep, people: &[String], timeout: u32) -> Result<Planned, S
         who,
         reloading,
         accept_dialogs,
+        force: force == Some(true),
     })
 }
 

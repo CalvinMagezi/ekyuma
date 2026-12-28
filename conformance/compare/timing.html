@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><title>Timing</title>
+<h1>Timing</h1>
+<div id="box"></div>
+<button id="go">Run</button>
+<button id="slow">Load later</button>
+<button id="boom">Break</button>
+<script>
+const say = (s) => console.log(s);
+new MutationObserver((list) => say('mutations ' + list.length)).observe(document.getElementById('box'), { childList: true });
+document.getElementById('go').onclick = () => {
+  setTimeout(() => say('timeout 0'), 0);
+  requestAnimationFrame(() => say('frame'));
+  Promise.resolve().then(() => say('promise'));
+  queueMicrotask(() => say('microtask'));
+  document.getElementById('box').append('a');
+  (async () => { say('async start'); await null; say('after await'); })();
+  say('sync');
+};
+document.getElementById('slow').onclick = () => setTimeout(() => { const p = document.createElement('p'); p.textContent = 'Arrived at last'; document.body.append(p); say('arrived'); }, 50);
+document.getElementById('boom').onclick = () => { setTimeout(() => say('after the error'), 0); null.x; };
+addEventListener('error', () => say('window saw an error'));
+</script>

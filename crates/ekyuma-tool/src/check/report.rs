@@ -95,6 +95,7 @@ impl Report {
                 said(&mut p.errors);
                 said(&mut p.warnings);
                 said(&mut p.unsupported);
+                p.may_be_ekyuma.iter_mut().for_each(clean);
                 for Broken { url, error, .. } in &mut p.requests {
                     clean(url);
                     error.iter_mut().for_each(clean);
@@ -221,6 +222,12 @@ fn problem_lines(p: &Problems, out: &mut String) {
                 safe(&said.text),
                 times(said.times)
             );
+        }
+    }
+    // What the engine does not do is listed above already.
+    for why in &p.may_be_ekyuma {
+        if !p.unsupported.iter().any(|said| said.text == *why) {
+            let _ = writeln!(out, "       may be Ekyuma's own limit: {}", safe(why));
         }
     }
     for r in &p.requests {

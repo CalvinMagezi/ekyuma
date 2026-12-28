@@ -1,0 +1,8 @@
+[
+ {"click": ["button", "Draw"]},
+ {"click": ["button", "Use tip"]},
+ {"click": ["button", "Show tip"]},
+ {"click": ["button", "Use tip"]},
+ {"click": ["button", "Cancel request"]},
+ {"click": ["button", "Start worker"]}
+]

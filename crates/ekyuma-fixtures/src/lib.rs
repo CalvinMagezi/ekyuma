@@ -457,3 +457,34 @@ fn ws_session(mut c: TcpStream) {
         }
     }
 }
+
+/// Serve fixed HTML pages, each at its path, on a free loopback port. Anything else is a 404.
+pub fn serve_pages(pages: Vec<(String, String)>) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let port = listener.local_addr().expect("local addr").port();
+    let pages = std::sync::Arc::new(pages);
+    thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            let pages = std::sync::Arc::clone(&pages);
+            thread::spawn(move || {
+                let mut head = Vec::new();
+                let mut byte = [0u8; 1];
+                while !head.ends_with(b"\r\n\r\n") && head.len() < 16 * 1024 {
+                    match conn.read(&mut byte) {
+                        Ok(1) => head.push(byte[0]),
+                        _ => return,
+                    }
+                }
+                let head = String::from_utf8_lossy(&head);
+                let path = head.split(' ').nth(1).unwrap_or("");
+                let path = path.split('?').next().unwrap_or(path);
+                let reply = match pages.iter().find(|(p, _)| p == path) {
+                    Some((_, body)) => page("200 OK", body, ""),
+                    None => page("404 Not Found", "<h1>Not found</h1>", ""),
+                };
+                let _ = conn.write_all(reply.as_bytes());
+            });
+        }
+    });
+    port
+}

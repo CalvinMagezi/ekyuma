@@ -1,0 +1,11 @@
+> click button "Draw": done
+uncaught error
+> click button "Use tip": done
+log tip used
+> click button "Show tip": done
+> click button "Use tip": done
+log tip used
+> click button "Cancel request": done
+log stopped AbortError
+> click button "Start worker": done
+uncaught error

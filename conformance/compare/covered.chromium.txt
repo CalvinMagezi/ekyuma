@@ -1,0 +1,5 @@
+> click button "Checkout": refused
+> click button "Accept": done
+log accepted
+> click button "Checkout": done
+log pressed under the overlay

@@ -1,0 +1,11 @@
+> click button "Draw": done
+log drew
+> click button "Use tip": absent
+> click button "Show tip": done
+> click button "Use tip": done
+log tip used
+> click button "Cancel request": done
+log stopped AbortError
+> click button "Start worker": done
+log worker started
+log worker said 2

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use ekyuma_act::{Action, SignInOutcome};
+use ekyuma_act::{ActError, Action, SignInOutcome};
 use ekyuma_core::{Event, Problems};
 use ekyuma_net::{Network, Origin, Policy, Refusal, display_url};
 use url::Url;
@@ -186,6 +186,7 @@ fn play<'env>(
             let from = read[who];
             let (result, new, to) = people[who]
                 .ask(move |s| {
+                    s.set_force(planned.force);
                     s.set_accept_dialogs(planned.accept_dialogs);
                     let result = take(
                         s,
@@ -195,6 +196,7 @@ fn play<'env>(
                         planned.reloading,
                     );
                     s.set_accept_dialogs(false);
+                    s.set_force(false);
                     let all = s.events().events();
                     (result, all[from..].to_vec(), all.len())
                 })
@@ -480,7 +482,15 @@ fn take(
     wait: Duration,
     reloading: bool,
 ) -> Result<(), Missing> {
-    let act = |s: &mut Live, action: Action| s.act(action).map(|_| ()).map_err(|e| refused(s, e));
+    let act = |s: &mut Live, action: Action| {
+        s.act(action).map(|_| ()).map_err(|e| match e {
+            ActError::Blocked(why) => Missing::from(format!(
+                "a person could not use this: {why}. This is Ekyuma's reading of the page; if it \
+                 is wrong, add \"force\": true to the step"
+            )),
+            e => refused(s, e),
+        })
+    };
     let reference = |s: &mut Live, target: &super::spec::Target| {
         until(s, wait, false, false, |_, view| {
             let node = view.one(target)?;

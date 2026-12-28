@@ -291,7 +291,7 @@ fn a_wrong_value_is_refused_with_the_shape_the_field_takes() {
     })
     .unwrap();
     let refused = s.act(Action::Fill {
-        reference: reference(&snap, "textbox \"Count\""),
+        reference: reference(&snap, "spinbutton \"Count\""),
         text: "1,000".into(),
     });
     assert!(matches!(refused, Err(ActError::BadValue(_))), "{refused:?}");
