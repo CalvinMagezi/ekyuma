@@ -4,6 +4,33 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.15
+
+A web app can be tested from a file, with a reason when it fails, and Ekyuma can say what a change broke and why a page is slow.
+
+Testing a web app:
+
+- `ekyuma check` walks an app from a file, by the names on the screen. A failure says what was looked for, what was near, and which errors and requests broke on the way.
+- One check file can play several people at once, each with a browser and login of their own.
+- A run can be saved as a check file with the new `save_check` op. Typed values are swapped for made-up ones, and anything that looks personal is refused.
+- A new `audit` op, and an `expect_accessible` step, find controls with no name, images with no `alt`, broken labels and the like.
+
+Seeing what changed, and speed:
+
+- New `layout` and `layout_diff` ops say what overlaps, is cut off or moved, at phone and wide sizes. A run can set its window size.
+- A new `speed` op says what a page weighs, what holds back the first paint, what to fix and how long it would take on 3g and 2g.
+
+More like Chrome:
+
+- Pressing a hidden, covered or otherwise blocked control now fails with code `blocked` (`act` takes `force`), and a form a browser would hold back is reported as not sent. Snapshots call number fields `spinbutton` and search fields `searchbox`. Checks written against the old behaviour can now fail.
+- Failures that may be Ekyuma's own limit say so.
+- Pages get Web Crypto, `BroadcastChannel`, locks, `Intl` dates and time zones, ranges and selection, a canvas and `CSS.supports`. Set `time_zone` in the policy, or pages run in UTC.
+
+Many runs at once:
+
+- When memory runs short, the process that reads pages is ended before its host.
+- A memory-capped lane under a large host program keeps its room for deeply nested pages, and a too-deep page is named correctly on a Mac.
+
 ## 0.1.14
 
 More sites open and react as they do in a browser, long pages are easier to read, and replays cover more.
