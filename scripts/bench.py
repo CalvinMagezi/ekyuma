@@ -6,10 +6,17 @@
     # change something, build again
     python3 -I scripts/bench.py --compare /tmp/before.json
 
+    python3 -I scripts/bench.py --lanes 1,8,32     # many workers at once
+
 Each run starts a fresh worker, as a host does, against pages served on loopback by this script, so
 nothing leaves the machine. Times are medians of --runs runs, taken round by round. The CPU column is the worker's own
 user and system time, which moves less than the wall clock on a busy machine. Peak memory is the
 most the worker ever held (VmHWM on Linux, the kernel's maxrss elsewhere).
+
+--lanes starts that many workers, has them all work at the same time on a page each, and prints what
+they hold together and how evenly they were served. Memory held is PSS on Linux, which counts a page
+shared by several processes once between them. Elsewhere it is resident size added up, which counts
+shared pages again for each process and so reads high.
 
 Numbers belong to the machine they were taken on: compare two builds on one machine, never two
 machines. A shared machine can move by a fifth from one minute to the next: for a small change,
@@ -200,6 +207,89 @@ SCENARIOS = {
 }
 
 
+def family(pid):
+    """A process and all that came from it: the one a host starts, its lane, and any branches."""
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid="], capture_output=True, text=True).stdout
+    children = {}
+    for line in out.split("\n"):
+        if line.strip():
+            child, parent = map(int, line.split())
+            children.setdefault(parent, []).append(child)
+    found = [pid]
+    for p in found:
+        found.extend(children.get(p, []))
+    return found
+
+
+def held_mb(pid):
+    try:
+        with open(f"/proc/{pid}/smaps_rollup") as rollup:
+            return next(int(line.split()[1]) for line in rollup if line.startswith("Pss:")) / 1024
+    except (OSError, StopIteration):
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True, text=True).stdout
+        return int(out.strip() or 0) / 1024
+
+
+class Server(ThreadingHTTPServer):
+    # The default holds five waiting connections, and a sixth lane would wait a second to try again.
+    request_queue_size = 128
+
+
+def all_at_once(things, work):
+    """Runs `work` for each thing on a thread of its own, and gives each one's time in ms."""
+    took = [None] * len(things)
+
+    def one(i):
+        began = time.perf_counter()
+        work(things[i])
+        took[i] = (time.perf_counter() - began) * 1000
+
+    threads = [threading.Thread(target=one, args=(i,)) for i in range(len(things))]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    if None in took:
+        raise SystemExit("a lane failed")
+    return took
+
+
+# What each of many lanes does: the page it opens, whether scripts run, and whether it takes a picture.
+LANE_PAGES = {
+    "plain": ("/plain", False, False),
+    "app": ("/app", True, False),
+    "screenshot": ("/styled", False, True),
+}
+
+
+def many(command, base, count, name):
+    path, scripts, picture = LANE_PAGES[name]
+    workers = [Worker(command) for _ in range(count)]
+
+    def load(w):
+        w.call("open", "open", url=f"{base}{path}")
+        w.call("snapshot", "snapshot", max_chars=200000)
+        if picture:
+            w.call("screenshot", "screenshot")
+
+    all_at_once(workers, lambda w: init(w, base, scripts))
+    took = all_at_once(workers, load)
+    pids = [p for w in workers for p in family(w.child.pid)]
+    total = sum(held_mb(p) for p in pids)
+    for w in workers:
+        w.finish()
+    took.sort()
+    return {
+        "lanes": count,
+        "processes": len(pids),
+        "total_mb": round(total, 1),
+        "per_lane_mb": round(total / count, 1),
+        "fastest_ms": round(took[0]),
+        "median_ms": round(statistics.median(took)),
+        "slowest_ms": round(took[-1]),
+    }
+
+
 def measure(command, base, runs, only):
     names = [name for name in SCENARIOS if not only or name in only]
     samples = {name: [] for name in names}
@@ -231,6 +321,7 @@ def main():
     args.add_argument("--worker", default="target/release/ekyuma", help="the worker command")
     args.add_argument("--runs", type=int, default=7, help="runs of each scenario (default 7)")
     args.add_argument("--only", action="append", choices=list(SCENARIOS), help="one scenario; repeatable")
+    args.add_argument("--lanes", help="counts of workers to run at once, such as 1,8,32")
     args.add_argument("--json", help="write the results here")
     args.add_argument("--compare", help="results from an earlier --json to show the change against")
     opts = args.parse_args()
@@ -241,9 +332,27 @@ def main():
         raise SystemExit(f"no such program: {command[0]} (cargo build --release -p ekyuma-tool)")
     command[0] = program
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = Server(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = f"http://127.0.0.1:{server.server_address[1]}"
+
+    if opts.lanes:
+        print(f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPUs")
+        print(f"{'page':<12}{'lanes':>6}{'procs':>7}{'all MB':>9}{'MB each':>9}{'fastest':>9}{'median':>8}{'slowest':>9}  (ms)")
+        table = []
+        for name in LANE_PAGES:
+            for count in (int(n) for n in opts.lanes.split(",")):
+                r = many(command, base, count, name)
+                table.append({"page": name, **r})
+                print(
+                    f"{name:<12}{r['lanes']:>6}{r['processes']:>7}{r['total_mb']:>9}{r['per_lane_mb']:>9}"
+                    f"{r['fastest_ms']:>9}{r['median_ms']:>8}{r['slowest_ms']:>9}"
+                )
+        server.shutdown()
+        if opts.json:
+            with open(opts.json, "w") as f:
+                json.dump(table, f, indent=1)
+        return
 
     out = {
         "machine": f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPUs",
