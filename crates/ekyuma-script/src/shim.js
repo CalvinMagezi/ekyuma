@@ -2199,7 +2199,7 @@ class EventTarget {
     },
   });
   Object.defineProperty(g, '__dateBridge', { configurable: true, value: (name, seconds) => ek('zone', name, seconds) });
-  Object.defineProperty(g, '__reachBridge', { configurable: true, value: { boxOf, isProperty, onUncaught: (f) => { uncaught = f; } } });
+  Object.defineProperty(g, '__reachBridge', { configurable: true, value: { boxOf, isProperty, onUncaught: (f) => { uncaught = f; Object.defineProperty(g.__ek, 'uncaught', { value: f }); } } });
   Object.defineProperty(g, '__cryptoBridge', { configurable: true, value: (...a) => ek('webcrypto', ...a) });
   Object.defineProperty(g, '__idbBridge', {
     configurable: true,

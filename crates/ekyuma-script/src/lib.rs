@@ -756,7 +756,16 @@ impl ScriptRuntime {
         address.set_fragment(None);
         let source = Source::from_bytes(code).with_path(Path::new(address.as_str()));
         let out = self.ctx.eval(source);
+        // A script that threw is also `window`'s to hear about, as a browser tells it.
+        let thrown = out
+            .as_ref()
+            .err()
+            .and_then(|e| e.clone().into_opaque(&mut self.ctx).ok());
         self.evaluated(out);
+        if let Some(value) = thrown {
+            self.call_api("uncaught", &[value]);
+            self.run_jobs();
+        }
     }
 
     fn evaluated(&mut self, result: JsResult<JsValue>) -> Option<JsValue> {
@@ -904,7 +913,6 @@ impl ScriptRuntime {
                 }
                 None => inline,
             };
-            self.call_api("nameIds", &[]);
             self.eval(&format!("__ek.setScript({})", id.0));
             self.eval_page_script(&code, address);
             self.pump(net);
@@ -915,11 +923,8 @@ impl ScriptRuntime {
             self.preload_hinted_modules(net);
         }
         for id in module_queue {
-            self.call_api("nameIds", &[]);
             self.run_module_script(id, net);
         }
-        // Once more for the handlers written in the markup, of a page with no script of its own.
-        self.call_api("nameIds", &[]);
         self.eval("__ek.lifecycle()");
         self.pump(net);
         self.take_report()

@@ -1,6 +1,6 @@
-// The smaller things pages lean on: elements by their `id` as names on `window`, `CSS.supports`,
-// ranges and the selection, `XMLSerializer`, a canvas that takes drawing calls, `elementFromPoint`,
-// `compareDocumentPosition`, and errors nothing caught reaching `window`.
+// The smaller things pages lean on: `CSS.supports`, ranges and the selection, `XMLSerializer`, a
+// canvas that takes drawing calls, `elementFromPoint`, `compareDocumentPosition`, and errors nothing
+// caught reaching `window`.
 (function (g) {
   'use strict';
   const { boxOf, isProperty, onUncaught } = g.__reachBridge;
@@ -11,31 +11,17 @@
   const { Node, Element } = g;
   const fail = (name, message) => { throw new g.DOMException(message, name); };
 
-  // ---- `window.someId`. The global object's prototype cannot be swapped here, so each id the page
-  // has when a script is about to run gets a getter. It is never redefined from inside itself.
-  const named = new Set();
-  g.__ek.nameIds = () => {
-    for (const el of document.querySelectorAll('[id]')) {
-      const id = el.getAttribute('id');
-      if (!id || named.has(id) || id in g) continue;
-      named.add(id);
-      let own = false;
-      let value;
-      Object.defineProperty(g, id, {
-        configurable: true,
-        get: () => (own ? value : document.getElementById(id) || undefined),
-        set: (v) => { own = true; value = v; },
-      });
-    }
-  };
-
   // ---- CSS.supports: whether the property is one the engine knows. Values are not judged.
   const declares = (property, value) => {
     const name = String(property).trim().toLowerCase();
-    return String(value).trim() !== '' && (name.startsWith('--') || (!/^-(moz|ms|o)-/.test(name) && isProperty(name)));
+    // A `-webkit-` name Chrome still takes is a property it knows with the prefix on.
+    const known = () => isProperty(name) || (name.startsWith('-webkit-') && isProperty(name.slice(8)));
+    return String(value).trim() !== '' && (name.startsWith('--') || (!/^-(moz|ms|o)-/.test(name) && known()));
   };
   // A condition such as `(display: grid) and (not (gap: 1px))` or `selector(a > b)`.
-  const condition = (text) => {
+  const condition = (text, deep = 0) => {
+    // Deeper than any stylesheet writes, and well short of the engine's own limit on recursion.
+    if (deep > 30) return false;
     let at = 0;
     const space = () => { while (/\s/.test(text[at] || '')) at += 1; };
     const word = (w) => { space(); if (text.slice(at, at + w.length).toLowerCase() !== w) return false; at += w.length; return true; };
@@ -49,7 +35,7 @@
       return null;
     };
     const one = (depth) => {
-      if (depth > 20) return null;
+      if (depth > 20 || deep > 30) return null;
       if (word('not')) { const r = one(depth + 1); return r === null ? null : !r; }
       if (word('selector')) {
         space();
@@ -61,7 +47,7 @@
       if (text[at] !== '(') return null;
       const inner = group();
       if (inner === null) return null;
-      if (/^\s*(\(|not\b)/i.test(inner)) return condition(inner);
+      if (/^\s*(\(|not\b)/i.test(inner)) return condition(inner, deep + 1 + depth);
       const colon = inner.indexOf(':');
       return colon > 0 && declares(inner.slice(0, colon), inner.slice(colon + 1));
     };
@@ -119,21 +105,16 @@
     if (chain(a).includes(b)) return -order(b, j, a, i);
     return a.compareDocumentPosition(b) & 4 ? -1 : 1;
   };
-  // Every node from `root` down, in document order, without recursion.
-  const walk = function* (root) {
-    const stack = [root];
-    while (stack.length) {
-      const node = stack.pop();
-      yield node;
-      const children = node.childNodes;
-      for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]);
-    }
-  };
+  // The node after all of `node`, in document order.
+  const following = (node) => { let n = node; while (n && !n.nextSibling) n = n.parentNode; return n && n.nextSibling; };
+  // The first node at or after the boundary point (node, offset), for a node that holds others.
+  const boundary = (node, offset) => node.childNodes[offset] || following(node);
+  const textual = (node) => node.nodeType === 3 || node.nodeType === 8;
   const nowhere = () => new g.DOMRect();
   class Range {
     constructor() { this.startContainer = this.endContainer = document; this.startOffset = this.endOffset = 0; }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
-    get commonAncestorContainer() { const end = chain(this.endContainer); return chain(this.startContainer).find((n) => end.includes(n)); }
+    get commonAncestorContainer() { const end = new Set(chain(this.endContainer)); return chain(this.startContainer).find((n) => end.has(n)) || this.startContainer; }
     #check(node, offset) {
       if (!(node instanceof Node)) throw new TypeError('a range is set in a node');
       const n = Number(offset);
@@ -166,16 +147,31 @@
     }
     cloneRange() { const r = new Range(); r.startContainer = this.startContainer; r.startOffset = this.startOffset; r.endContainer = this.endContainer; r.endOffset = this.endOffset; return r; }
     detach() {}
+    // One walk in document order, from the node the range starts at to the one it stops before.
     toString() {
+      this.#settle();
+      const start = this.startContainer;
+      const end = this.endContainer;
+      const first = textual(start) ? start : boundary(start, this.startOffset);
+      const stop = textual(end) ? following(end) : boundary(end, this.endOffset);
+      const stack = [this.commonAncestorContainer];
       let out = '';
-      for (const node of walk(this.commonAncestorContainer)) {
-        if (node.nodeType !== 3) continue;
-        const from = node === this.startContainer ? this.startOffset : 0;
-        const to = node === this.endContainer ? this.endOffset : node.data.length;
-        // Inside the range when the piece ends after its start and begins before its end.
-        if (order(node, to, this.startContainer, this.startOffset) > 0 && order(node, from, this.endContainer, this.endOffset) < 0) out += node.data.slice(from, to);
+      let inside = false;
+      while (stack.length) {
+        const node = stack.pop();
+        if (node === stop) break;
+        if (node === first) inside = true;
+        if (inside && node.nodeType === 3) out += node.data.slice(node === start ? this.startOffset : 0, node === end ? this.endOffset : node.data.length);
+        const children = node.childNodes;
+        for (let i = children.length - 1; i >= 0; i -= 1) stack.push(children[i]);
       }
       return out;
+    }
+    // The document may have changed under the range: its ends are held inside what is there.
+    #settle() {
+      this.startOffset = Math.min(this.startOffset, lengthOf(this.startContainer));
+      this.endOffset = Math.min(this.endOffset, lengthOf(this.endContainer));
+      if (rootOf(this.startContainer) !== rootOf(this.endContainer)) { this.endContainer = this.startContainer; this.endOffset = this.startOffset; }
     }
     getBoundingClientRect() {
       const node = this.startContainer.nodeType === 1 ? this.startContainer : this.startContainer.parentNode;
@@ -201,10 +197,20 @@
     get anchorOffset() { const r = this.#range; return r ? (this.#backwards ? r.endOffset : r.startOffset) : 0; }
     get focusNode() { const r = this.#range; return r ? (this.#backwards ? r.startContainer : r.endContainer) : null; }
     get focusOffset() { const r = this.#range; return r ? (this.#backwards ? r.startOffset : r.endOffset) : 0; }
+    #told = false;
+    #was = [null, 0, null, 0];
     #set(range, backwards) {
       this.#range = range;
       this.#backwards = !!backwards;
-      g.setTimeout(() => document.dispatchEvent(new g.Event('selectionchange')), 0);
+      const now = [this.anchorNode, this.anchorOffset, this.focusNode, this.focusOffset];
+      // Setting what is already selected is no change, so a handler that does it does not loop.
+      if (this.#told || now.every((v, i) => v === this.#was[i])) return;
+      this.#told = true;
+      g.setTimeout(() => {
+        this.#told = false;
+        this.#was = [this.anchorNode, this.anchorOffset, this.focusNode, this.focusOffset];
+        document.dispatchEvent(new g.Event('selectionchange'));
+      }, 0);
     }
     getRangeAt(i) { if (!this.#range || Number(i) !== 0) fail('IndexSizeError', 'There is no such range'); return this.#range; }
     addRange(range) { if (!this.#range && range instanceof Range) this.#set(range); }
@@ -296,7 +302,7 @@
       shadowBlur: 0, shadowColor: 'rgba(0, 0, 0, 0)', shadowOffsetX: 0, shadowOffsetY: 0, imageSmoothingEnabled: true, filter: 'none',
       // Half the font size a letter: near enough for a chart to lay out its labels.
       measureText(text) {
-        const size = Number((/(\d+(\.\d+)?)px/.exec(this.font) || [0, 10])[1]);
+        const size = Number((/(\d{1,4}(\.\d{1,4})?)px/.exec(String(this.font).slice(0, 200)) || [0, 10])[1]);
         const width = String(text).length * size / 2;
         return { width, actualBoundingBoxLeft: 0, actualBoundingBoxRight: width, actualBoundingBoxAscent: size * 0.8, actualBoundingBoxDescent: size * 0.2, fontBoundingBoxAscent: size * 0.8, fontBoundingBoxDescent: size * 0.2 };
       },
@@ -312,16 +318,20 @@
   };
   const contexts = new WeakMap();
   const canvas = g.HTMLCanvasElement.prototype;
-  // Elements share one class, so these ask which element they are on.
-  const onCanvas = (name, value) => define(canvas, name, value);
-  const isCanvas = (el) => el.localName === 'canvas';
-  onCanvas('getContext', function getContext(kind) {
-    if (!isCanvas(this) || String(kind) !== '2d') return null;
+  for (const [name, initial] of [['width', 300], ['height', 150]]) {
+    Object.defineProperty(canvas, name, {
+      configurable: true,
+      get() { const n = parseInt(this.getAttribute(name), 10); return n >= 0 ? n : initial; },
+      set(v) { this.setAttribute(name, String(Number(v) >>> 0)); },
+    });
+  }
+  define(canvas, 'getContext', function getContext(kind) {
+    if (String(kind) !== '2d') return null;
     if (!contexts.has(this)) contexts.set(this, context(this));
     return contexts.get(this);
   });
-  onCanvas('toDataURL', function toDataURL() { return 'data:,'; });
-  onCanvas('toBlob', function toBlob(done) { g.setTimeout(() => done(null), 0); });
+  define(canvas, 'toDataURL', () => 'data:,');
+  define(canvas, 'toBlob', (done) => { g.setTimeout(() => done(null), 0); });
 
   // ---- what is at a point, by the boxes layout found. Stacking order is not worked out: of the
   // elements there, the last in the document wins.
@@ -331,23 +341,28 @@
       const box = boxOf(el);
       if (box && box.shown && box.visible !== false && box.width > 0 && box.height > 0 && x >= box.x && y >= box.y && x < box.x + box.width && y < box.y + box.height) found.push(el);
     }
-    return found.reverse();
+    found.reverse();
+    if (x >= 0 && y >= 0 && x < g.innerWidth && y < g.innerHeight && document.documentElement) found.push(document.documentElement);
+    return found;
   };
   define(document, 'elementsFromPoint', (x, y) => at(Number(x), Number(y)));
   define(document, 'elementFromPoint', (x, y) => at(Number(x), Number(y))[0] || null);
 
-  // ---- an error nothing caught reaches `window`
+  // ---- an error nothing caught reaches `window`. The page may have thrown anything, or replaced
+  // these, so nothing here may throw back into whatever was running.
+  const { ErrorEvent, dispatchEvent } = g;
   let telling = false;
   onUncaught((error) => {
     // An error from inside one of these is recorded and no more.
     if (telling) return;
     telling = true;
     try {
-      const message = 'Uncaught ' + String(error);
+      let message = 'Uncaught exception';
+      try { message = 'Uncaught ' + String(error); } catch (_e) { /* it would not be written */ }
       if (typeof g.onerror === 'function') { try { g.onerror.call(g, message, g.location.href, 0, 0, error); } catch (_e) { /* told already */ } }
-      const event = new g.ErrorEvent('error', { cancelable: true });
+      const event = new ErrorEvent('error', { cancelable: true });
       Object.assign(event, { message, error, filename: g.location.href, lineno: 0, colno: 0 });
-      g.dispatchEvent(event);
-    } finally { telling = false; }
+      dispatchEvent.call(g, event);
+    } catch (_e) { /* the page's own handlers are all this is for */ } finally { telling = false; }
   });
 })(globalThis);
