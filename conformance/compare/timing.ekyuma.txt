@@ -1,0 +1,15 @@
+> click button "Run": done
+log async start
+log sync
+log promise
+log microtask
+log mutations 1
+log after await
+log timeout 0
+log frame
+> click button "Load later": done
+log arrived
+> see "Arrived at last": yes
+> click button "Break": done
+log after the error
+uncaught error

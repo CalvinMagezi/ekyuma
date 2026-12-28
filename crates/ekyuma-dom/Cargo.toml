@@ -15,4 +15,5 @@ ekyuma-net = { path = "../ekyuma-net" }
 ekyuma-connect = { path = "../ekyuma-connect" }
 html5ever = "0.40"
 encoding_rs = "0.8"
+regress = "0.12"
 url = "2"

@@ -39,6 +39,8 @@ pub struct Styled {
     pub hidden: HashSet<NodeId>,
     /// Where the pointer turns into a hand, outermost element only.
     pub pointer: HashSet<NodeId>,
+    /// Where `pointer-events: none` lets a click pass through.
+    pub dead: HashSet<NodeId>,
     /// Stylesheets the page names that could not be had.
     pub missing: u32,
 }
@@ -380,6 +382,8 @@ fn visit(
                 "checkbox" => "checkbox",
                 "radio" => "radio",
                 "range" => "slider",
+                "number" => "spinbutton",
+                "search" => "searchbox",
                 "file" => "file",
                 _ => "textbox",
             };
@@ -564,7 +568,8 @@ fn custom(
         names::words(cx, id, false)
     };
     // What a box that is typed or chosen in shows is what it holds, when it is named apart.
-    let holds = matches!(role, "combobox" | "textbox" | "spinbutton") && given.is_some();
+    let holds =
+        matches!(role, "combobox" | "textbox" | "searchbox" | "spinbutton") && given.is_some();
     let name = given
         .or_else(|| (!shown.is_empty() && !holds).then(|| shown.clone()))
         .unwrap_or_else(|| {

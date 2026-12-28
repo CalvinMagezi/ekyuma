@@ -83,6 +83,8 @@ pub(crate) enum Entry {
         at: Vec<Target>,
         /// Pop-ups that asked were answered yes.
         accept_dialogs: bool,
+        /// It was done though Ekyuma read the control as one a person could not use.
+        force: bool,
     },
     /// Something was done that could not be written down.
     Lost,
@@ -107,7 +109,7 @@ impl Journal {
     }
 
     /// What an action is about to do, read before it is done.
-    pub fn before(s: &mut Live, action: &Action, accept_dialogs: bool) -> Entry {
+    pub fn before(s: &mut Live, action: &Action, accept_dialogs: bool, force: bool) -> Entry {
         let (reference, mut act) = match action {
             Action::Back => return Entry::Back,
             Action::Click { reference } => (reference, Act::Click),
@@ -165,6 +167,7 @@ impl Journal {
             role: view.nodes[at].role,
             at: ways(&view, at),
             accept_dialogs,
+            force,
         }
     }
 }

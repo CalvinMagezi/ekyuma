@@ -1,0 +1,44 @@
+> click button "Send name": done
+log invalid required
+> click button "Send email": done
+log invalid email
+> click button "Send code": done
+log invalid pattern
+> click button "Send amount": done
+log invalid range
+> click button "Send size": done
+log invalid pick
+> click button "Send terms": done
+log invalid terms
+> click button "Send anyway": done
+log submitted skip
+> click button "Save draft": done
+log submitted formskip
+> click button "Send slider": done
+log submitted always
+> click button "Send date": done
+log submitted odd
+> click button "Send time": done
+log submitted night
+> click button "Send phone": done
+log submitted escaped
+> click button "Send contact": done
+log submitted abroad
+> click button "Submit by script": done
+log invalid script
+> click button "Check validity": done
+log invalid required
+log required valid=false missing=true
+log invalid email
+log email valid=false missing=false
+log invalid pattern
+log pattern valid=false missing=false
+log invalid range
+log range valid=false missing=false
+log invalid pick
+log pick valid=false missing=true
+log invalid terms
+log terms valid=false missing=true
+> fill textbox "Full name": done
+> click button "Send name": done
+log submitted required

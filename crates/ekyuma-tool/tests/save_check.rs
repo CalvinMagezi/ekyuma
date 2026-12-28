@@ -16,7 +16,12 @@ struct Worker {
 
 impl Worker {
     fn start() -> Worker {
-        let base = format!("http://127.0.0.1:{}", ekyuma_fixtures::start());
+        Worker::on(ekyuma_fixtures::start())
+    }
+
+    /// A worker that may reach the app on `port` of this machine.
+    fn on(port: u16) -> Worker {
+        let base = format!("http://127.0.0.1:{port}");
         let mut child = Command::new(env!("CARGO_BIN_EXE_ekyuma"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -102,6 +107,31 @@ fn run(name: &str, check: &Value) -> (i32, String) {
 fn moved(check: &Value) -> Value {
     let text = check.to_string().replace("\"/rows\"", "\"/rows-later\"");
     serde_json::from_str(&text).unwrap()
+}
+
+#[test]
+fn a_forced_action_is_saved_as_forced() {
+    let page = r#"<!doctype html><title>t</title><h1>Cart</h1>
+        <div style="pointer-events:none"><button onclick="document.querySelector('h1')
+        .textContent='Paid'">Pay</button></div>"#;
+    let port = ekyuma_fixtures::serve_pages(vec![("/cart".to_owned(), page.to_owned())]);
+    let mut w = Worker::on(port);
+    w.open("/cart");
+    let text = w.ok(json!({"op": "snapshot"}))["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let line = text.lines().find(|l| l.contains("button \"Pay\"")).unwrap();
+    let start = line.rfind(" [e").unwrap() + 2;
+    let reference = &line[start..line.len() - 1];
+    w.ok(json!({"op": "act", "force": true,
+        "action": {"type": "click", "reference": reference}}));
+    let saved = w.ok(json!({"op": "save_check", "name": "pay",
+        "expect": [{"expect_text": "Paid"}]}));
+    let check = &saved["check"];
+    assert_eq!(check["steps"][1]["force"], true, "{saved}");
+    let (code, said) = run("forced", check);
+    assert_eq!(code, 0, "{said}");
 }
 
 #[test]

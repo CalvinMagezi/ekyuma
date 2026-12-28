@@ -1,0 +1,36 @@
+<!doctype html><html lang="en"><title>Events</title>
+<h1>Events</h1>
+<div id="outer"><button id="in">Inner</button></div>
+<label><input type="checkbox" id="veto"> Vetoed</label>
+<label for="plain">Plain box</label> <input type="checkbox" id="plain">
+<fieldset><legend>Plan</legend><label><input type="radio" name="plan" value="free" checked> Free</label><label><input type="radio" name="plan" value="paid"> Paid</label></fieldset>
+<form id="one"><label>Search <input name="q"></label></form>
+<form id="two"><label>Blocked <input name="b"></label><button>Go</button></form>
+<form id="three"><label>First <input name="first" value="a"></label><label>Second <input name="second"></label><input type="hidden" name="h" value="1"><input type="checkbox" name="c" checked aria-label="Extra"><select name="s" aria-label="Choice" multiple><option selected>x</option><option selected>y</option></select><textarea name="t" aria-label="Notes">n</textarea><button name="action" value="save">Save all</button><button type="reset">Reset all</button></form>
+<a href="#there">Jump</a>
+<script>
+const say = (s) => console.log(s);
+const outer = document.getElementById('outer'), inner = document.getElementById('in');
+outer.addEventListener('click', () => say('outer capture'), true);
+outer.addEventListener('click', () => say('outer bubble'));
+inner.addEventListener('click', () => say('inner first'));
+inner.addEventListener('click', () => say('inner once'), { once: true });
+for (const t of ['pointerdown', 'mousedown', 'focus', 'pointerup', 'mouseup']) inner.addEventListener(t, () => say('got ' + t));
+document.getElementById('veto').addEventListener('click', (e) => { say('veto sees ' + e.target.checked); e.preventDefault(); });
+document.getElementById('veto').addEventListener('change', () => say('veto changed'));
+document.getElementById('plain').addEventListener('input', (e) => say('plain input ' + e.target.checked));
+document.getElementById('plain').addEventListener('change', (e) => say('plain change ' + e.target.checked));
+document.querySelector('fieldset').addEventListener('change', (e) => say('plan is ' + e.target.value));
+for (const f of document.forms) f.addEventListener('submit', (e) => {
+  e.preventDefault();
+  say('submit ' + f.id + ' by ' + (e.submitter ? e.submitter.textContent : 'nobody'));
+  say('data ' + new URLSearchParams(new FormData(f, e.submitter)).toString());
+});
+document.querySelector('[name=b]').addEventListener('keydown', (e) => { say('key ' + e.key + ' ' + e.code); if (e.key === 'Enter') e.preventDefault(); });
+const second = document.querySelector('[name=second]');
+second.addEventListener('beforeinput', () => say('beforeinput'));
+second.addEventListener('input', () => say('input ' + second.value));
+second.addEventListener('change', () => say('change ' + second.value));
+second.addEventListener('blur', () => say('blur second'));
+addEventListener('hashchange', () => say('hash ' + location.hash));
+</script>

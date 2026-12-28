@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><title>Features an app leans on</title>
+<h1>Features an app leans on</h1>
+<canvas id="c" width="10" height="10">no canvas</canvas>
+<button id="draw">Draw</button>
+<button id="pop" popovertarget="tip">Show tip</button><div id="tip" popover><button onclick="console.log('tip used')">Use tip</button></div>
+<button id="abort">Cancel request</button>
+<button id="work">Start worker</button>
+<script>
+const say = (s) => console.log(s);
+document.getElementById('draw').onclick = () => { const x = document.getElementById('c').getContext('2d'); x.fillRect(0, 0, 1, 1); say('drew'); };
+document.getElementById('abort').onclick = () => { const c = new AbortController(); fetch('/gaps-in-use.html', { signal: c.signal }).then(() => say('answered'), (e) => say('stopped ' + e.name)); c.abort(); };
+document.getElementById('work').onclick = () => { const w = new Worker(URL.createObjectURL(new Blob(['postMessage(2)']))); w.onmessage = (e) => say('worker said ' + e.data); say('worker started'); };
+</script>

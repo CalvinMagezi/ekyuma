@@ -1,0 +1,22 @@
+<!doctype html><html lang="en"><title>Controls that cannot be used</title>
+<style>.gone{display:none}.unseen{visibility:hidden}.dead{pointer-events:none}@media (max-width:600px){.narrow{display:inline}}.narrow{display:none}</style>
+<h1>Controls that cannot be used</h1>
+<button onclick="console.log('pressed plain disabled')" disabled>Plain disabled</button>
+<fieldset disabled><legend>Locked</legend><button type="button" onclick="console.log('pressed in fieldset')">In a locked group</button><label>Locked field <input></label></fieldset>
+<button aria-disabled="true" onclick="console.log('pressed aria disabled')">Marked disabled</button>
+<label>Fixed value <input value="keep" readonly oninput="console.log('readonly changed')"></label>
+<label>Short <input maxlength="3" oninput="console.log('short is ' + this.value)"></label>
+<label>Count <input type="number" oninput="console.log('count is ' + this.value)"></label>
+<label>Day <input type="date" oninput="console.log('day is ' + this.value)"></label>
+<div inert><button onclick="console.log('pressed inert')">Inside inert</button></div>
+<button class="dead" onclick="console.log('pressed dead')">No pointer</button>
+<button class="gone" onclick="console.log('pressed gone')">Gone by class</button>
+<button class="unseen" onclick="console.log('pressed unseen')">Invisible</button>
+<button hidden onclick="console.log('pressed hidden')">Hidden one</button>
+<button class="narrow" onclick="console.log('pressed narrow')">Phone only</button>
+<div style="display:none"><button onclick="console.log('pressed in none')">In a hidden box</button></div>
+<button aria-hidden="true" onclick="console.log('pressed aria hidden')">Aria hidden</button>
+<details><summary>More</summary><button onclick="console.log('pressed in details')">Inside details</button></details>
+<dialog id="d"><p>Are you sure?</p><button onclick="console.log('confirmed'); document.getElementById('d').close()">Confirm</button></dialog>
+<button onclick="document.getElementById('d').showModal()">Open dialog</button>
+<button onclick="console.log('pressed behind')">Behind the dialog</button>

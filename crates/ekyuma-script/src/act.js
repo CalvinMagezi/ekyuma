@@ -51,13 +51,14 @@
   const dialog = g.HTMLDialogElement.prototype;
   dialog.returnValue = '';
   dialog.show = function show() { this.setAttribute('open', ''); };
-  dialog.showModal = function showModal() { this.setAttribute('open', ''); if (modals.indexOf(this) < 0) modals.push(this); };
+  dialog.showModal = function showModal() { this.setAttribute('open', ''); if (modals.indexOf(this) < 0) modals.push(this); bridge.modal(this, true); };
   dialog.close = function close(value) {
     if (!this.hasAttribute('open')) return;
     if (value !== undefined && value !== null) this.returnValue = String(value);
     this.removeAttribute('open');
     const at = modals.indexOf(this);
     if (at >= 0) modals.splice(at, 1);
+    bridge.modal(this, false);
     g.queueMicrotask(() => fire(this, Event, 'close', {}));
   };
 
@@ -165,6 +166,8 @@
   form.submit = function submit() { if (!shut(this, null)) applyOf(submitNative, this, []); };
   const sendNow = api.submitForm;
   api.submitForm = (form, submitter) => {
+    // A browser checks the fields first, and a page with a bad one hears no `submit`.
+    if (bridge.holdsBack(bridge.node(form), submitter >= 0 ? bridge.node(submitter) : null)) return true;
     if (applyOf(sendNow, api, [form, submitter])) return true;
     return shut(bridge.node(form), submitter >= 0 ? bridge.node(submitter) : null);
   };

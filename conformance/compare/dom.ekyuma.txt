@@ -1,0 +1,33 @@
+log dataset = 7
+log classList = b
+log textContent = One hidden twoThree
+log innerText = One two
+
+Three
+log innerText shape = "l1\n  l2\nSum"
+log innerText deep = deep
+log outerHTML = <p>Three</p>
+log closest = box
+log matches = true
+log scope = 2
+log template = 1
+log insertAdjacentHTML = 2
+log range text = [object Object]
+log selection threw TypeError
+log serializer threw ReferenceError
+log domparser = x
+log origin = false
+log named access = undefined
+log computed color = rgb(0, 0, 0)
+log computed display = none
+log offsetWidth = true
+log rect = true
+log matchMedia = true
+log css supports = false
+log elementFromPoint = false
+log activeElement = false
+log isConnected = true
+log compare position = 36
+> fill textbox "Editor": refused
+> see "hidden": no
+> see "Three": yes

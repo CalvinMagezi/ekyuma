@@ -1,0 +1,19 @@
+[
+ {"click": ["button", "Send name"]},
+ {"click": ["button", "Send email"]},
+ {"click": ["button", "Send code"]},
+ {"click": ["button", "Send amount"]},
+ {"click": ["button", "Send size"]},
+ {"click": ["button", "Send terms"]},
+ {"click": ["button", "Send anyway"]},
+ {"click": ["button", "Save draft"]},
+ {"click": ["button", "Send slider"]},
+ {"click": ["button", "Send date"]},
+ {"click": ["button", "Send time"]},
+ {"click": ["button", "Send phone"]},
+ {"click": ["button", "Send contact"]},
+ {"click": ["button", "Submit by script"]},
+ {"click": ["button", "Check validity"]},
+ {"fill": ["textbox", "Full name"], "text": "Ada"},
+ {"click": ["button", "Send name"]}
+]

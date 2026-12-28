@@ -1,0 +1,48 @@
+> click button "Inner": done
+log got pointerdown
+log got mousedown
+log got focus
+log got pointerup
+log got mouseup
+log outer capture
+log inner first
+log inner once
+log outer bubble
+> click button "Inner": done
+log got pointerdown
+log got mousedown
+log got pointerup
+log got mouseup
+log outer capture
+log inner first
+log outer bubble
+> click checkbox "Vetoed": done
+log veto sees true
+> click checkbox "Plain box": done
+log plain input true
+log plain change true
+> check checkbox "Plain box": done
+> click radio "Paid": done
+log plan is paid
+> press textbox "Search": done
+log submit one by nobody
+log data q=
+> press textbox "Blocked": done
+log key Enter Enter
+> fill textbox "Second": done
+log beforeinput
+log input b
+> click button "Save all": done
+log change b
+log blur second
+log submit three by Save all
+log data first=a&second=b&h=1&c=on&s=x&s=y&t=n&action=save
+> press textbox "First": done
+log submit three by Save all
+log data first=a&second=b&h=1&c=on&s=x&s=y&t=n&action=save
+> click button "Reset all": done
+> click button "Save all": done
+log submit three by Save all
+log data first=a&second=&h=1&c=on&s=x&s=y&t=n&action=save
+> click link "Jump": done
+log hash #there
