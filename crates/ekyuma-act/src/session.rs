@@ -262,6 +262,7 @@ mod reach;
 mod scripts;
 pub(crate) use scripts::EPOCH_BASE_MS;
 mod sign_in;
+mod speed;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod uploads;
@@ -276,6 +277,7 @@ pub use downloads::{
 pub use picture::Picture;
 pub use scripts::WaitOutcome;
 pub use sign_in::{SignIn, SignInOutcome};
+pub use speed::{FileKind, Item, Visit};
 
 /// Where a load goes in the history.
 enum Arrival {
@@ -345,6 +347,8 @@ pub struct Session<R: Resolve> {
     sending_login: bool,
     /// Moves on when the page loses the passwords typed into it.
     secret_gen: u32,
+    /// Set while a visit is measured, for what each page's HTML names as it arrives.
+    measuring: Option<speed::Named>,
     /// The stylesheets of the open page.
     #[cfg(feature = "screenshot")]
     sheets: styles::Sheets,
@@ -405,6 +409,7 @@ impl<R: Resolve> Session<R> {
             handed: HashSet::new(),
             sending_login: false,
             secret_gen: 0,
+            measuring: None,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
             window: Rc::default(),
@@ -442,6 +447,14 @@ impl<R: Resolve> Session<R> {
 
     pub fn open(&mut self, url: &str) -> Result<Outcome, ActError> {
         self.navigate(url, Request::get(), Arrival::New, None)
+    }
+
+    /// Fetch the open page's address again, as a person pressing reload does: what was typed and
+    /// what scripts held are gone, cookies and storage stay, and `back` still goes where it did.
+    /// The address is asked for, never a form sent a second time.
+    pub fn reload(&mut self) -> Result<Outcome, ActError> {
+        let url = self.page.as_ref().ok_or(ActError::NoPage)?.url.clone();
+        self.navigate(url.as_str(), Request::get(), Arrival::Replace, None)
     }
 
     /// The page as a tree, for code that looks things up in it. Its strings are the page's own:
@@ -708,6 +721,9 @@ impl<R: Resolve> Session<R> {
         #[cfg(feature = "screenshot")]
         {
             self.sheets = styles::Sheets::of(&page);
+        }
+        if let Some(named) = &mut self.measuring {
+            named.read(&page);
         }
         self.page = Some(page);
         self.typed.clear();
@@ -1025,12 +1041,19 @@ impl<R: Resolve> Session<R> {
                 let mut there = target.clone();
                 here.set_fragment(None);
                 there.set_fragment(None);
-                if here == there {
-                    if target.fragment().is_some() && target != page.url {
+                // Only an address with a fragment stays on the page. A link back to the page's
+                // own address loads it again, in place of the history entry it had.
+                if here == there && target.fragment().is_some() {
+                    if target != page.url {
                         return self.follow_fragment(target);
                     }
                     return Ok(self.outcome(false));
                 }
+                let arrival = if target == page.url {
+                    Arrival::Replace
+                } else {
+                    Arrival::New
+                };
                 let from = self.page_origin();
                 // As in a browser, `download` is honoured only for a file of the same origin.
                 if let Some(name) = e.attr("download")
@@ -1042,7 +1065,7 @@ impl<R: Resolve> Session<R> {
                     return self.save_link(target, &name);
                 }
                 let req = self.with_referer(Request::get(), &target);
-                self.navigate(target.as_str(), req, Arrival::New, from)
+                self.navigate(target.as_str(), req, arrival, from)
             }
             "input" | "button" if form::is_submit_control(doc, id) => {
                 let Some(form) = form::owner(doc, id) else {

@@ -139,6 +139,63 @@ Use a test account, and read a check file before you run it with a login set. A 
 into the app can learn from what comes back blanked
 [whether one of them was the password](techdebt/checks-can-guess.md).
 
+### Several people at once
+
+A chat, a buyer and a seller, an admin and a member, two people editing one thing: list who takes
+part in `people`, and say on each step whose it is with `as`.
+
+```json
+{
+  "name": "order and accept",
+  "base": "http://localhost:3000",
+  "people": ["buyer", "seller"],
+  "steps": [
+    {"as": "buyer", "sign_in": "buyer", "url": "/login"},
+    {"as": "seller", "sign_in": "seller", "url": "/login"},
+    {"as": "seller", "open": "/orders"},
+    {"as": "buyer", "open": "/order"},
+    {"as": "buyer", "fill": {"role": "textbox", "name": "Item"}, "text": "seed {run}"},
+    {"as": "buyer", "click": {"role": "button", "name": "Order"}},
+    {"as": "seller", "expect_text": "seed {run}"},
+    {"as": "seller", "click": {"role": "button", "name": "Accept"}},
+    {"as": "buyer", "expect_text": "Accepted", "reloading": true}
+  ]
+}
+```
+
+Each person has a browser of their own: their own cookies, storage, page and connection. A browser
+stays open while the others act, so a request its page sends a moment later still goes out, and
+what arrives for it is there when its turn comes. Steps run one at a time, in the order written.
+A name is up to 32 letters, digits, `-` and `_`, and there are at most 8 people.
+
+**Waiting for another person.** An `expect` step waits up to `timeout_ms`, so it is how one person
+waits for what another did:
+
+- A page that updates itself (a socket, or asking the server again) needs nothing more. If it has
+  nothing left that could change it, the step fails at once and does not sit out the time.
+- A page that changes only when it is loaded again needs `"reloading": true`. The runner then loads
+  the address again about once a second until the step holds or its time is up. Typed words that
+  were not sent are lost, as with a reload button. Only what a loaded-again page shows is judged,
+  and a reload that answers 400 or above, or sends an `expect_gone` elsewhere (to a sign-in page,
+  say), proves nothing.
+- When a step without it fails and a reload would have shown the thing, the report says so: the
+  change was saved but never reached the page.
+
+**Showing that something never arrives.** A step that expects something gone or absent holds the
+moment it is true, which on a page that updates itself may be before anything could have arrived.
+Wait first for something sent after it, then expect the absence.
+
+`{run}` in a step stands for a name that is new on every run. Put it in what one person writes and
+another looks for, or a pass can come from what the last run left in the app. `--run-id NAME` sets
+it, and is required with `--record` or `--replay`.
+
+`expect_no_problems` and `expect_accessible` judge everyone when they have no `as`.
+`{"as": "seller", "network": "offline"}` cuts one person off and leaves the others online.
+
+A failed report says whose step failed and where the others were, and `--screenshots` adds a picture
+of each person's page. Every login the file names is blanked from all of it.
+[Limits](techdebt/checks-with-people.md).
+
 ### Without the app
 
 `--record FILE` keeps what a run was answered and `--replay FILE` runs the same check with no network.
@@ -192,6 +249,9 @@ This looks at shapes and at what the run typed. It cannot know that a word on a 
 name. [Read the file](techdebt/saved-checks.md) before you commit it.
 
 ## Looking for a fault with the worker
+
+To explore as several people, start one worker for each. Each has its own cookies and page, and the
+`wait` op lets one hear what another did.
 
 The op `problems` lists what has gone wrong: console errors and warnings, uncaught errors with the file
 that threw, what the engine does not support, and every request that answered 400 or above, got no

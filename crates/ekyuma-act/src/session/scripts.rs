@@ -81,7 +81,7 @@ pub(super) enum Written {
 
 /// What a page's network calls go through: the policy door, the lane's cookie jar and the secret rules.
 pub(super) struct SessionNet<'a, R: Resolve> {
-    connector: &'a Connector,
+    pub(super) connector: &'a Connector,
     pub(super) door: &'a mut Door<R>,
     pub(super) clock: &'a dyn Clock,
     log: &'a mut EventLog,
@@ -948,6 +948,19 @@ impl<R: Resolve> Session<R> {
         self.after_scripts(report)
     }
 
+    /// Let `ms` more of the page's own time pass, so that what it puts off until it is idle is
+    /// asked for too.
+    pub(super) fn settle_on(&mut self, ms: u32) -> Result<(), ActError> {
+        if self.runtime.is_none() {
+            return Ok(());
+        }
+        self.feed_runtime();
+        let report = self
+            .with_runtime(|rt, net| rt.settle(ms, net))
+            .expect("checked");
+        self.after_scripts(report).map(|_| ())
+    }
+
     pub(super) fn console(&mut self, level: &str, text: &str) {
         // The script runtime cuts a long line before it gets here, through anything in it.
         let cut = text.chars().count() >= LONG_LINE;
@@ -1325,17 +1338,31 @@ impl<R: Resolve> Session<R> {
             self.feed_runtime();
             // A stepped wait listens as long as it counts, so that a socket whose server
             // takes real time is still waited for.
-            let step = left.min(if stepped { 50 } else { 100 });
+            let step = left.min(if stepped || timers { 50 } else { 100 });
             let listen = if timers && !stepped {
                 10.min(step)
             } else {
                 step
             };
+            let tick = std::time::Instant::now();
             let report = self
                 .with_runtime(|rt, net| {
                     let mut r = rt.listen(listen, net);
                     if timers {
-                        r.merge(rt.advance(step.min(50), net));
+                        // Off a stepped clock the page's time keeps pace with the machine's.
+                        // Listening returns at once on a page with no socket, and timers run
+                        // ahead of real time would have a page that asks every second ask
+                        // hundreds of times in one.
+                        let mut by = step;
+                        if !stepped {
+                            if r.messages == 0 {
+                                let step = std::time::Duration::from_millis(u64::from(step));
+                                std::thread::sleep(step.saturating_sub(tick.elapsed()));
+                            }
+                            // A message cuts a turn short: only the time that passed is counted.
+                            by = tick.elapsed().as_millis().clamp(1, u128::from(step)) as u32;
+                        }
+                        r.merge(rt.advance(by, net));
                     }
                     r
                 })

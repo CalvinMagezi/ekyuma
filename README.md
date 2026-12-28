@@ -27,6 +27,8 @@ gate each one must pass, and [docs/DESIGN.md](docs/DESIGN.md) for why it is buil
 
 `ekyuma check flow.json` walks your app by the names on the screen and says pass, or why not: what was
 looked for, what was near, the page as it was, and the errors and failed requests on the way.
+One file can play several people at once, each with their own login and browser, and have one wait
+for what another did.
 [docs/TESTING_A_WEB_APP.md](docs/TESTING_A_WEB_APP.md) has the file format.
 
 ## Record and replay
@@ -41,6 +43,12 @@ requests against it with no network. What the file holds and leaves out is in
 send it to that copy, which starts with the page as it stood: what was typed, what scripts hold in
 memory, cookies and storage. `{"op":"close","branch":"b1"}` ends one. Linux and Android. What is not
 copied is in [docs/techdebt/branch-limits.md](docs/techdebt/branch-limits.md).
+
+## Why is this app slow?
+
+`{"op":"speed"}` visits the open page as a first-time visitor and says what it weighs, what holds
+back the first paint, what to fix, how long it would take on 3g and 2g, and what changed since an
+earlier look. See [docs/SPEED.md](docs/SPEED.md).
 
 ## Catching visual changes
 

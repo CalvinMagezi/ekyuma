@@ -99,7 +99,7 @@ const MEMORY: rlimit::Resource = rlimit::Resource::DATA;
 ///
 /// `taken_mb` is what the program already holds of the cap. A large host program (a debug build maps
 /// more than 1 GB) leaves little, and a stack is then at most a quarter of what is left.
-fn stack_bytes(mem_mb: Option<u64>, taken_mb: u64) -> Option<usize> {
+pub(crate) fn stack_bytes(mem_mb: Option<u64>, taken_mb: u64) -> Option<usize> {
     let most: u64 = if cfg!(target_pointer_width = "64") {
         256
     } else {
@@ -126,7 +126,7 @@ const LEAST_STACK_MB: u64 = 16;
 
 /// The address space this process holds, in MB, where the cap is on address space. Android's cap is
 /// on writable memory, which a program's own code does not count against.
-fn taken_mb() -> u64 {
+pub(crate) fn taken_mb() -> u64 {
     if !cfg!(target_os = "linux") {
         return 0;
     }

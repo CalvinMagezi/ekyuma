@@ -23,6 +23,8 @@ const ALLOWED_FILES: &[&str] = &[
     // A local server with pages that end a lane.
     "crates/ekyuma-tool/tests/lanes.rs",
     "crates/ekyuma-tool/tests/replay.rs",
+    // A local app for the worker to measure.
+    "crates/ekyuma-tool/tests/speed.rs",
     // A scripted local app to record a run against.
     "crates/ekyuma-tool/tests/tape.rs",
     // A pair of sockets joining the engine to a copy of itself. It has no name and no address, so

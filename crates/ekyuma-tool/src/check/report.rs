@@ -10,6 +10,9 @@ use crate::server::Live;
 #[derive(Debug, Serialize)]
 pub struct StepReport {
     pub number: usize,
+    /// Whose step it was, in a check with people.
+    #[serde(rename = "as", skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
     pub step: String,
     pub ok: bool,
     /// What went wrong while this step ran, whether or not it failed.
@@ -17,9 +20,29 @@ pub struct StepReport {
     pub problems: Option<Problems>,
 }
 
+/// Where someone else was when a step did not come out.
+#[derive(Debug, Serialize)]
+pub struct Elsewhere {
+    #[serde(rename = "as")]
+    pub who: String,
+    pub url: String,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screenshot: Option<String>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Failure {
+    /// Whose step failed, in a check with people.
+    #[serde(rename = "as", skip_serializing_if = "Option::is_none")]
+    pub who: Option<String>,
     pub why: String,
+    /// What the runner tried after the failure, and what that says.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// The other people's browsers, as they were.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub others: Vec<Elsewhere>,
     /// What on the page comes nearest to what was looked for.
     pub closest: Vec<String>,
     pub url: String,
@@ -96,7 +119,12 @@ impl Report {
                 continue;
             }
             let mark = if step.ok { "ok" } else { "FAILED" };
-            let _ = writeln!(out, "  {}. {}  {mark}", step.number, safe(&step.step));
+            let who = step
+                .who
+                .as_ref()
+                .map(|w| format!("{w}: "))
+                .unwrap_or_default();
+            let _ = writeln!(out, "  {}. {who}{}  {mark}", step.number, safe(&step.step));
             if let Some(p) = &step.problems {
                 problem_lines(p, &mut out);
             }
@@ -108,7 +136,11 @@ impl Report {
         if self.not_run > 0 {
             let _ = writeln!(out, "  {} more steps were not run", self.not_run);
         }
-        let _ = writeln!(out, "\nWhy: {}", safe(&f.why));
+        let who = f.who.as_ref().map(|w| format!("{w}: ")).unwrap_or_default();
+        let _ = writeln!(out, "\nWhy: {who}{}", safe(&f.why));
+        if let Some(note) = &f.note {
+            let _ = writeln!(out, "Note: {}", safe(note));
+        }
         if !f.closest.is_empty() {
             // Names that come near, on one line; faults, which are long, one to a line.
             if f.closest.iter().any(|c| c.chars().count() > 60) {
@@ -134,6 +166,19 @@ impl Report {
         }
         if let Some(why) = &f.screenshot_problem {
             let _ = writeln!(out, "No picture: {}", safe(why));
+        }
+        for other in &f.others {
+            let _ = write!(
+                out,
+                "{} was on: {} \"{}\"",
+                other.who,
+                safe(&other.url),
+                safe(&other.title)
+            );
+            if let Some(path) = &other.screenshot {
+                let _ = write!(out, "  picture: {}", safe(path));
+            }
+            let _ = writeln!(out);
         }
         out
     }
