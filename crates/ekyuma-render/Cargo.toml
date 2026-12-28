@@ -24,8 +24,12 @@ ekyuma-dom = { path = "../ekyuma-dom" }
 parley = { version = "0.13", default-features = false, features = ["std"] }
 pdf-substitute-fonts = "=1.2.0"
 png = "0.18"
+serde = { version = "1", features = ["derive"] }
 # The computed style types Blitz hands out. Same version as the one it links.
 style = { package = "stylo", version = "=0.24.0" }
 style_traits = { package = "stylo_traits", version = "=0.24.0" }
 style_config = { package = "stylo_static_prefs", version = "=0.24.0" }
 url = "2"
+
+[dev-dependencies]
+serde_json = "1"

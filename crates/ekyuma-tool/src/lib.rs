@@ -12,6 +12,7 @@
 
 mod branches;
 mod check;
+mod layout;
 mod protocol;
 mod server;
 mod speed;

@@ -1,4 +1,5 @@
 use crate::branches::{self, Branches, Forked, ToTrunk};
+use crate::layout;
 use crate::speed::{self, Baseline};
 use crate::supervise::time_for_branch;
 use crate::tape::{Names, TapeFile};
@@ -6,13 +7,14 @@ use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use ekyuma_act::{
-    ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError,
+    ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError, Window,
 };
 use ekyuma_connect::{Clock, Connector, FetchError, MonotonicClock, SteppedClock, SystemResolver};
 use ekyuma_core::{Problems, Secret};
 use ekyuma_net::{Door, Network, Policy};
 use serde_json::{Value, json};
 
+use crate::check::{Ask, Entry, Journal, Setup, save};
 use crate::protocol::{FileSpec, Op, PolicySpec, ProfileSpec, Request, ScopeSpec, hello_line};
 
 /// The most an audit lists.
@@ -119,28 +121,28 @@ fn speed_of(
     width: u32,
     pictures: bool,
     baseline: Option<&Value>,
-) -> String {
+) -> (String, bool) {
     // Read first, so that a mistake costs no data.
     let before = match baseline.map(Baseline::read) {
         Some(None) => {
-            return err(
-                id,
-                "bad_value",
-                "baseline is the `baseline` of an earlier speed answer",
-            );
+            let why = "baseline is the `baseline` of an earlier speed answer";
+            return (err(id, "bad_value", why), false);
         }
         read => read.flatten(),
     };
-    match s.visit(url, width, pictures) {
+    let visit = s.visit(url, width, pictures);
+    let loaded = reached(&visit);
+    let reply = match visit {
         Ok(visit) => {
             let result = scrubbed(s, speed::report(&visit, before.as_ref()));
             ok(id, with_dialogs(s, result))
         }
         Err(e) => act_error(id, &e),
-    }
+    };
+    (reply, loaded)
 }
 
-fn act_error(id: &Value, e: &ActError) -> String {
+pub(crate) fn act_error(id: &Value, e: &ActError) -> String {
     let code = match e {
         ActError::NoPage => "no_page".to_owned(),
         ActError::Ref(ekyuma_act::RefError::Stale) => "ref_stale".to_owned(),
@@ -338,6 +340,7 @@ pub fn serve_taped<R: BufRead, W: Write>(
         limits,
         tape,
         branches: Branches::default(),
+        kept: Kept::default(),
     };
     let served = lane.run(&mut input, &mut output);
     let mut trunk = match served {
@@ -364,6 +367,20 @@ struct Lane {
     limits: Limits,
     tape: Option<TapeFile>,
     branches: Branches,
+    /// What a branch starts with a copy of, so that it can save the steps that led to it too.
+    kept: Kept,
+}
+
+/// What is kept of a run beside its browser, to save it as a check.
+#[derive(Default)]
+struct Kept {
+    setup: Setup,
+    journal: Journal,
+}
+
+/// An action that reached the app counts, even when what came back did not load.
+fn reached<T>(result: &Result<T, ActError>) -> bool {
+    matches!(result, Ok(_) | Err(ActError::Load(_)))
 }
 
 impl Lane {
@@ -453,6 +470,7 @@ impl Lane {
                     } else {
                         let mut reply = handle(
                             &mut self.session,
+                            &mut self.kept,
                             &id,
                             req.op,
                             &self.limits,
@@ -519,6 +537,7 @@ fn events_from(s: &Live, since: usize) -> Vec<Value> {
 
 fn handle(
     session: &mut Option<Live>,
+    kept: &mut Kept,
     id: &Value,
     op: Op,
     limits: &Limits,
@@ -528,11 +547,18 @@ fn handle(
         policy,
         profiles,
         files,
+        window,
     } = op
     {
         let scripts = policy.scripts;
         let network_name = policy.network.clone();
         let downloads = policy.downloads;
+        let setup = Setup {
+            scripts,
+            allow_private: policy.allow_private.clone(),
+            max_requests: policy.max_requests,
+            network: policy.network.clone(),
+        };
         if session.is_some() {
             return err(id, "already_initialized", "init was already sent");
         }
@@ -553,6 +579,11 @@ fn handle(
             Err(LaneError::Act(e)) => return act_error(id, &e),
             Err(LaneError::Profile(m)) => return err(id, "bad_profile", &m),
         };
+        if let Some(w) = window
+            && let Err(e) = s.set_window(window_of(w.width, w.height))
+        {
+            return act_error(id, &e);
+        }
         if let Some(d) = downloads {
             s.allow_downloads(DownloadLimits::new(d.max_bytes, d.max_files));
         }
@@ -563,6 +594,7 @@ fn handle(
             }
         }
         *session = Some(s);
+        kept.setup = setup;
         let mut done = json!({ "profiles": profiles.len() });
         // Only a run that was given files hears of them.
         if given > 0 {
@@ -573,15 +605,20 @@ fn handle(
     let Some(s) = session.as_mut() else {
         return err(id, "not_initialized", "send init first");
     };
+    // Where this request's events begin.
+    let began = s.events().events().len();
     match op {
         Op::SignIn { profile, url } => match s.sign_in(profile.as_deref(), url.as_deref()) {
-            Ok(done) => ok(
-                id,
-                with_usage(
-                    s,
-                    json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url }),
-                ),
-            ),
+            Ok(done) => {
+                let entry = Entry::SignIn {
+                    login: done.login.clone(),
+                    url,
+                };
+                kept.journal.push(began, entry);
+                let result =
+                    json!({ "outcome": done.outcome.word(), "login": done.login, "url": done.url });
+                ok(id, with_usage(s, result))
+            }
             Err(e) => act_error(id, &e),
         },
         Op::Speed {
@@ -589,14 +626,22 @@ fn handle(
             width,
             pictures,
             baseline,
-        } => speed_of(
-            s,
-            id,
-            url.as_deref(),
-            width.unwrap_or(PHONE_WIDTH),
-            pictures.unwrap_or(true),
-            baseline.as_ref(),
-        ),
+        } => {
+            // Read before the visit: a page's script may move it on.
+            let address = url.or_else(|| s.page().map(|p| p.url.to_string()));
+            let (reply, loaded) = speed_of(
+                s,
+                id,
+                address.as_deref(),
+                width.unwrap_or(PHONE_WIDTH),
+                pictures.unwrap_or(true),
+                baseline.as_ref(),
+            );
+            if let Some(url) = address.filter(|_| loaded) {
+                kept.journal.push(began, Entry::Open { url });
+            }
+            reply
+        }
         Op::Download { file: number } => match s.download(number) {
             Ok(got) => {
                 use base64::Engine as _;
@@ -607,13 +652,19 @@ fn handle(
             }
             Err(e) => act_error(id, &e),
         },
-        Op::Open { url } => match s.open(&url) {
-            Ok(o) => {
-                let result = with_dialogs(s, outcome(&o));
-                ok(id, with_usage(s, result))
+        Op::Open { url } => {
+            let done = s.open(&url);
+            if reached(&done) {
+                kept.journal.push(began, Entry::Open { url });
             }
-            Err(e) => act_error(id, &e),
-        },
+            match done {
+                Ok(o) => {
+                    let result = with_dialogs(s, outcome(&o));
+                    ok(id, with_usage(s, result))
+                }
+                Err(e) => act_error(id, &e),
+            }
+        }
         Op::Snapshot {
             max_chars,
             from,
@@ -635,9 +686,15 @@ fn handle(
             action,
             accept_dialogs,
         } => {
+            let action = action.into();
+            // Read before it is done: afterwards the page it was done on may be gone.
+            let entry = Journal::before(s, &action, accept_dialogs);
             s.set_accept_dialogs(accept_dialogs);
-            let done = s.act(action.into());
+            let done = s.act(action);
             s.set_accept_dialogs(false);
+            if reached(&done) {
+                kept.journal.push(began, entry);
+            }
             match done {
                 Ok(o) => {
                     let result = with_dialogs(s, outcome(&o));
@@ -667,9 +724,25 @@ fn handle(
             full_page,
         } => screenshot(s, id, width, height, full_page),
         Op::Pdf { width } => pdf(s, id, width),
+        Op::Window { width, height } => match s.set_window(window_of(width, height)) {
+            Ok(()) => ok(
+                id,
+                with_usage(
+                    s,
+                    json!({ "width": s.window().width, "height": s.window().height }),
+                ),
+            ),
+            Err(e) => act_error(id, &e),
+        },
+        Op::Layout { widths, data } => layout::look(s, id, widths, data),
+        Op::LayoutDiff { before, data } => layout::diff(s, id, before, data),
         Op::Network { network } => match Network::from_name(&network) {
             Some(n) => match s.set_network(n) {
-                Ok(()) => ok(id, with_usage(s, json!({ "network": n.name() }))),
+                Ok(()) => {
+                    let entry = Entry::Network(n.name().to_owned());
+                    kept.journal.push(began, entry);
+                    ok(id, with_usage(s, json!({ "network": n.name() })))
+                }
                 Err(e) => act_error(id, &e),
             },
             None => err(id, "bad_request", NOT_A_NETWORK),
@@ -685,6 +758,25 @@ fn handle(
             let mut result = scrubbed(s, serde_json::to_value(found).unwrap_or(Value::Null));
             result["next"] = json!(events.len());
             ok(id, result)
+        }
+        Op::SaveCheck {
+            name,
+            expect,
+            keep,
+            since,
+            skip,
+        } => {
+            let ask = Ask {
+                name,
+                expect,
+                keep,
+                since,
+                skip,
+            };
+            match save(s, &kept.journal, &kept.setup, &ask) {
+                Ok(saved) => ok(id, saved),
+                Err(why) => err(id, "not_saved", &s.scrub(&why)),
+            }
         }
         Op::Audit {} => match s.audit() {
             Ok(found) => {
@@ -702,6 +794,14 @@ fn handle(
     }
 }
 
+fn window_of(width: u32, height: Option<u32>) -> Window {
+    let usual = Window::of_width(width);
+    Window {
+        width,
+        height: height.unwrap_or(usual.height),
+    }
+}
+
 #[cfg(feature = "screenshot")]
 fn screenshot(
     s: &mut Live,
@@ -712,10 +812,10 @@ fn screenshot(
 ) -> String {
     use base64::Engine as _;
 
-    let defaults = ekyuma_act::ShotOptions::default();
+    let window = s.window();
     let options = ekyuma_act::ShotOptions {
-        width: width.unwrap_or(defaults.width),
-        height: height.unwrap_or(defaults.height),
+        width: width.unwrap_or(window.width),
+        height: height.unwrap_or(window.height),
         full_page,
     };
     match s.screenshot(options) {

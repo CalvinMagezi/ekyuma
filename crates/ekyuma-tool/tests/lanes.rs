@@ -78,6 +78,7 @@ fn site() -> String {
             let mut request = [0u8; 4096];
             let n = stream.read(&mut request).unwrap_or(0);
             let request = String::from_utf8_lossy(&request[..n]).into_owned();
+            let mut cookie = String::new();
             let body = match request.split(' ').nth(1) {
                 Some("/hang") => "<script>/(a+)+$/.test('a'.repeat(50) + 'b')</script>".to_owned(),
                 // Takes memory and keeps it, long enough to be looked at.
@@ -89,11 +90,26 @@ fn site() -> String {
                     "(".repeat(200_000),
                     ")".repeat(200_000)
                 ),
+                // Keeps a cookie and a stored value under `name`.
+                Some(path) if path.starts_with("/keep-as/") => {
+                    let name = &path["/keep-as/".len()..];
+                    cookie = format!("Set-Cookie: who={name}; Path=/\r\n");
+                    format!("<script>localStorage.setItem('who', '{name}')</script><p>kept</p>")
+                }
+                Some("/who") => {
+                    let sent = request
+                        .lines()
+                        .find_map(|l| l.strip_prefix("cookie: ").or_else(|| l.strip_prefix("Cookie: ")))
+                        .unwrap_or("none");
+                    format!(
+                        "<p>cookie {sent}</p><p id=s></p><script>document.getElementById('s').textContent = 'stored ' + localStorage.getItem('who')</script>"
+                    )
+                }
                 _ => "<p>fine</p>".to_owned(),
             };
             let _ = write!(
                 stream,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n{cookie}Connection: close\r\n\r\n{body}",
                 body.len()
             );
         }
@@ -222,6 +238,63 @@ fn a_new_lane_gives_no_new_tries_at_a_login() {
     let r = w.call(sign_in);
     assert_eq!(r["error"]["code"], "too_many_tries", "{r}");
     w.assert_works(&base);
+}
+
+/// Many testers on one computer: each lane has its own cookies and storage, and a page that ends or
+/// holds one lane touches no other.
+#[test]
+fn lanes_side_by_side_share_nothing_and_fail_alone() {
+    let base = site();
+    let mut lanes: Vec<Worker> = (0..4)
+        .map(|_| {
+            let mut w = Worker::start(&["--max-request-secs", "5"]);
+            w.init(&base);
+            w
+        })
+        .collect();
+    let who = |w: &mut Worker| {
+        assert_eq!(w.open(&format!("{base}/who"))["ok"], true);
+        let r = w.call(json!({"id": 1, "op": "snapshot"}));
+        r["result"]["text"].as_str().unwrap().to_owned()
+    };
+    for (i, w) in lanes.iter_mut().enumerate().take(2) {
+        assert_eq!(w.open(&format!("{base}/keep-as/lane{i}"))["ok"], true);
+    }
+    std::thread::scope(|s| {
+        let [_, _, ends, held] = &mut lanes[..] else {
+            panic!("four lanes")
+        };
+        let base = &base;
+        s.spawn(move || {
+            assert_refused(&ends.open(&format!("{base}/deep")), "page_crashed", "again")
+        });
+        s.spawn(move || assert_refused(&held.open(&format!("{base}/hang")), "page_hung", "again"));
+    });
+    for (i, w) in lanes.iter_mut().enumerate() {
+        let text = who(w);
+        let (cookie, stored) = if i < 2 {
+            (format!("cookie who=lane{i}"), format!("stored lane{i}"))
+        } else {
+            ("cookie none".to_owned(), "stored null".to_owned())
+        };
+        assert!(
+            text.contains(&cookie) && text.contains(&stored),
+            "{i}: {text}"
+        );
+    }
+}
+
+/// When the machine runs short, the system ends a lane before the process that answers the host.
+#[test]
+#[cfg(target_os = "linux")]
+fn a_lane_is_given_up_before_its_host_when_memory_runs_short() {
+    let score = |pid: u32| -> i32 {
+        let read = std::fs::read_to_string(format!("/proc/{pid}/oom_score_adj")).unwrap();
+        read.trim().parse().unwrap()
+    };
+    let w = Worker::start(&[]);
+    let lane = lanes_of(&w.child)[0];
+    assert!(score(lane) > score(w.child.id()) || score(w.child.id()) == 1000);
 }
 
 /// The processes `worker` has started.

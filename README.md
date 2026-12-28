@@ -48,6 +48,27 @@ copied is in [docs/techdebt/branch-limits.md](docs/techdebt/branch-limits.md).
 back the first paint, what to fix, how long it would take on 3g and 2g, and what changed since an
 earlier look. See [docs/SPEED.md](docs/SPEED.md).
 
+## Catching visual changes
+
+`{"op":"layout"}` looks at the open page at phone and wide widths (390 and 1280, or `widths`) and says
+in plain words what is wrong with how it sits: things drawn over each other, cut off, past the edge,
+words too long for their button, or a page that scrolls sideways. Change the page, then `{"op":"layout_diff"}` says what broke, what
+changed and what was put right:
+
+```text
+At 390 wide (phone):
+  Broke:
+  - The button "Attach" and the field "Message" overlap.
+  Changed:
+  - The field "Message" moved 40px left.
+```
+
+`verdict` is `same`, `changed` or `broke`. To compare across runs or deployments, ask `layout` for
+`"data": true`, keep its `looks`, and hand them back as `before`. `{"op":"window","width":390}` (or
+`window` in `init`) sets the size scripts and `@media` see, and tells an open page. Pixels are not
+compared, and what a phone look leaves out is in
+[docs/techdebt/layout-compare-limits.md](docs/techdebt/layout-compare-limits.md).
+
 ## What it is built on
 
 Mature pure-Rust crates where they exist (html5ever, Stylo, Taffy, Parley, Vello through Blitz, Boa for

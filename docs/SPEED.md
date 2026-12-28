@@ -14,7 +14,7 @@ against the run's budgets.
 | Field | What it is | Default |
 |---|---|---|
 | `url` | The page to visit | the open one |
-| `width` | The window's width, for which pictures are asked for | 390, a phone |
+| `width` | The window's width, 200 to 1920. Scripts and `@media` rules see it, pictures are chosen for it, and the window is put back afterwards | 390, a phone |
 | `pictures` | Also fetch the pictures and fonts a browser would | `true` |
 | `baseline` | The `baseline` of an earlier answer, or that whole answer | none |
 

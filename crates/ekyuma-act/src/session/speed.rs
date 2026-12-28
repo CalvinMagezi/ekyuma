@@ -12,10 +12,10 @@ use ekyuma_script::ScriptRuntime;
 use url::Url;
 
 use super::workers::Workers;
-use super::{ActError, Arrival, Request, Session, display_url};
+use super::{ActError, Arrival, Request, Session, Window, display_url};
 
 /// The window widths a page can be measured at.
-const WIDTHS: std::ops::RangeInclusive<u32> = 200..=4096;
+const WIDTHS: std::ops::RangeInclusive<u32> = 200..=1920;
 /// Fewer words than this in a page's own HTML, beside scripts, and it is the scripts that draw it.
 const FEW_WORDS: usize = 40;
 /// Page time given after the load, for what a page fetches once it is idle.
@@ -205,6 +205,23 @@ impl<R: Resolve> Session<R> {
         if !WIDTHS.contains(&width) {
             return Err(ActError::BadSize);
         }
+        let before = self.window();
+        if before.width != width {
+            // The page's scripts and `@media` rules see the window being measured.
+            self.window.set(Window::of_width(width));
+        }
+        let visit = self.visit_in_window(url, width, pictures);
+        // Put back once everything is counted. The size is restored even if a script objects.
+        let _ = self.set_window(before);
+        visit
+    }
+
+    fn visit_in_window(
+        &mut self,
+        url: Option<&str>,
+        width: u32,
+        pictures: bool,
+    ) -> Result<Visit, ActError> {
         let here = self.page.as_ref().map(|p| p.url.to_string());
         let url = url.map(str::to_owned).or_else(|| here.clone());
         let url = url.ok_or(ActError::NoPage)?;

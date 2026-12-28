@@ -94,7 +94,8 @@ const SENSITIVE: &[&str] = &[
     "api_key",
 ];
 
-fn sensitive_name(name: &str) -> bool {
+/// Whether a parameter's name says its value is a credential.
+pub fn sensitive_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     SENSITIVE.iter().any(|s| n.contains(s))
 }
@@ -125,7 +126,8 @@ pub fn display_url(url: &Url) -> String {
     out
 }
 
-fn looks_like_token(seg: &str) -> bool {
+/// Whether a piece of an address or of a page reads as a key or an id a server made.
+pub fn looks_like_token(seg: &str) -> bool {
     if is_uuid(seg) {
         return true;
     }

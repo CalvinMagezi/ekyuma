@@ -43,7 +43,11 @@ fn serve(release: Arc<AtomicUsize>, asked: Arc<Mutex<Vec<String>>>) -> u16 {
                 "/app.js" => (
                     "text/javascript",
                     "",
-                    format!("if (window.never) import('./rare.js'); //{pad}"),
+                    // The wide layout alone asks for more: a phone visit must not look wide.
+                    format!(
+                        "if (window.never) import('./rare.js'); \
+                         if (innerWidth > 600) fetch('/wide.json'); //{pad}"
+                    ),
                 ),
                 "/rare.js" => ("text/javascript", "", format!("export default 1; //{pad}")),
                 "/shelf.svg" | "/later.svg" => ("image/svg+xml", "", svg.to_owned()),
@@ -107,7 +111,14 @@ fn a_page_is_weighed_judged_and_compared_with_the_last_look() {
         init(&base),
         json!({"id": 1, "op": "open", "url": url}),
         json!({"id": 2, "op": "speed"}),
+        json!({"id": 3, "op": "save_check", "name": "the stock page",
+            "expect": [{"expect_text": "Counted stock"}]}),
     ]);
+    // A saved run holds the visit: it was a load.
+    let steps = &replies[3]["result"]["check"]["steps"];
+    // The open, the visit and what was expected.
+    assert_eq!(steps.as_array().map(Vec::len), Some(3), "{}", replies[3]);
+    assert_eq!(steps[1], json!({"open": "/"}), "{}", replies[3]);
     let first = &replies[2];
     assert_eq!(first["ok"], true, "{first}");
     let found = problems(first);
@@ -120,6 +131,7 @@ fn a_page_is_weighed_judged_and_compared_with_the_last_look() {
     // head.js and app.js: rare.js is only fetched ahead.
     assert_eq!(browser["by_kind"]["script"]["files"], 2, "{first}");
     assert_eq!(browser["by_kind"]["image"]["files"], 1, "{first}");
+    assert!(browser["by_kind"]["data"].is_null(), "{first}");
     let notes = first["result"]["notes"].to_string();
     assert!(
         notes.contains("1 lazy script") && notes.contains("1 lazy picture"),
