@@ -1,6 +1,7 @@
 # Fonts compiled into Ekyuma
 
-A build with screenshots carries these font files, whole, with the notices inside them.
+A build with screenshots carries these font files, whole, with the notices inside them. The two Noto
+faces are kept compressed and are the only ones not stored as they are.
 
 ## Liberation 2.1.5
 
@@ -114,3 +115,17 @@ DEALINGS IN THE FONT SOFTWARE.
 ## DejaVu
 
 Through the `dejavu` crate. Free licence, derived from Bitstream Vera: <https://dejavu-fonts.github.io/License.html>.
+
+## Noto Sans CJK SC (subset) and Noto Emoji
+
+Through the `zenith-fonts-fallback` crate, which records the upstream files and the subset commands.
+Under the SIL Open Font License 1.1, whose text is above. The copyright lines of the two faces
+carried:
+
+```text
+Copyright 2014-2021 Adobe (http://www.adobe.com/)
+Copyright 2013 Google LLC
+```
+
+The CJK face holds GB2312, the common Big5 characters, the first level of JIS X 0208, the Japanese
+kana and every Korean syllable.

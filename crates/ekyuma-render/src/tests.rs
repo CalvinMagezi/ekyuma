@@ -716,3 +716,46 @@ fn a_picture_that_cannot_be_had_is_named_by_its_alt_text() {
     let drawn = with_a_red_file("<body style='margin:0'><img src='red.png' alt='Map'>");
     assert!(!drawn.text[1].contains("Map"));
 }
+
+/// A cover that slides away, text that fades in: a browser has played both by the time anyone
+/// looks.
+#[test]
+fn a_page_is_drawn_as_it_stands_once_its_animations_are_over() {
+    let covered = "<style>body{margin:0}
+        .cover{position:fixed;inset:0;background:#000;animation:lift .45s ease 1s both}
+        @keyframes lift{to{transform:translateY(-100%);visibility:hidden}}
+        .box{width:100px;height:100px;background:#f00;opacity:0;animation:in .5s 2s forwards}
+        @keyframes in{to{opacity:1}}
+        .held{width:100px;height:100px;background:#00f;animation:go 1s paused both}
+        @keyframes go{from{margin-left:0}to{margin-left:300px}}</style>
+        <div class=box></div><div class=held></div><div class=cover></div>";
+    let s = shot(covered, small());
+    assert_eq!(at(&s, 50, 50), [255, 0, 0]);
+    assert_eq!(at(&s, 50, 150), [0, 0, 255], "a paused one has not moved");
+    assert_eq!(shot(covered, small()).png, s.png);
+
+    // One tied to scrolling has not begun on a page at its top, whatever it would end as.
+    let scrolled = "<style>body{margin:0}
+        div{width:100px;height:100px;background:#f00;animation:out linear both;
+            animation-timeline:scroll()}
+        @keyframes out{to{visibility:hidden}}</style><div></div>";
+    assert_eq!(at(&shot(scrolled, small()), 50, 50), [255, 0, 0]);
+}
+
+#[test]
+fn chinese_japanese_korean_and_emoji_are_drawn_and_not_boxed() {
+    let drawn = |text: &str| {
+        shot(
+            &format!("<body style='margin:0;font:40px sans-serif'>{text}"),
+            small(),
+        )
+        .png
+    };
+    let boxed = drawn("\u{25a1}");
+    for c in ["\u{4e2d}", "\u{3042}", "\u{d55c}", "\u{1f680}"] {
+        assert!(drawn(c) != boxed, "{c} is drawn as a box");
+        assert!(drawn(c) != drawn(""), "{c} is not drawn at all");
+    }
+    // A character the packed subset leaves out still says something is there.
+    assert_eq!(drawn("\u{2000b}"), boxed);
+}

@@ -84,7 +84,7 @@ impl<R: Resolve> Session<R> {
         let picture = self.picture()?;
         let (mut look, text) =
             ekyuma_render::measure(&picture.document, &picture.base_url, window, &mut |url| {
-                self.resource(url)
+                self.page_file(url)
             })
             .map_err(|e| match e {
                 ekyuma_render::RenderError::Size => ActError::BadSize,

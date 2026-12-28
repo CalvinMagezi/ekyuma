@@ -4,7 +4,13 @@ mod common;
 
 use common::{app, page, reference, session};
 use ekyuma_act::{ActError, Action, Profile};
+#[cfg(feature = "screenshot")]
+use ekyuma_act::{Session, ShotOptions};
+#[cfg(feature = "screenshot")]
+use ekyuma_connect::{Connector, FixedClock};
 use ekyuma_core::Secret;
+#[cfg(feature = "screenshot")]
+use ekyuma_net::{Door, Policy, StaticResolver};
 
 const CANARY: &str = "canary-9f2c-secret";
 
@@ -156,4 +162,37 @@ fn a_picture_copy_has_no_noscript_at_all() {
     let picture = s.picture().unwrap();
     let html = picture.document.outer_html(picture.document.root());
     assert!(!html.contains("noscript"), "{html}");
+}
+
+/// A run that has spent its budget cannot ask again, and the page it is still on keeps its look.
+#[cfg(feature = "screenshot")]
+#[test]
+fn a_refused_load_leaves_the_open_page_with_its_styles() {
+    let (port, log) = app(|req| match req.path.as_str() {
+        "/a.css" => {
+            let css = "body{background:#c00}";
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/css\r\nContent-Length: {}\r\n\r\n{css}",
+                css.len()
+            )
+        }
+        _ => page("<link rel=stylesheet href=/a.css><p>hello</p>"),
+    });
+    let base = format!("http://127.0.0.1:{port}");
+    let mut policy = Policy::listed().allow_private(&base).unwrap();
+    policy.max_requests = 2;
+    let mut s = Session::new(
+        Connector::new().unwrap(),
+        Door::new(policy, StaticResolver::new(), 0),
+        Box::new(FixedClock::at(0)),
+    );
+    s.open(&format!("{base}/")).unwrap();
+    let first = s.screenshot(ShotOptions::default()).unwrap();
+    assert_eq!(first.missing, 0);
+
+    assert!(s.open(&format!("{base}/next")).is_err());
+    let second = s.screenshot(ShotOptions::default()).unwrap();
+    assert_eq!(second.missing, 0);
+    assert!(second.png == first.png, "the page was drawn differently");
+    assert_eq!(log.lock().unwrap().len(), 2);
 }

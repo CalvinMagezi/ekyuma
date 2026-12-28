@@ -27,5 +27,7 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 | `parley` | `ekyuma-render` | Only to hand Blitz a font collection that does not scan the machine. |
 | `dejavu` | `ekyuma-render` | DejaVu Sans compiled in (free licence, Bitstream Vera derived), for the symbols and scripts Liberation lacks. |
 | `pdf-substitute-fonts` | `ekyuma-render` | The Liberation 2.1.5 fonts compiled in, so text takes the width it does in Arial, Times and Courier and a picture does not depend on the machine's fonts. A small crate of font files, pinned to exactly `1.2.0`; its advance widths were compared with a Linux distribution's copy and match. The fonts are under the SIL Open Font License 1.1 (`FONTS.md`). |
+| `zenith-fonts-fallback` | `ekyuma-render` | Noto subsets for Chinese, Japanese and Korean, and monochrome Noto Emoji, pinned to exactly `0.4.0`. A small, young crate of font files, taken because it is a subset of 6.5 MB where the whole families are several times that. SIL Open Font License 1.1 (`FONTS.md`). |
+| `miniz_oxide` | `ekyuma-render` | Packs those faces at build time and unpacks them for a page that needs them. Already in the tree under `png`. |
 | `png` | `ekyuma-render` | Writes the picture. |
 | `base64` | `ekyuma-render`, `ekyuma-tool` | Reads `data:` URLs and puts the PNG on the JSON line. |

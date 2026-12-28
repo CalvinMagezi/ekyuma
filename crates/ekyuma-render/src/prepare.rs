@@ -3,12 +3,12 @@
 
 use ekyuma_dom::Document;
 
-use crate::pictures;
 use crate::stand_ins::{self, HINT_STYLE, add_style};
+use crate::{fonts, pictures};
 
-/// A character none of the compiled-in fonts can draw: the scripts of South and East Asia and of
-/// Ethiopia, and newer emoji. The serif face has an empty shape for what it lacks, which would
-/// leave such text out of the picture altogether, so each one is drawn as a box.
+/// A character none of the compiled-in fonts can draw: the scripts of South Asia and of Ethiopia,
+/// and the rarer Chinese characters and emoji. The serif face has an empty shape for what it
+/// lacks, which would leave such text out of the picture altogether, so each one is drawn as a box.
 fn has_no_glyph(c: char) -> bool {
     matches!(
         u32::from(c),
@@ -27,7 +27,7 @@ fn has_no_glyph(c: char) -> bool {
             | 0x1F680..=0x1F6FF
             | 0x1F900..=0x1FAFF
             | 0x20000..=0x3FFFF
-    )
+    ) && !fonts::packed_draws(c)
 }
 
 const BOX: char = '\u{25a1}';

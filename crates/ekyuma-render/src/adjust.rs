@@ -102,7 +102,7 @@ pub(crate) fn adjust(doc: &mut HtmlDocument) {
             say_instead(doc, change.id, &words);
         }
     }
-    doc.resolve(0.0);
+    doc.resolve(crate::SETTLED);
 }
 
 /// `-webkit-line-clamp` is read and not acted on: cut the box off after that many lines.
