@@ -4,7 +4,7 @@
 mod common;
 
 use common::{app, page, reference, session};
-use ekyuma_act::{Action, Profile};
+use ekyuma_act::{ActError, Action, Profile};
 use ekyuma_core::Secret;
 
 fn css(body: &str) -> String {
@@ -93,6 +93,12 @@ fn an_old_reference_still_names_the_same_thing_after_something_is_hidden() {
         reference: reference(&snap, "button \"Filter\""),
     })
     .unwrap();
+    // It is still Alice's button, and as it is now out of view it takes insisting to press it.
+    let hidden = s.act(Action::Click {
+        reference: alice.clone(),
+    });
+    assert!(matches!(hidden, Err(ActError::Blocked(_))), "{hidden:?}");
+    s.set_force(true);
     s.act(Action::Click { reference: alice }).unwrap();
     assert_eq!(log.lock().unwrap().last().unwrap().path, "/alice");
 }

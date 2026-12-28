@@ -1,0 +1,13 @@
+<!doctype html><html lang="en"><title>What the platform offers</title>
+<h1>What the platform offers</h1>
+<script>
+const names = ['AbortController','Audio','AudioContext','Blob','BroadcastChannel','CSSStyleSheet','CompressionStream','CustomEvent','DOMMatrix','DOMParser','DataTransfer','DecompressionStream','DragEvent','ElementInternals','EventSource','File','FileReader','FontFace','FormData','Headers','Image','ImageData','IntersectionObserver','Intl','MediaRecorder','MediaSource','MessageChannel','MutationObserver','Notification','OffscreenCanvas','Path2D','PerformanceObserver','PointerEvent','ReadableStream','ResizeObserver','SharedWorker','SpeechSynthesisUtterance','TextDecoderStream','TouchEvent','TransformStream','URL','URLPattern','WebAssembly','WebSocket','Worker','WritableStream','XMLHttpRequest','XMLSerializer','XPathResult','createImageBitmap','indexedDB','caches','cancelIdleCallback','requestIdleCallback','reportError','scrollTo','scrollBy','alert','open','print','postMessage','getSelection','fetch','isSecureContext','speechSynthesis','visualViewport','trustedTypes','cookieStore','navigation','scheduler','screen','history','devicePixelRatio','innerWidth','opener','parent','top','frames','frameElement','crossOriginIsolated','locationbar','clientInformation','onpopstate','PromiseRejectionEvent','StorageEvent','HashChangeEvent','PopStateEvent','AnimationEvent','TransitionEvent','ClipboardEvent','ClipboardItem','MediaQueryList','NodeFilter','TreeWalker','Range','Selection','ShadowRoot','HTMLDialogElement','HTMLCanvasElement','SVGElement'];
+console.log('missing = ' + names.filter((n) => !(n in window)).join(' '));
+const nav = ['clipboard','geolocation','mediaDevices','serviceWorker','storage','share','sendBeacon','vibrate','permissions','credentials','locks','onLine','language','languages','userAgent','cookieEnabled','hardwareConcurrency','maxTouchPoints','wakeLock','connection'];
+console.log('navigator missing = ' + nav.filter((n) => !(n in navigator)).join(' '));
+const el = ['animate','scrollIntoView','showPopover','requestFullscreen','setPointerCapture','attachShadow','checkVisibility','getAnimations','computedStyleMap','scrollTo','replaceChildren','toggleAttribute','getBoundingClientRect','getClientRects','insertAdjacentElement'];
+const probe = document.createElement('div');
+console.log('element missing = ' + el.filter((n) => !(n in probe)).join(' '));
+const doc = ['createTreeWalker','createNodeIterator','createRange','execCommand','elementFromPoint','elementsFromPoint','startViewTransition','hasFocus','exitFullscreen','importNode','adoptNode','createDocumentFragment','createComment','evaluate'];
+console.log('document missing = ' + doc.filter((n) => !(n in document)).join(' '));
+</script>

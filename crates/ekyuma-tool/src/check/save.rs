@@ -311,6 +311,7 @@ pub(crate) fn save(
                 role,
                 at,
                 accept_dialogs,
+                force,
             } => {
                 let step = match pick(s, &screen, at) {
                     None => Err(format!(
@@ -342,6 +343,10 @@ pub(crate) fn save(
                 step.map(|mut step| {
                     if *accept_dialogs {
                         step["accept_dialogs"] = json!(true);
+                    }
+                    // A submit is not held back by how the control reads, and takes no `force`.
+                    if *force && !matches!(act, Act::Submit) {
+                        step["force"] = json!(true);
                     }
                     step
                 })

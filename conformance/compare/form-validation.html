@@ -1,0 +1,31 @@
+<!doctype html><html lang="en"><title>Form validation</title>
+<h1>Form validation</h1>
+<form id="required"><label>Full name <input name="n" required></label><button>Send name</button></form>
+<form id="email"><label>Email <input type="email" name="e" value="not-an-address"></label><button>Send email</button></form>
+<form id="pattern"><label>Code <input name="c" pattern="[0-9]{4}" value="ab"></label><button>Send code</button></form>
+<form id="range"><label>Amount <input type="number" name="a" min="1" max="10" value="50"></label><button>Send amount</button></form>
+<form id="pick"><label>Size <select name="s" required><option value="">Choose</option><option>Small</option></select></label><button>Send size</button></form>
+<form id="terms"><label><input type="checkbox" required> Accept terms</label><button>Send terms</button></form>
+<form id="skip" novalidate><label>Nickname <input name="k" required></label><button>Send anyway</button></form>
+<form id="formskip"><label>Other <input name="o" required></label><button formnovalidate>Save draft</button></form>
+<form id="script"><label>Asked <input name="q" required></label></form>
+<form id="always"><input type="range" name="r" required aria-label="Volume"><input type="color" name="k" required aria-label="Shade"><button>Send slider</button></form>
+<form id="odd"><label>Date <input type="date" name="d" value="2026-03-05" min="today" max="12/31/2030"></label><button>Send date</button></form>
+<form id="night"><label>Time <input type="time" name="t" value="23:00" min="22:00" max="06:00"></label><button>Send time</button></form>
+<form id="escaped"><label>Phone <input name="p" value="abc" pattern="\d{3}\-\d{4}"></label><button>Send phone</button></form>
+<form id="abroad"><label>Contact <input type="email" name="e" value="someone@bücher.example"></label><button>Send contact</button></form>
+<button id="ask">Submit by script</button> <button id="check">Check validity</button>
+<script>
+for (const f of document.forms) {
+  f.addEventListener('submit', (e) => { e.preventDefault(); console.log('submitted ' + f.id); });
+  f.addEventListener('invalid', (e) => console.log('invalid ' + f.id), true);
+}
+document.getElementById('ask').onclick = () => document.getElementById('script').requestSubmit();
+document.getElementById('check').onclick = () => {
+  for (const id of ['required', 'email', 'pattern', 'range', 'pick', 'terms']) {
+    const f = document.getElementById(id);
+    const c = f.elements[0];
+    console.log(id + ' valid=' + f.checkValidity() + ' missing=' + c.validity.valueMissing);
+  }
+};
+</script>

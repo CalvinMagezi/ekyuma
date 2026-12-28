@@ -1,0 +1,23 @@
+[
+ {"click": ["button", "Plain disabled"]},
+ {"click": ["button", "In a locked group"]},
+ {"fill": ["textbox", "Locked field"], "text": "x"},
+ {"click": ["button", "Marked disabled"]},
+ {"fill": ["textbox", "Fixed value"], "text": "x"},
+ {"fill": ["textbox", "Short"], "text": "abcdef"},
+ {"fill": ["spinbutton", "Count"], "text": "twelve"},
+ {"fill": ["textbox", "Day"], "text": "tomorrow"},
+ {"click": ["button", "Inside inert"]},
+ {"click": ["button", "No pointer"]},
+ {"click": ["button", "Gone by class"]},
+ {"click": ["button", "Invisible"]},
+ {"click": ["button", "Hidden one"]},
+ {"click": ["button", "Phone only"]},
+ {"click": ["button", "In a hidden box"]},
+ {"click": ["button", "Inside details"]},
+ {"click": ["button", "Confirm"]},
+ {"click": ["button", "Open dialog"]},
+ {"click": ["button", "Behind the dialog"]},
+ {"click": ["button", "Confirm"]},
+ {"click": ["button", "Behind the dialog"]}
+]

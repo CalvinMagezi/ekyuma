@@ -291,6 +291,7 @@ struct RawStep {
     status: Option<u16>,
     ignore: Option<Vec<String>>,
     timeout_ms: Option<u32>,
+    force: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -308,6 +309,8 @@ pub struct Check {
     pub steps: Vec<(Step, u32)>,
     /// The steps, counting from 0, whose pop-ups that ask are answered yes.
     pub accepting: Vec<usize>,
+    /// The steps, counting from 0, that act on a control Ekyuma reads as one a person could not use.
+    pub forced: Vec<usize>,
 }
 
 impl Check {
@@ -320,12 +323,14 @@ impl Check {
         let timeout = raw.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         let mut steps = Vec::new();
         let mut accepting = Vec::new();
+        let mut forced = Vec::new();
         for (i, value) in raw.steps.into_iter().enumerate() {
             let step = serde_json::from_value::<RawStep>(value)
                 .map_err(|e| e.to_string())
                 .and_then(|mut s| {
                     let wait = s.timeout_ms.take().unwrap_or(timeout).min(MAX_TIMEOUT_MS);
                     let accept = s.accept_dialogs.take() == Some(true);
+                    let force = s.force.take();
                     let step = step(s)?;
                     if accept {
                         let acts = matches!(
@@ -341,6 +346,23 @@ impl Check {
                             return Err("accept_dialogs goes with a step that acts".to_owned());
                         }
                         accepting.push(i);
+                    }
+                    if force.is_some() {
+                        let acts = matches!(
+                            step,
+                            Step::Click(_)
+                                | Step::Fill(..)
+                                | Step::FillSecret(..)
+                                | Step::Select(..)
+                                | Step::Set(..)
+                                | Step::Press(..)
+                        );
+                        if !acts {
+                            return Err("force does not go with this step".to_owned());
+                        }
+                    }
+                    if force == Some(true) {
+                        forced.push(i);
                     }
                     Ok((step, wait))
                 })
@@ -363,6 +385,7 @@ impl Check {
             max_requests: raw.max_requests,
             steps,
             accepting,
+            forced,
         })
     }
 

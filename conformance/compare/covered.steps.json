@@ -1,0 +1,5 @@
+[
+ {"click": ["button", "Checkout"]},
+ {"click": ["button", "Accept"]},
+ {"click": ["button", "Checkout"]}
+]

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use ekyuma_dom::{Document, NodeId};
+use ekyuma_dom::{Document, Held, NodeId, faults};
 use ekyuma_snapshot::{Value, is_disabled};
 
 /// A field's value. A secret is a place to look it up, not the value.
@@ -83,6 +83,43 @@ pub(crate) fn is_checked(doc: &Document, id: NodeId, typed: &HashMap<NodeId, Val
         Some(Value::Checked(b)) => *b,
         _ => doc.element(id).is_some_and(|e| e.has_attr("checked")),
     }
+}
+
+/// Why a browser would not send this form, or `None` when it would. For a page without running
+/// scripts: a running one judges its own form (`act.js`).
+pub(crate) fn held_back(
+    doc: &Document,
+    form: NodeId,
+    submitter: Option<NodeId>,
+    typed: &HashMap<NodeId, Value>,
+    files: &HashMap<NodeId, Vec<String>>,
+) -> Option<String> {
+    if doc.attr(form, "novalidate").is_some()
+        || submitter.is_some_and(|s| doc.attr(s, "formnovalidate").is_some())
+    {
+        return None;
+    }
+    let held = |id: NodeId| {
+        let mut held = Held {
+            files: files.get(&id).map_or(0, Vec::len),
+            ..Held::default()
+        };
+        match typed.get(&id) {
+            Some(Value::Text(v)) => held.value = Some(v.clone()),
+            Some(Value::Checked(c)) => held.checked = Some(*c),
+            Some(Value::Secret(_)) => held.secret = true,
+            None => {}
+        }
+        held
+    };
+    controls(doc, form).into_iter().find_map(|c| {
+        let fault = *faults(doc, c, &held)?.first()?;
+        let named = ["name", "id", "type"]
+            .iter()
+            .find_map(|a| doc.attr(c, a))
+            .unwrap_or("a field");
+        Some(format!("the form was not sent: \"{named}\": {fault}"))
+    })
 }
 
 /// The fields a submission carries. `secrets` says which controls were filled from a labelled secret.

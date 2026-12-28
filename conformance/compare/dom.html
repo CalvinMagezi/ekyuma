@@ -1,0 +1,42 @@
+<!doctype html><html lang="en"><title>Page tree</title>
+<h1>Page tree</h1>
+<div id="box" data-user-id="7" class="a b"><p>One <span style="display:none">hidden</span> two</p><p>Three</p></div>
+<div id="named">n</div>
+<template id="tpl"><li>row</li></template>
+<ul id="list"></ul>
+<div id="shape"><pre>l1
+  l2</pre><details><summary>Sum</summary>loose words</details></div>
+<p id="edit" contenteditable="true" aria-label="Editor" role="textbox">old</p>
+<script>
+const t = (name, f) => { try { console.log(name + ' = ' + f()); } catch (e) { console.log(name + ' threw ' + e.constructor.name); } };
+const box = document.getElementById('box');
+t('dataset', () => box.dataset.userId);
+t('classList', () => { box.classList.toggle('a'); return box.className; });
+t('textContent', () => box.textContent);
+t('innerText', () => box.innerText);
+t('innerText shape', () => JSON.stringify(document.getElementById('shape').innerText));
+t('innerText deep', () => { let at = document.createElement('div'); document.body.append(at); const top = at; for (let i = 0; i < 400; i++) { const d = document.createElement('div'); at.append(d); at = d; } at.textContent = 'deep'; const said = top.innerText; top.remove(); return said; });
+t('outerHTML', () => box.querySelector('p:last-child').outerHTML);
+t('closest', () => box.querySelector('span').closest('div[data-user-id]').id);
+t('matches', () => box.matches('#box:has(span)'));
+t('scope', () => box.querySelectorAll(':scope > p').length);
+t('template', () => { document.getElementById('list').append(document.getElementById('tpl').content.cloneNode(true)); return document.querySelectorAll('#list li').length; });
+t('insertAdjacentHTML', () => { document.getElementById('list').insertAdjacentHTML('beforeend', '<li>two</li>'); return document.getElementById('list').children.length; });
+t('range text', () => { const r = document.createRange(); r.selectNodeContents(box.lastElementChild); return r.toString(); });
+t('selection', () => { const s = getSelection(); s.selectAllChildren(box.lastElementChild); return s.toString(); });
+t('serializer', () => new XMLSerializer().serializeToString(box.lastElementChild));
+t('domparser', () => new DOMParser().parseFromString('<b>x</b>', 'text/html').body.textContent);
+t('origin', () => window.origin === location.origin);
+t('named access', () => typeof named);
+t('computed color', () => getComputedStyle(box).color);
+t('computed display', () => getComputedStyle(box.querySelector('span')).display);
+t('offsetWidth', () => box.offsetWidth > 0);
+t('rect', () => box.getBoundingClientRect().height > 0);
+t('matchMedia', () => matchMedia('(min-width: 600px)').matches);
+t('css supports', () => CSS.supports('display', 'grid'));
+t('elementFromPoint', () => { const r = box.getBoundingClientRect(); return !!document.elementFromPoint(r.x + 2, r.y + 2); });
+t('activeElement', () => { const b = document.createElement('input'); document.body.append(b); b.focus(); const is = document.activeElement === b; b.remove(); return is; });
+t('isConnected', () => box.isConnected);
+t('compare position', () => box.compareDocumentPosition(document.getElementById('list')));
+document.getElementById('edit').addEventListener('input', (e) => console.log('edit is ' + e.target.textContent));
+</script>

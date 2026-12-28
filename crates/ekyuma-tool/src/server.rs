@@ -126,6 +126,7 @@ pub(crate) fn act_error(id: &Value, e: &ActError) -> String {
         ActError::NotApplicable(_) => "not_applicable".to_owned(),
         ActError::Unsupported(_) => "unsupported".to_owned(),
         ActError::Disabled => "disabled".to_owned(),
+        ActError::Blocked(_) => "blocked".to_owned(),
         ActError::BadValue(_) => "bad_value".to_owned(),
         ActError::UnknownProfile => "unknown_profile".to_owned(),
         ActError::UnknownSecret => "unknown_secret".to_owned(),
@@ -503,6 +504,16 @@ fn events_from(s: &Live, since: usize) -> Vec<Value> {
         .collect()
 }
 
+/// What has gone wrong since the page now shown was asked for.
+fn since_arrival(s: &Live) -> Problems {
+    let events = s.events().events();
+    let from = events
+        .iter()
+        .rposition(|e| matches!(e, ekyuma_core::Event::Navigate { .. }))
+        .unwrap_or(0);
+    Problems::read(&events[from..])
+}
+
 fn handle(
     session: &mut Option<Live>,
     kept: &mut Kept,
@@ -643,26 +654,43 @@ fn handle(
         Op::Act {
             action,
             accept_dialogs,
+            force,
         } => {
             let action = action.into();
             // Read before it is done: afterwards the page it was done on may be gone.
-            let entry = Journal::before(s, &action, accept_dialogs);
+            let entry = Journal::before(s, &action, accept_dialogs, force);
             s.set_accept_dialogs(accept_dialogs);
+            s.set_force(force);
+            let from = s.events().events().len();
             let done = s.act(action);
             s.set_accept_dialogs(false);
+            s.set_force(false);
             if reached(&done) {
                 kept.journal.push(began, entry);
             }
             match done {
                 Ok(o) => {
-                    let result = with_dialogs(s, outcome(&o));
+                    let mut result = with_dialogs(s, outcome(&o));
+                    // A form a browser would not send looks like a click that did nothing.
+                    let held: Vec<Value> = events_from(s, from)
+                        .into_iter()
+                        .filter(|e| e["level"] == "held")
+                        .map(|mut e| e["text"].take())
+                        .collect();
+                    if !held.is_empty() {
+                        result["not_sent"] = json!(held);
+                    }
                     ok(id, with_usage(s, result))
                 }
                 Err(e) => {
                     // A pop-up can be why it failed, so the failure carries it.
                     let mut reply: Value =
                         serde_json::from_str(&act_error(id, &e)).unwrap_or_default();
-                    let error = with_dialogs(s, reply["error"].take());
+                    let mut error = with_dialogs(s, reply["error"].take());
+                    let why = since_arrival(s).may_be_ekyuma;
+                    if !why.is_empty() {
+                        error["may_be_ekyuma"] = scrubbed(s, json!(why));
+                    }
                     reply["error"] = error;
                     reply.to_string()
                 }

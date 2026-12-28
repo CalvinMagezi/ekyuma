@@ -78,6 +78,15 @@ reads an image's `alt`, an `aria-label`, a button's value and the hint in an emp
 | `{"expect_no_problems": true}` | `ignore`: a list of parts of errors or addresses to let pass |
 | `{"expect_accessible": true}` | `ignore`: a list of rule names, or parts of the elements, to let pass |
 
+### When Ekyuma may be the one that is wrong
+
+A step that acts fails when a person could not use the control: hidden by the page's styles, inert,
+behind a modal dialog, or set to take no clicks. Ekyuma judges this without a browser's drawing, so
+when you have looked and the control is usable, add `"force": true` to that step.
+
+A report says `may be Ekyuma's own limit` when the page asked for something this engine does not have.
+Check such a failure in another browser before you change the app.
+
 ### Accessibility
 
 `expect_accessible` judges the page as it is at that moment, so put it after a step that waits for the

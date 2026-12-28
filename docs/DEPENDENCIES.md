@@ -14,6 +14,7 @@ it is allowed. A new one needs a line in the same pull request. `cargo audit` ru
 | `httparse` | `ekyuma-connect` | Parses the HTTP/1.1 response head. It does not read or write a socket. |
 | `rcgen` (dev only) | `ekyuma-connect` tests | Makes a throwaway authority and certificate for the TLS tests. |
 | `html5ever` | `ekyuma-dom` | The HTML parsing algorithm from the standard, as browsers run it. Used through its tree-builder interface into our own arena. Its cost grows faster than nesting depth, so `ekyuma-dom` refuses pages nested over 2,000 deep before parsing. |
+| `regress` | `ekyuma-dom` | Runs an input's `pattern` as a browser would, as a JavaScript regular expression. Already in the tree under `boa_engine`. |
 | `encoding_rs` | `ekyuma-dom` | Character set decoding from the Encoding Standard. |
 | `serde`, `serde_json` | `ekyuma-tool`, `ekyuma-render` | The line protocol between HQ and a lane: one JSON object per line. Typed requests, so a malformed line is a refusal, not a guess. A look at a page's layout travels on it, and may be handed back from an earlier run. |
 | `nix` (Linux and Android only) | `ekyuma-fork` | `fork`, to branch a lane, and the safe calls to wait for a branch, end it and cut its stdin and stdout off. |
