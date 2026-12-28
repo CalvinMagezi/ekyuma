@@ -1,4 +1,4 @@
-use std::cell::{Ref, RefCell};
+use std::cell::{Cell, Ref, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
@@ -18,6 +18,7 @@ use crate::form::{self, FieldValue};
 use crate::profile::Profile;
 use crate::upload::{MAX_UPLOAD_BYTES, Upload};
 use uploads::Part;
+pub use window::{MAX_WIDTHS, Window};
 
 /// What an agent can ask for. Things are named by snapshot references, secrets by profile and label.
 #[derive(Debug, Clone, PartialEq)]
@@ -256,6 +257,7 @@ mod sign_in;
 #[cfg(feature = "screenshot")]
 mod styles;
 mod uploads;
+mod window;
 mod workers;
 pub use account::{Account, Line};
 use downloads::Downloads;
@@ -332,6 +334,11 @@ pub struct Session<R: Resolve> {
     /// The stylesheets of the open page.
     #[cfg(feature = "screenshot")]
     sheets: styles::Sheets,
+    /// Shared with the running page's way of measuring itself.
+    window: Rc<Cell<Window>>,
+    /// The last looks asked for, to compare a later one with.
+    #[cfg(feature = "screenshot")]
+    kept_looks: Vec<ekyuma_render::Look>,
 }
 
 /// What a run has put on its connection.
@@ -383,6 +390,9 @@ impl<R: Resolve> Session<R> {
             secret_gen: 0,
             #[cfg(feature = "screenshot")]
             sheets: Default::default(),
+            window: Rc::default(),
+            #[cfg(feature = "screenshot")]
+            kept_looks: Vec::new(),
         }
     }
 

@@ -1,11 +1,12 @@
 use crate::branches::{self, Branches, Forked, ToTrunk};
+use crate::layout;
 use crate::supervise::time_for_branch;
 use crate::tape::{Names, TapeFile};
 use std::io::{BufRead, Write};
 use std::time::Duration;
 
 use ekyuma_act::{
-    ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError,
+    ActError, DownloadInfo, DownloadLimits, Outcome, Profile, Session, Upload, UploadError, Window,
 };
 use ekyuma_connect::{Clock, Connector, FetchError, MonotonicClock, SteppedClock, SystemResolver};
 use ekyuma_core::{Problems, Secret};
@@ -109,7 +110,7 @@ fn usage(s: &Live) -> Value {
     })
 }
 
-fn act_error(id: &Value, e: &ActError) -> String {
+pub(crate) fn act_error(id: &Value, e: &ActError) -> String {
     let code = match e {
         ActError::NoPage => "no_page".to_owned(),
         ActError::Ref(ekyuma_act::RefError::Stale) => "ref_stale".to_owned(),
@@ -514,6 +515,7 @@ fn handle(
         policy,
         profiles,
         files,
+        window,
     } = op
     {
         let scripts = policy.scripts;
@@ -545,6 +547,11 @@ fn handle(
             Err(LaneError::Act(e)) => return act_error(id, &e),
             Err(LaneError::Profile(m)) => return err(id, "bad_profile", &m),
         };
+        if let Some(w) = window
+            && let Err(e) = s.set_window(window_of(w.width, w.height))
+        {
+            return act_error(id, &e);
+        }
         if let Some(d) = downloads {
             s.allow_downloads(DownloadLimits::new(d.max_bytes, d.max_files));
         }
@@ -664,6 +671,18 @@ fn handle(
             full_page,
         } => screenshot(s, id, width, height, full_page),
         Op::Pdf { width } => pdf(s, id, width),
+        Op::Window { width, height } => match s.set_window(window_of(width, height)) {
+            Ok(()) => ok(
+                id,
+                with_usage(
+                    s,
+                    json!({ "width": s.window().width, "height": s.window().height }),
+                ),
+            ),
+            Err(e) => act_error(id, &e),
+        },
+        Op::Layout { widths, data } => layout::look(s, id, widths, data),
+        Op::LayoutDiff { before, data } => layout::diff(s, id, before, data),
         Op::Network { network } => match Network::from_name(&network) {
             Some(n) => match s.set_network(n) {
                 Ok(()) => {
@@ -722,6 +741,14 @@ fn handle(
     }
 }
 
+fn window_of(width: u32, height: Option<u32>) -> Window {
+    let usual = Window::of_width(width);
+    Window {
+        width,
+        height: height.unwrap_or(usual.height),
+    }
+}
+
 #[cfg(feature = "screenshot")]
 fn screenshot(
     s: &mut Live,
@@ -732,10 +759,10 @@ fn screenshot(
 ) -> String {
     use base64::Engine as _;
 
-    let defaults = ekyuma_act::ShotOptions::default();
+    let window = s.window();
     let options = ekyuma_act::ShotOptions {
-        width: width.unwrap_or(defaults.width),
-        height: height.unwrap_or(defaults.height),
+        width: width.unwrap_or(window.width),
+        height: height.unwrap_or(window.height),
         full_page,
     };
     match s.screenshot(options) {
