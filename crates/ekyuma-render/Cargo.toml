@@ -12,16 +12,16 @@ workspace = true
 [dependencies]
 # Blitz is pinned to beta.6: beta.8 needs a newer `icu_normalizer` than Boa allows.
 # See docs/techdebt/screenshot-limits.md.
-anyrender = "0.15"
-anyrender_vello_cpu = "0.19"
-base64 = "0.22"
+anyrender = "0.16"
+anyrender_vello_cpu = "0.20"
+base64 = "0.23"
 blitz-dom = { version = "=0.3.0-beta.6", default-features = false, features = ["floats", "svg", "text-transform-icu", "woff"] }
 blitz-html = { version = "=0.3.0-beta.6", default-features = false }
 blitz-paint = { version = "=0.3.0-beta.6", default-features = false, features = ["svg"] }
 blitz-traits = { version = "=0.3.0-beta.6", default-features = false }
 dejavu = "2.37"
 ekyuma-dom = { path = "../ekyuma-dom" }
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 parley = { version = "0.13", default-features = false, features = ["std"] }
 pdf-substitute-fonts = "=1.2.0"
 png = "0.18"
@@ -35,7 +35,7 @@ url = "2"
 zenith-fonts-fallback = { version = "=0.4.0", default-features = false }
 
 [build-dependencies]
-miniz_oxide = "0.8"
+miniz_oxide = "0.9"
 zenith-fonts-fallback = "=0.4.0"
 
 [dev-dependencies]
