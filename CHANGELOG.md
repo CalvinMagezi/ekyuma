@@ -4,6 +4,22 @@ One section per released version, newest first, headed `## X.Y.Z`. The section f
 `Cargo.toml` becomes the release notes (`scripts/ci/release-notes.sh`). A version with no notes is
 refused by CI. While the workspace version is 0.0.0 nothing is released.
 
+## 0.1.16
+
+Agents can write in the boxes that chat, mail and post composers use, and more pages draw as they should.
+
+Writing:
+
+- `act` `fill` now works in `contenteditable` boxes, including those built on ProseMirror, TipTap, Lexical, Slate and Quill. The page hears the same kind of input events as in a browser.
+- Snapshots list such a box as a `textbox` with its text as the value. An editable heading, cell or list item keeps its role and gains the state `editable`.
+- Secrets still cannot be typed into these boxes. What they do not do yet is in `docs/techdebt/editable-limits.md`.
+
+Screenshots:
+
+- A page with an intro animation no longer comes out black.
+- A page keeps its styles after a run has spent its time or request budget.
+- Chinese, Japanese, Korean and emoji text draws. The program grows by about 5 MB.
+
 ## 0.1.15
 
 A web app can be tested from a file, with a reason when it fails, and Ekyuma can say what a change broke and why a page is slow.
