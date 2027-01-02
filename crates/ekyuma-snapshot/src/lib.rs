@@ -19,7 +19,7 @@ pub use build::{Overrides, Styled, Value, is_placed, is_shown, snapshot};
 pub use diff::{Diff, diff};
 pub use render::{View, full, render, view};
 pub use text::shown_text;
-pub use widgets::is_disabled;
+pub use widgets::{is_disabled, is_editable};
 
 use std::collections::HashMap;
 

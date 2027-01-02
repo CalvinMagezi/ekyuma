@@ -342,6 +342,16 @@ fn visit(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     match tag {
+        // A box the page lets a person write in: a chat, mail or post composer.
+        _ if widgets::is_editing_host(cx.doc, id)
+            && !(tag == "a" && e.has_attr("href"))
+            && matches!(
+                widgets::widget_role(e),
+                None | Some("textbox" | "searchbox" | "combobox")
+            ) =>
+        {
+            out.push(editor(cx, id, e, path, depth, seen));
+        }
         _ if widgets::widget_role(e).is_some()
             && !matches!(tag, "button" | "input" | "textarea" | "select")
             && !(tag == "a" && e.has_attr("href")) =>
@@ -590,6 +600,45 @@ fn custom(
         walk_children(cx, id, &here, depth + 1, &mut n.children);
         merge_text(&mut n.children, cx.overrides.whole);
         drop_breaks(&mut n.children);
+    }
+    if n.name.is_empty() && n.value.is_none() {
+        n.hint = names::hint(e);
+    }
+    n
+}
+
+/// An editable box. It is named by what the page calls it and never by what is written in it,
+/// which is its value. A long or rich text is listed under it part by part, so it can be read.
+fn editor(
+    cx: &mut Ctx,
+    id: NodeId,
+    e: &Element,
+    path: &str,
+    depth: usize,
+    seen: &mut HashMap<String, usize>,
+) -> SnapNode {
+    let whole = cx.overrides.whole;
+    let given = names::given(cx, e);
+    let name = given.clone().unwrap_or_else(|| {
+        ["aria-placeholder", "data-placeholder", "title"]
+            .iter()
+            .find_map(|a| e.attr(a).map(collapse).filter(|v| !v.is_empty()))
+            .map(|v| clip(whole, v))
+            .unwrap_or_default()
+    });
+    // A placeholder goes when the box is written in, so it is no part of the reference.
+    let (r, here) = make_ref(cx, id, path, seen, e, given.as_deref().unwrap_or_default());
+    let mut n = SnapNode::new(widgets::widget_role(e).unwrap_or("textbox"), name);
+    n.reference = Some(r);
+    n.hidden = cx.unseen(id);
+    widgets::states(e, &mut n, whole);
+    if widgets::holds_controls(cx, id) || !widgets::reads_as_one(cx, id, true) {
+        walk_children(cx, id, &here, depth + 1, &mut n.children);
+        merge_text(&mut n.children, whole);
+        drop_breaks(&mut n.children);
+    } else {
+        let shown = names::words(cx, id, false);
+        n.value = (!shown.is_empty()).then_some(shown);
     }
     if n.name.is_empty() && n.value.is_none() {
         n.hint = names::hint(e);

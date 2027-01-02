@@ -111,6 +111,7 @@
   const boundary = (node, offset) => node.childNodes[offset] || following(node);
   const textual = (node) => node.nodeType === 3 || node.nodeType === 8;
   const nowhere = () => new g.DOMRect();
+  const boxRect = Element.prototype.getBoundingClientRect;
   class Range {
     constructor() { this.startContainer = this.endContainer = document; this.startOffset = this.endOffset = 0; }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
@@ -147,6 +148,40 @@
     }
     cloneRange() { const r = new Range(); r.startContainer = this.startContainer; r.startOffset = this.startOffset; r.endContainer = this.endContainer; r.endOffset = this.endOffset; return r; }
     detach() {}
+    // A copy of what is between the ends: the elements cut through are copied without what lies
+    // outside. Editors read this to find where in their own text the caret stands.
+    cloneContents() {
+      this.#settle();
+      const whole = document.createDocumentFragment();
+      // Still to be copied, each with the part of the copy it goes in.
+      const todo = [[this.startContainer, this.startOffset, this.endContainer, this.endOffset, whole]];
+      while (todo.length) {
+        const [a, i, b, j, into] = todo.pop();
+        if (a === b && textual(a)) {
+          const cut = a.cloneNode(false);
+          cut.data = a.data.slice(i, j);
+          into.appendChild(cut);
+          continue;
+        }
+        const up = new Set(chain(b));
+        const common = chain(a).find((n) => up.has(n));
+        const below = (n) => { let c = n; while (c.parentNode !== common) c = c.parentNode; return c; };
+        const first = a === common ? null : below(a);
+        const last = b === common ? null : below(b);
+        const from = first ? indexOf(first) + 1 : i;
+        const to = last ? indexOf(last) : j;
+        const part = (node, x, n, y, m) => {
+          const copy = node.cloneNode(false);
+          into.appendChild(copy);
+          if (textual(node)) copy.data = node.data.slice(x === node ? n : 0, y === node ? m : node.data.length);
+          else todo.push([x, n, y, m, copy]);
+        };
+        if (first) part(first, a, i, first, lengthOf(first));
+        for (let k = from; k < to; k++) into.appendChild(common.childNodes[k].cloneNode(true));
+        if (last) part(last, last, 0, b, j);
+      }
+      return whole;
+    }
     // One walk in document order, from the node the range starts at to the one it stops before.
     toString() {
       this.#settle();
@@ -175,7 +210,9 @@
     }
     getBoundingClientRect() {
       const node = this.startContainer.nodeType === 1 ? this.startContainer : this.startContainer.parentNode;
-      return node && node.nodeType === 1 ? node.getBoundingClientRect() : nowhere();
+      // The engine's own measure: an editor lends an element its range's rectangle for a moment,
+      // to scroll to the caret, and asking the element then would ask the range again for ever.
+      return node && node.nodeType === 1 ? Reflect.apply(boxRect, node, []) : nowhere();
     }
     getClientRects() { return [this.getBoundingClientRect()]; }
     createContextualFragment(html) {

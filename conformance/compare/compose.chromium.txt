@@ -1,0 +1,31 @@
+log selectable true false false
+> fill textbox "Note": done
+log note beforeinput insertText "new text" true 1
+log note input insertText "new text" ["<p>new text</p>","new text"]
+> fill textbox "Note": done
+log note beforeinput insertText "first\nsecond\n\nfourth" true 1
+log note input insertText "first" ["<p>first</p><p>second</p><p><br></p><p>fourth</p>","firstsecondfourth"]
+log note input insertText null ["<p>first</p><p>second</p><p><br></p><p>fourth</p>","firstsecondfourth"]
+log note input insertText "second" ["<p>first</p><p>second</p><p><br></p><p>fourth</p>","firstsecondfourth"]
+log note input insertText null ["<p>first</p><p>second</p><p><br></p><p>fourth</p>","firstsecondfourth"]
+log note input insertText null ["<p>first</p><p>second</p><p><br></p><p>fourth</p>","firstsecondfourth"]
+log note input insertText "fourth" ["<p>first</p><p>second</p><p><br></p><p>fourth</p>","firstsecondfourth"]
+> fill textbox "Note": done
+log note beforeinput deleteContentForward null true 1
+log note input deleteContentForward null ["<p><br></p>",""]
+> fill textbox "Message": done
+log message beforeinput insertText "hello there" true 0
+log message input insertText "hello there" ["hello there","hello there"]
+> press textbox "Message": done
+log sent "hello there"
+> fill textbox "Reply": done
+log body beforeinput insertText "a reply" true 1
+log body input insertText "a reply" ["a reply","a reply"]
+> press textbox "Reply": done
+log body beforeinput insertParagraph null true 1
+log body input insertParagraph null ["a reply<div><br></div>","a reply"]
+> fill textbox "Kept": done
+log own beforeinput insertText "mine" true 1
+log own has [mine]
+> fill textbox "Held": refused
+> see "as it was": yes

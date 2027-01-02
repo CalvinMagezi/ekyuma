@@ -42,6 +42,7 @@ use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
 const ACT: &str = include_str!("act.js");
+const EDITABLE: &str = include_str!("editable.js");
 const ELEMENTS: &str = include_str!("elements.js");
 const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
@@ -652,6 +653,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(REACH)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(EDITABLE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TAGS)))
@@ -1134,6 +1136,26 @@ impl ScriptRuntime {
         self.eval(&format!("__ek.focusField({})", id.0));
         self.pump(net);
         self.take_report()
+    }
+
+    /// Select all that an editable box holds, ahead of typing over it. The page hears of the
+    /// selection when its timers next run.
+    pub fn select_editable(&mut self, id: NodeId, net: &mut dyn Net) -> Report {
+        self.eval(&format!("__ek.selectEditable({})", id.0));
+        self.pump(net);
+        self.take_report()
+    }
+
+    /// Type `text` over what an editable box holds. Returns whether the box was still there.
+    pub fn type_editable(&mut self, id: NodeId, text: &str, net: &mut dyn Net) -> (bool, Report) {
+        let v = self.eval(&format!(
+            "__ek.typeEditable({}, {})",
+            id.0,
+            js_string_literal(text)
+        ));
+        self.pump(net);
+        let typed = v.is_some_and(|v| v.to_boolean());
+        (typed, self.take_report())
     }
 
     /// Press a key on a node. Returns whether the page dealt with it; the caller does the key's

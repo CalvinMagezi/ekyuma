@@ -224,6 +224,7 @@ mod account;
 mod branch;
 pub use branch::Allowance;
 mod downloads;
+mod editable;
 /// A list of changes cut at a line within the budget. What changed in place comes first then,
 /// since a fresh look would not say that it had changed.
 fn cut(text: &str, max_chars: usize) -> String {
@@ -766,6 +767,10 @@ impl<R: Resolve> Session<R> {
             Action::Fill { reference, text } => {
                 let id = self.resolve(reference)?;
                 self.require_reach(id, false)?;
+                if self.is_editable(id)? {
+                    self.log_action("fill", reference);
+                    return self.fill_editable(id, text);
+                }
                 self.require_text_field(id)?;
                 self.require_shape(id, text)?;
                 self.log_action("fill", reference);
@@ -920,6 +925,11 @@ impl<R: Resolve> Session<R> {
 
     fn resolve(&mut self, reference: &str) -> Result<NodeId, ActError> {
         self.build(false)?.resolve(reference).map_err(ActError::Ref)
+    }
+
+    fn is_editable(&self, id: NodeId) -> Result<bool, ActError> {
+        let doc = &self.page.as_ref().ok_or(ActError::NoPage)?.document;
+        Ok(ekyuma_snapshot::is_editable(doc, id))
     }
 
     fn require_text_field(&self, id: NodeId) -> Result<(), ActError> {

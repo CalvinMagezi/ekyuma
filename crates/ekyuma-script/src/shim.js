@@ -275,7 +275,15 @@ class EventTarget {
     constructor(type, init) { super(type, init); this.key = (init && init.key) || ''; this.code = (init && init.code) || ''; }
   }
   class InputEvent extends UIEvent {
-    constructor(type, init) { super(type, init); this.data = (init && init.data) || null; }
+    constructor(type, init) {
+      super(type, init);
+      this.data = init && init.data !== undefined && init.data !== null ? String(init.data) : null;
+      this.inputType = String((init && init.inputType) || '');
+      this.isComposing = !!(init && init.isComposing);
+      this.__ranges = (init && init.targetRanges) || [];
+    }
+    // Editors ask whether this is here before they listen for `beforeinput` at all.
+    getTargetRanges() { return this.__ranges.slice(); }
   }
 
   const proto = { 1: null, 3: null, 8: null, 9: null, 10: null };
@@ -1472,7 +1480,16 @@ class EventTarget {
     def(E, 'isSameNode', { value(o) { return this === o; } });
     def(E, 'isEqualNode', { value(o) { return !!o && this.nodeType === o.nodeType && this.nodeType === 1 ? this.outerHTML === o.outerHTML : this === o || (!!o && this.nodeValue === o.nodeValue && this.nodeType === o.nodeType); } });
     def(E, 'contentEditable', { get() { return this.getAttribute('contenteditable') || 'inherit'; }, set(v) { this.setAttribute('contenteditable', String(v)); } });
-    def(E, 'isContentEditable', { get() { const v = this.getAttribute('contenteditable'); return v === '' || v === 'true'; } });
+    def(E, 'isContentEditable', { get() {
+      for (let n = this; n && n.nodeType === 1; n = n.parentNode) {
+        const v = n.getAttribute('contenteditable');
+        if (v === null) continue;
+        const said = v.toLowerCase();
+        if (said === '' || said === 'true' || said === 'plaintext-only') return true;
+        if (said === 'false') return false;
+      }
+      return false;
+    } });
     def(E, 'draggable', { get() { return this.getAttribute('draggable') === 'true'; }, set(v) { this.setAttribute('draggable', v ? 'true' : 'false'); } });
     def(E, 'slot', { get() { return this.getAttribute('slot') || ''; }, set(v) { this.setAttribute('slot', String(v)); } });
     def(E, 'prefix', { get() { return null; } });

@@ -1,0 +1,12 @@
+[
+  { "fill": ["textbox", "Note"], "text": "new text" },
+  { "fill": ["textbox", "Note"], "text": "first\nsecond\n\nfourth" },
+  { "fill": ["textbox", "Note"], "text": "" },
+  { "fill": ["textbox", "Message"], "text": "hello there" },
+  { "press": ["textbox", "Message"], "key": "Enter" },
+  { "fill": ["textbox", "Reply"], "text": "a reply" },
+  { "press": ["textbox", "Reply"], "key": "Enter" },
+  { "fill": ["textbox", "Kept"], "text": "mine" },
+  { "fill": ["textbox", "Held"], "text": "changed" },
+  { "see": "as it was" }
+]
