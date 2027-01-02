@@ -15,5 +15,5 @@ unsafe_code = "deny"
 all = { level = "deny", priority = -1 }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-nix = { version = "0.31", default-features = false, features = ["process", "signal", "fs"] }
+nix = { version = "0.32", default-features = false, features = ["process", "signal", "fs"] }
 rustix = { version = "1", default-features = false, features = ["std", "process"] }
