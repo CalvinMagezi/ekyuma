@@ -10,7 +10,7 @@
 set -euo pipefail
 export LC_ALL=C
 
-ok_re='^([0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$|^noreply@github\.com$|^noreply@anthropic\.com$'
+ok_re='^([0-9]+\+)?[A-Za-z0-9-]+(\[bot\])?@users\.noreply\.github\.com$|^noreply@github\.com$|^noreply@anthropic\.com$'
 
 if [ "${1:-}" = "--all" ]; then
     range="--all"
