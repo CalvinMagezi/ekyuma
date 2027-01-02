@@ -42,6 +42,7 @@ use url::Url;
 
 const SHIM: &str = include_str!("shim.js");
 const ACT: &str = include_str!("act.js");
+const EDITABLE: &str = include_str!("editable.js");
 const ELEMENTS: &str = include_str!("elements.js");
 const TREE: &str = include_str!("tree.js");
 const STREAMS: &str = include_str!("streams.js");
@@ -536,6 +537,19 @@ pub struct ScriptRuntime {
 
 /// A key name as a JavaScript string. Every character is written as an escape, so nothing in it
 /// can end the string.
+/// What came of typing into an editable box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typed {
+    /// Typed, or the page did the edit itself.
+    Done,
+    /// The page took the box away, or stopped it being editable.
+    Gone,
+    /// The cursor is in something else now.
+    FocusMoved,
+    /// The page made the engine's own script fail.
+    Broke,
+}
+
 fn js_string_literal(s: &str) -> String {
     let body: String = s.encode_utf16().map(|u| format!("\\u{u:04x}")).collect();
     format!("'{body}'")
@@ -652,6 +666,7 @@ impl ScriptRuntime {
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CSSOM)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(ACT)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(REACH)))
+                    .and_then(|_| rt.ctx.eval(Source::from_bytes(EDITABLE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CLONE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(CACHE)))
                     .and_then(|_| rt.ctx.eval(Source::from_bytes(TAGS)))
@@ -1134,6 +1149,36 @@ impl ScriptRuntime {
         self.eval(&format!("__ek.focusField({})", id.0));
         self.pump(net);
         self.take_report()
+    }
+
+    /// Select all that an editable box holds, ahead of typing over it. The page hears of the
+    /// selection when its timers next run.
+    pub fn select_editable(&mut self, id: NodeId, net: &mut dyn Net) -> Report {
+        self.eval(&format!("__ek.selectEditable({})", id.0));
+        self.pump(net);
+        self.take_report()
+    }
+
+    /// Type `text` over what an editable box holds.
+    pub fn type_editable(&mut self, id: NodeId, text: &str, net: &mut dyn Net) -> (Typed, Report) {
+        // Split here: the engine's splitting of a long string takes time with the square of it,
+        // and a page can put its own `split` in the way.
+        let unix = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<String> = unix.split('\n').map(js_string_literal).collect();
+        let v = self.eval(&format!(
+            "__ek.typeEditable({}, {}, [{}])",
+            id.0,
+            js_string_literal(text),
+            lines.join(",")
+        ));
+        self.pump(net);
+        let typed = match v.and_then(|v| v.as_number()) {
+            Some(0.0) => Typed::Done,
+            Some(1.0) => Typed::Gone,
+            Some(2.0) => Typed::FocusMoved,
+            _ => Typed::Broke,
+        };
+        (typed, self.take_report())
     }
 
     /// Press a key on a node. Returns whether the page dealt with it; the caller does the key's

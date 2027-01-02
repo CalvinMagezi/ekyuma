@@ -28,6 +28,7 @@ log elementFromPoint = true
 log activeElement = true
 log isConnected = true
 log compare position = 4
-> fill textbox "Editor": refused
+> fill textbox "Editor": done
+log edit is new
 > see "hidden": no
 > see "Three": yes

@@ -1,0 +1,34 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Composing</title>
+<body>
+<div id="note" contenteditable="true" role="textbox" aria-label="Note"><p>old <b>words</b></p></div>
+<div id="message" contenteditable="plaintext-only" role="textbox" aria-label="Message"></div>
+<form id="reply"><div id="body" contenteditable role="textbox" aria-label="Reply"><span contenteditable="false">To</span> draft</div><button>Post</button></form>
+<div id="own" contenteditable="true" role="textbox" aria-label="Kept"></div>
+<div id="held" contenteditable="true" role="textbox" aria-label="Held" aria-readonly="true">as it was</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const held = (el) => JSON.stringify([el.innerHTML, el.textContent]);
+for (const id of ['note', 'message', 'body', 'own']) {
+  const el = $(id);
+  el.addEventListener('beforeinput', (e) => console.log(id, 'beforeinput', e.inputType, JSON.stringify(e.data), e.cancelable, e.getTargetRanges().length));
+  el.addEventListener('input', (e) => console.log(id, 'input', e.inputType, JSON.stringify(e.data), held(el)));
+  el.addEventListener('change', () => console.log(id, 'change'));
+}
+// An editor that keeps its own text and does the edit itself.
+$('own').addEventListener('beforeinput', (e) => {
+  e.preventDefault();
+  $('own').textContent = '[' + (e.data === null ? '' : e.data) + ']';
+  console.log('own has', $('own').textContent);
+});
+// A composer that sends on Enter.
+$('message').addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter') return;
+  e.preventDefault();
+  console.log('sent', JSON.stringify($('message').textContent));
+  $('message').textContent = '';
+});
+$('reply').addEventListener('submit', (e) => { e.preventDefault(); console.log('form sent'); });
+console.log('selectable', $('body').isContentEditable, $('body').firstChild.isContentEditable, document.body.isContentEditable);
+</script>

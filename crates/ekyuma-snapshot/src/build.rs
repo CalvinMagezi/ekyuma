@@ -342,6 +342,17 @@ fn visit(
         .map(str::to_ascii_lowercase)
         .unwrap_or_default();
     match tag {
+        // A box the page lets a person write in: a chat, mail or post composer. One that is also
+        // a heading, a cell or the like stays that, and is offered by its arm below.
+        _ if widgets::is_editing_host(cx.doc, id)
+            && !has_own_meaning(e)
+            && matches!(
+                widgets::widget_role(e),
+                None | Some("textbox" | "searchbox" | "combobox")
+            ) =>
+        {
+            out.push(editor(cx, id, e, path, depth, seen));
+        }
         _ if widgets::widget_role(e).is_some()
             && !matches!(tag, "button" | "input" | "textarea" | "select")
             && !(tag == "a" && e.has_attr("href")) =>
@@ -474,13 +485,19 @@ fn visit(
             walk_children(cx, id, path, depth + 1, &mut inner);
             let mut controls = Vec::new();
             take_controls(inner, &mut controls);
-            let pressed = widgets::pressed(cx, id, e);
+            let editable = widgets::is_editing_host(cx.doc, id);
+            let pressed = editable || widgets::pressed(cx, id, e);
             if !name.is_empty() || !controls.is_empty() || pressed {
                 let mut n = SnapNode::new("heading", name);
                 n.level = level_of(tag);
                 n.hidden = cx.unseen(id);
+                if editable {
+                    n.states.push("editable");
+                }
                 if pressed {
-                    let (r, _) = make_ref(cx, id, path, seen, e, &n.name);
+                    // A title that can be rewritten is not named into its reference.
+                    let key = if editable { "" } else { n.name.as_str() };
+                    let (r, _) = make_ref(cx, id, path, seen, e, key);
                     n.reference = Some(r);
                 } else if controls.len() == 1 && controls[0].name == n.name {
                     // A heading that is one link is said once, by the link.
@@ -501,6 +518,9 @@ fn visit(
             let mut n = SnapNode::new("form", name);
             n.reference = Some(r);
             n.hidden = cx.unseen(id);
+            if widgets::is_editing_host(cx.doc, id) {
+                n.states.push("editable");
+            }
             n.href = e
                 .attr("action")
                 .and_then(|a| match a.trim() {
@@ -597,6 +617,72 @@ fn custom(
     n
 }
 
+/// Elements a snapshot already says something of, which being editable does not take away.
+fn has_own_meaning(e: &Element) -> bool {
+    level_of(e.tag()).is_some()
+        || (e.tag() == "a" && e.has_attr("href"))
+        || matches!(
+            e.tag(),
+            "form"
+                | "summary"
+                | "img"
+                | "label"
+                | "table"
+                | "tr"
+                | "td"
+                | "th"
+                | "ul"
+                | "ol"
+                | "li"
+                | "menu"
+                | "nav"
+                | "main"
+                | "dialog"
+                | "header"
+                | "footer"
+                | "aside"
+        )
+}
+
+/// An editable box. It is named by what the page calls it and never by what is written in it,
+/// which is its value. A long or rich text is listed under it part by part, so it can be read.
+fn editor(
+    cx: &mut Ctx,
+    id: NodeId,
+    e: &Element,
+    path: &str,
+    depth: usize,
+    seen: &mut HashMap<String, usize>,
+) -> SnapNode {
+    let whole = cx.overrides.whole;
+    let given = names::given(cx, e);
+    let name = given.clone().unwrap_or_else(|| {
+        ["aria-placeholder", "data-placeholder", "title"]
+            .iter()
+            .find_map(|a| e.attr(a).map(collapse).filter(|v| !v.is_empty()))
+            .map(|v| clip(whole, v))
+            .unwrap_or_default()
+    });
+    // A placeholder goes when the box is written in, so it is no part of the reference.
+    let (r, here) = make_ref(cx, id, path, seen, e, given.as_deref().unwrap_or_default());
+    let mut n = SnapNode::new(widgets::widget_role(e).unwrap_or("textbox"), name);
+    n.reference = Some(r);
+    n.hidden = cx.unseen(id);
+    widgets::states(e, &mut n, whole);
+    if widgets::holds_controls(cx, id) || !widgets::reads_as_one(cx, id, true) {
+        walk_children(cx, id, &here, depth + 1, &mut n.children);
+        merge_text(&mut n.children, whole);
+        drop_breaks(&mut n.children);
+    } else {
+        let shown = names::words(cx, id, false);
+        n.value = (!shown.is_empty()).then_some(shown);
+    }
+    if n.name.is_empty() && n.value.is_none() {
+        n.hint = names::hint(e);
+    }
+    n
+}
+
 /// The things with a reference among `nodes`, at any depth.
 fn take_controls(nodes: Vec<SnapNode>, out: &mut Vec<SnapNode>) {
     for n in nodes {
@@ -639,10 +725,14 @@ fn container(
     walk_children(cx, id, &here, depth + 1, &mut n.children);
     merge_text(&mut n.children, cx.overrides.whole);
     drop_breaks(&mut n.children);
-    if widgets::pressed(cx, id, e) {
+    let editable = widgets::is_editing_host(cx.doc, id);
+    if editable || widgets::pressed(cx, id, e) {
         let (r, _) = make_ref(cx, id, path, seen, e, &n.name);
         n.reference = Some(r);
         widgets::states(e, &mut n, cx.overrides.whole);
+        if editable {
+            n.states.push("editable");
+        }
     }
     // What an alert, a status or a part that is pressed says is the point of it, so it is said on
     // its own line.

@@ -111,6 +111,7 @@
   const boundary = (node, offset) => node.childNodes[offset] || following(node);
   const textual = (node) => node.nodeType === 3 || node.nodeType === 8;
   const nowhere = () => new g.DOMRect();
+  const boxRect = Element.prototype.getBoundingClientRect;
   class Range {
     constructor() { this.startContainer = this.endContainer = document; this.startOffset = this.endOffset = 0; }
     get collapsed() { return this.startContainer === this.endContainer && this.startOffset === this.endOffset; }
@@ -147,6 +148,59 @@
     }
     cloneRange() { const r = new Range(); r.startContainer = this.startContainer; r.startOffset = this.startOffset; r.endContainer = this.endContainer; r.endOffset = this.endOffset; return r; }
     detach() {}
+    // A copy of what is between the ends: the elements cut through are copied without what lies
+    // outside. Editors read this to find where in their own text the caret stands. Each side is
+    // walked once down its chain and along siblings, so a long or deep document costs its size.
+    cloneContents() {
+      this.#settle();
+      const whole = document.createDocumentFragment();
+      const a = this.startContainer; const b = this.endContainer;
+      const i = this.startOffset; const j = this.endOffset;
+      const cut = (node, from, to) => { const c = node.cloneNode(false); c.data = node.data.slice(from, to); return c; };
+      if (a === b && textual(a)) { whole.appendChild(cut(a, i, j)); return whole; }
+      // From the container up to, not including, what holds both ends.
+      const starts = chain(a); const ends = chain(b);
+      const held = new Set(ends);
+      let s = 0;
+      while (!held.has(starts[s])) s += 1;
+      const common = starts[s];
+      const left = starts.slice(0, s);
+      const right = ends.slice(0, ends.indexOf(common));
+      // One side: copy the element cut through at each level, with what lies inward of the path.
+      // A loop, not a function calling itself: pages nest deeper than the engine recurses.
+      const side = (path, offset, forward, into) => {
+        const after = [];
+        let at = into;
+        for (let k = path.length - 1; k >= 0; k--) {
+          const node = path[k];
+          if (k === 0 && textual(node)) {
+            at.appendChild(forward ? cut(node, offset, node.data.length) : cut(node, 0, offset));
+            break;
+          }
+          const copy = node.cloneNode(false);
+          at.appendChild(copy);
+          at = copy;
+          if (k === 0) {
+            const kids = node.childNodes;
+            for (let x = forward ? offset : 0, end = forward ? kids.length : offset; x < end; x++) copy.appendChild(kids[x].cloneNode(true));
+          } else if (forward) {
+            after.push([copy, path[k - 1]]);
+          } else {
+            for (let n = node.firstChild; n && n !== path[k - 1]; n = n.nextSibling) copy.appendChild(n.cloneNode(true));
+          }
+        }
+        // What follows the path goes in once the copy of the path is there to follow.
+        for (const [copy, on] of after) for (let n = on.nextSibling; n; n = n.nextSibling) copy.appendChild(n.cloneNode(true));
+      };
+      const first = left[left.length - 1];
+      const last = right[right.length - 1];
+      if (first) side(left, i, true, whole);
+      let n = first ? first.nextSibling : common.childNodes[i];
+      const stop = last || common.childNodes[j] || null;
+      for (; n && n !== stop; n = n.nextSibling) whole.appendChild(n.cloneNode(true));
+      if (last) side(right, j, false, whole);
+      return whole;
+    }
     // One walk in document order, from the node the range starts at to the one it stops before.
     toString() {
       this.#settle();
@@ -175,7 +229,9 @@
     }
     getBoundingClientRect() {
       const node = this.startContainer.nodeType === 1 ? this.startContainer : this.startContainer.parentNode;
-      return node && node.nodeType === 1 ? node.getBoundingClientRect() : nowhere();
+      // The engine's own measure: an editor lends an element its range's rectangle for a moment,
+      // to scroll to the caret, and asking the element then would ask the range again for ever.
+      return node && node.nodeType === 1 ? Reflect.apply(boxRect, node, []) : nowhere();
     }
     getClientRects() { return [this.getBoundingClientRect()]; }
     createContextualFragment(html) {

@@ -1352,3 +1352,59 @@ fn a_class_field_may_write_to_its_class() {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(text_of(&rt, "a"), "3,true,3,object");
 }
+
+#[test]
+fn an_editor_may_lend_an_element_the_rectangle_of_its_range() {
+    // What Slate does to scroll to the caret. The range must not ask the element back for ever.
+    let (rt, r) = run("<body><p id=o>waiting</p><div id=d>words</div><script>
+const d = document.getElementById('d'), range = document.createRange();
+range.selectNodeContents(d);
+d.getBoundingClientRect = range.getBoundingClientRect.bind(range);
+const rect = d.getBoundingClientRect();
+delete d.getBoundingClientRect;
+document.getElementById('o').textContent = 'measured ' + typeof rect.width;
+</script></body>");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "measured number");
+}
+
+#[test]
+fn a_range_copies_what_lies_between_its_ends() {
+    let (rt, r) = run(
+        "<body><p id=o></p><div id=d><p class=a>one <b>two</b></p><p>three</p><p>four</p></div><script>
+const d = document.getElementById('d'), range = document.createRange();
+const show = () => { const h = document.createElement('div'); h.appendChild(range.cloneContents()); return h.innerHTML; };
+const out = [];
+range.setStart(d.firstChild.firstChild, 2); range.setEnd(d.children[2].firstChild, 2); out.push(show());
+range.setStart(d.children[1].firstChild, 1); range.setEnd(d.children[1].firstChild, 4); out.push(show());
+range.selectNodeContents(d.children[1]); out.push(show());
+out.push(d.textContent);
+document.getElementById('o').textContent = out.join(' | ');
+</script></body>",
+    );
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(
+        text_of(&rt, "o"),
+        "<p class=\"a\">e <b>two</b></p><p>three</p><p>fo</p> | hre | three | one twothreefour"
+    );
+}
+
+#[test]
+fn a_range_in_a_wide_and_deep_document_is_copied_in_one_pass() {
+    let (rt, r) = run("<body><p id=o></p><div id=d></div><script>
+let at = document.getElementById('d');
+for (let i = 0; i < 400; i++) { at.appendChild(document.createElement('b')).textContent = 'w'; at = at.appendChild(document.createElement('i')); }
+at.textContent = 'bottom';
+const range = document.createRange();
+range.setStart(at.firstChild, 3); range.setEnd(document.getElementById('d'), 2);
+const h = document.createElement('div'); h.appendChild(range.cloneContents());
+const wide = document.createElement('div');
+for (let i = 0; i < 4000; i++) wide.appendChild(document.createElement('p'));
+document.body.appendChild(wide);
+range.selectNodeContents(wide);
+const all = range.cloneContents().childNodes.length;
+document.getElementById('o').textContent = h.textContent + ' ' + all;
+</script></body>");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "tom 4000");
+}

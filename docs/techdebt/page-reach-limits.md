@@ -15,5 +15,5 @@
   is held inside what is left, not moved as a browser moves it.
 - `window` hears of errors thrown by scripts, listeners and timers, but there is no
   `unhandledrejection`.
-- Still not there: popovers, filling a `contenteditable`, a worker made from a blob address and
-  `beforeinput`.
+- Still not there: popovers, a worker made from a blob address, and `beforeinput` on fields (an
+  editable box has it, see `editable-limits.md`).

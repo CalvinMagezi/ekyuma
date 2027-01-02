@@ -138,7 +138,10 @@ impl<R: Resolve> Session<R> {
             .to_ascii_lowercase();
         let button = matches!(tag.as_str(), "button" | "summary")
             || (tag == "input" && matches!(kind.as_str(), "submit" | "button" | "reset" | "image"));
+        let editable = ekyuma_snapshot::is_editable(doc, id);
         match key {
+            // In an editable box Enter is a new line or the page's own business: no form is sent.
+            "Enter" if editable && !button => Ok(self.outcome(false)),
             "Enter" if button || (tag == "a" && doc.attr(id, "href").is_some()) => {
                 self.click_with(id, true)
             }
@@ -160,7 +163,7 @@ impl<R: Resolve> Session<R> {
             // The page has heard the key. In a browser it would also have edited the field, so
             // saying nothing would leave the caller thinking it had.
             _ if (key == "Backspace" || key == "Delete" || key.chars().count() == 1)
-                && self.require_text_field(id).is_ok() =>
+                && (editable || self.require_text_field(id).is_ok()) =>
             {
                 Err(ActError::NotApplicable(
                     "a key does not edit a field here; use fill with the whole text",

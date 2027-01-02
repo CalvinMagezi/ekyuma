@@ -124,6 +124,7 @@ pub(crate) fn holds_controls(cx: &Ctx, id: NodeId) -> bool {
                     "button" | "input" | "select" | "textarea" | "summary"
                 ) || (e.tag() == "a" && e.has_attr("href"))
                     || widget_role(e).is_some()
+                    || says_editable(e) == Some(true)
                     || says_clickable(cx, d, e)
                     || cx.overrides.listening.contains(&d)
             })
@@ -162,6 +163,58 @@ pub(crate) fn states(e: &Element, n: &mut SnapNode, whole: bool) {
     {
         n.value = Some(clip(whole, collapse(v)));
     }
+}
+
+/// What a `contenteditable` attribute says, or `None` when it leaves the answer to what is above.
+fn says_editable(e: &Element) -> Option<bool> {
+    match e.attr("contenteditable")?.to_ascii_lowercase().as_str() {
+        "" | "true" | "plaintext-only" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether an element's text may be typed over: it, or the nearest element above it that says, is
+/// `contenteditable`. Form controls are typed into by their own rules and are not counted.
+pub fn is_editable(doc: &Document, id: NodeId) -> bool {
+    if matches!(
+        doc.tag(id),
+        None | Some("input" | "textarea" | "select" | "button")
+    ) {
+        return false;
+    }
+    let mut at = Some(id);
+    while let Some(n) = at {
+        if let Some(said) = doc.element(n).and_then(says_editable) {
+            return said;
+        }
+        at = doc.parent(n);
+    }
+    false
+}
+
+/// Whether the page says this box is not to be written in just now: `aria-disabled` on it or
+/// anything around it, or `aria-readonly` on it or the editable box around it.
+pub fn is_write_locked(doc: &Document, id: NodeId) -> bool {
+    let says = |n: NodeId, name: &str| {
+        doc.attr(n, name)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    };
+    let mut at = Some(id);
+    while let Some(n) = at {
+        if says(n, "aria-disabled") || (says(n, "aria-readonly") && is_editable(doc, n)) {
+            return true;
+        }
+        at = doc.parent(n);
+    }
+    false
+}
+
+/// Whether an element is an editable box of its own: editable, with nothing editable around it.
+pub(crate) fn is_editing_host(doc: &Document, id: NodeId) -> bool {
+    doc.element(id).and_then(says_editable) == Some(true)
+        && doc.parent(id).is_none_or(|p| !is_editable(doc, p))
+        && is_editable(doc, id)
 }
 
 /// Whether a form control is switched off: itself, the button around it, or its `<fieldset>`.
