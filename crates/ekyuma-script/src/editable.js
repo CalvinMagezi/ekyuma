@@ -1,7 +1,8 @@
 // What the agent's typing does to an editable box (`contenteditable`), in the order Chromium does
 // it: everything in the box is selected, the page hears `beforeinput` and may do the edit itself,
 // and otherwise the text is put in place and the page hears `input`. Run after the selection is
-// built and before any page script, so what this file holds is the engine's own.
+// built and before any page script. The edits are made with the functions as they were then; a
+// page that replaces the DOM's getters can still spoil the writing in its own box, and no more.
 (function (g) {
   'use strict';
   const api = g.__ek;
@@ -133,7 +134,16 @@
 
   // Start a new line at the caret, as Enter does in a box whose page leaves Enter alone: what
   // follows the caret goes to the new line.
+  // Whether the page says the box is not to be written in just now, as `fill` judges it.
+  const shut = (el) => {
+    const says = (n, name) => (applyOf(attr, n, [name]) || '').trim().toLowerCase() === 'true';
+    for (let n = el; n && n.nodeType === 1; n = n.parentNode) {
+      if (says(n, 'aria-disabled') || (says(n, 'aria-readonly') && editable(n))) return true;
+    }
+    return false;
+  };
   const newLine = (el) => {
+    if (shut(el)) return;
     let at = selection.focusNode;
     let offset = selection.focusOffset;
     if (!at || !el.contains(at)) [at, offset] = place(el, true);
@@ -192,17 +202,18 @@
     const el = bridge.node(id);
     if (el.isConnected && box(el)) selectAll(el);
   };
-  // Answers whether the box was still there to be typed in.
-  api.typeEditable = (id, value) => {
+  // Answers 0 when typed, 1 when the box has gone, and 2 when the cursor is elsewhere.
+  api.typeEditable = (id, value, lines) => {
     api.pending();
     const el = bridge.node(id);
-    if (!el.isConnected || !box(el)) return false;
+    if (!el.isConnected || !box(el)) return 1;
+    const active = document.activeElement;
+    if (active && active !== document.body && !hostOf(el).contains(active)) return 2;
     // A page that moved the caret out of the box while it was being selected gets it back.
     if (!selection.anchorNode || !el.contains(selection.anchorNode) || !el.contains(selection.focusNode)) selectAll(el);
     const held = !!(el.textContent !== '' || el.firstElementChild);
     const ranges = targets(el);
     const host = hostOf(el);
-    const lines = String(value).split(/\r\n|\r|\n/);
     if (value === '') {
       if (deleteKey(host, 'keydown') && input(host, 'beforeinput', 'deleteContentForward', null, true, ranges)) {
         if (held) {
@@ -211,16 +222,16 @@
         }
       }
       deleteKey(host, 'keyup');
-      return true;
+      return 0;
     }
-    if (!input(host, 'beforeinput', 'insertText', value, true, ranges)) return true;
-    // A listener may have taken the box out of the page.
-    if (!el.isConnected) return true;
+    if (!input(host, 'beforeinput', 'insertText', value, true, ranges)) return 0;
+    // A listener may have taken the box out of the page, and left the edit to be made.
+    if (!el.isConnected || !box(el)) return 1;
     replace(el, host, lines);
-    lines.forEach((line, i) => {
+    for (let i = 0; i < lines.length; i++) {
       if (i) input(host, 'input', 'insertText', null, false, []);
-      if (line !== '') input(host, 'input', 'insertText', line, false, []);
-    });
-    return true;
+      if (lines[i] !== '') input(host, 'input', 'insertText', lines[i], false, []);
+    }
+    return 0;
   };
 })(globalThis);

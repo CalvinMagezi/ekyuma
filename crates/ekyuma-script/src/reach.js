@@ -149,37 +149,56 @@
     cloneRange() { const r = new Range(); r.startContainer = this.startContainer; r.startOffset = this.startOffset; r.endContainer = this.endContainer; r.endOffset = this.endOffset; return r; }
     detach() {}
     // A copy of what is between the ends: the elements cut through are copied without what lies
-    // outside. Editors read this to find where in their own text the caret stands.
+    // outside. Editors read this to find where in their own text the caret stands. Each side is
+    // walked once down its chain and along siblings, so a long or deep document costs its size.
     cloneContents() {
       this.#settle();
       const whole = document.createDocumentFragment();
-      // Still to be copied, each with the part of the copy it goes in.
-      const todo = [[this.startContainer, this.startOffset, this.endContainer, this.endOffset, whole]];
-      while (todo.length) {
-        const [a, i, b, j, into] = todo.pop();
-        if (a === b && textual(a)) {
-          const cut = a.cloneNode(false);
-          cut.data = a.data.slice(i, j);
-          into.appendChild(cut);
-          continue;
-        }
-        const up = new Set(chain(b));
-        const common = chain(a).find((n) => up.has(n));
-        const below = (n) => { let c = n; while (c.parentNode !== common) c = c.parentNode; return c; };
-        const first = a === common ? null : below(a);
-        const last = b === common ? null : below(b);
-        const from = first ? indexOf(first) + 1 : i;
-        const to = last ? indexOf(last) : j;
-        const part = (node, x, n, y, m) => {
+      const a = this.startContainer; const b = this.endContainer;
+      const i = this.startOffset; const j = this.endOffset;
+      const cut = (node, from, to) => { const c = node.cloneNode(false); c.data = node.data.slice(from, to); return c; };
+      if (a === b && textual(a)) { whole.appendChild(cut(a, i, j)); return whole; }
+      // From the container up to, not including, what holds both ends.
+      const starts = chain(a); const ends = chain(b);
+      const held = new Set(ends);
+      let s = 0;
+      while (!held.has(starts[s])) s += 1;
+      const common = starts[s];
+      const left = starts.slice(0, s);
+      const right = ends.slice(0, ends.indexOf(common));
+      // One side: copy the element cut through at each level, with what lies inward of the path.
+      // A loop, not a function calling itself: pages nest deeper than the engine recurses.
+      const side = (path, offset, forward, into) => {
+        const after = [];
+        let at = into;
+        for (let k = path.length - 1; k >= 0; k--) {
+          const node = path[k];
+          if (k === 0 && textual(node)) {
+            at.appendChild(forward ? cut(node, offset, node.data.length) : cut(node, 0, offset));
+            break;
+          }
           const copy = node.cloneNode(false);
-          into.appendChild(copy);
-          if (textual(node)) copy.data = node.data.slice(x === node ? n : 0, y === node ? m : node.data.length);
-          else todo.push([x, n, y, m, copy]);
-        };
-        if (first) part(first, a, i, first, lengthOf(first));
-        for (let k = from; k < to; k++) into.appendChild(common.childNodes[k].cloneNode(true));
-        if (last) part(last, last, 0, b, j);
-      }
+          at.appendChild(copy);
+          at = copy;
+          if (k === 0) {
+            const kids = node.childNodes;
+            for (let x = forward ? offset : 0, end = forward ? kids.length : offset; x < end; x++) copy.appendChild(kids[x].cloneNode(true));
+          } else if (forward) {
+            after.push([copy, path[k - 1]]);
+          } else {
+            for (let n = node.firstChild; n && n !== path[k - 1]; n = n.nextSibling) copy.appendChild(n.cloneNode(true));
+          }
+        }
+        // What follows the path goes in once the copy of the path is there to follow.
+        for (const [copy, on] of after) for (let n = on.nextSibling; n; n = n.nextSibling) copy.appendChild(n.cloneNode(true));
+      };
+      const first = left[left.length - 1];
+      const last = right[right.length - 1];
+      if (first) side(left, i, true, whole);
+      let n = first ? first.nextSibling : common.childNodes[i];
+      const stop = last || common.childNodes[j] || null;
+      for (; n && n !== stop; n = n.nextSibling) whole.appendChild(n.cloneNode(true));
+      if (last) side(right, j, false, whole);
       return whole;
     }
     // One walk in document order, from the node the range starts at to the one it stops before.

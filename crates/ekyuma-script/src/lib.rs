@@ -537,6 +537,19 @@ pub struct ScriptRuntime {
 
 /// A key name as a JavaScript string. Every character is written as an escape, so nothing in it
 /// can end the string.
+/// What came of typing into an editable box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Typed {
+    /// Typed, or the page did the edit itself.
+    Done,
+    /// The page took the box away, or stopped it being editable.
+    Gone,
+    /// The cursor is in something else now.
+    FocusMoved,
+    /// The page made the engine's own script fail.
+    Broke,
+}
+
 fn js_string_literal(s: &str) -> String {
     let body: String = s.encode_utf16().map(|u| format!("\\u{u:04x}")).collect();
     format!("'{body}'")
@@ -1146,15 +1159,25 @@ impl ScriptRuntime {
         self.take_report()
     }
 
-    /// Type `text` over what an editable box holds. Returns whether the box was still there.
-    pub fn type_editable(&mut self, id: NodeId, text: &str, net: &mut dyn Net) -> (bool, Report) {
+    /// Type `text` over what an editable box holds.
+    pub fn type_editable(&mut self, id: NodeId, text: &str, net: &mut dyn Net) -> (Typed, Report) {
+        // Split here: the engine's splitting of a long string takes time with the square of it,
+        // and a page can put its own `split` in the way.
+        let unix = text.replace("\r\n", "\n").replace('\r', "\n");
+        let lines: Vec<String> = unix.split('\n').map(js_string_literal).collect();
         let v = self.eval(&format!(
-            "__ek.typeEditable({}, {})",
+            "__ek.typeEditable({}, {}, [{}])",
             id.0,
-            js_string_literal(text)
+            js_string_literal(text),
+            lines.join(",")
         ));
         self.pump(net);
-        let typed = v.is_some_and(|v| v.to_boolean());
+        let typed = match v.and_then(|v| v.as_number()) {
+            Some(0.0) => Typed::Done,
+            Some(1.0) => Typed::Gone,
+            Some(2.0) => Typed::FocusMoved,
+            _ => Typed::Broke,
+        };
         (typed, self.take_report())
     }
 

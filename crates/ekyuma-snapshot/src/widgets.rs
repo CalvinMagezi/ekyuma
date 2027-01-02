@@ -193,6 +193,23 @@ pub fn is_editable(doc: &Document, id: NodeId) -> bool {
     false
 }
 
+/// Whether the page says this box is not to be written in just now: `aria-disabled` on it or
+/// anything around it, or `aria-readonly` on it or the editable box around it.
+pub fn is_write_locked(doc: &Document, id: NodeId) -> bool {
+    let says = |n: NodeId, name: &str| {
+        doc.attr(n, name)
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"))
+    };
+    let mut at = Some(id);
+    while let Some(n) = at {
+        if says(n, "aria-disabled") || (says(n, "aria-readonly") && is_editable(doc, n)) {
+            return true;
+        }
+        at = doc.parent(n);
+    }
+    false
+}
+
 /// Whether an element is an editable box of its own: editable, with nothing editable around it.
 pub(crate) fn is_editing_host(doc: &Document, id: NodeId) -> bool {
     doc.element(id).and_then(says_editable) == Some(true)

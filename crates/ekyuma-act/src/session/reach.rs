@@ -26,9 +26,10 @@ impl<R: Resolve> Session<R> {
         };
         let doc = &page.document;
         // A file box is hidden on most sites and filled all the same.
-        if doc
-            .attr(id, "type")
-            .is_some_and(|t| t.eq_ignore_ascii_case("file"))
+        if doc.tag(id) == Some("input")
+            && doc
+                .attr(id, "type")
+                .is_some_and(|t| t.eq_ignore_ascii_case("file"))
         {
             return Ok(());
         }

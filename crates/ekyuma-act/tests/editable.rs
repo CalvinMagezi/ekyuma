@@ -179,3 +179,74 @@ fn a_long_document_is_still_listed_part_by_part() {
         assert!(shot.contains(part), "{part} missing:\n{shot}");
     }
 }
+
+#[test]
+fn a_long_text_is_typed_in_good_time() {
+    let (mut s, _) = open(r#"<div contenteditable aria-label=Long>x</div>"#, true);
+    let started = std::time::Instant::now();
+    fill(&mut s, "textbox \"Long\"", &"a".repeat(100_000)).unwrap();
+    assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_box_the_page_says_is_not_to_be_written_in_is_left_alone() {
+    let (mut s, _) = open(
+        r#"<div aria-disabled=TRUE><div contenteditable aria-label=Inside>kept</div></div>
+<div contenteditable aria-label=Own aria-readonly=true>still</div>"#,
+        true,
+    );
+    for named in ["textbox \"Inside\"", "textbox \"Own\""] {
+        assert!(matches!(fill(&mut s, named, "x"), Err(ActError::Disabled)));
+        let reference = reference(&look(&mut s), named);
+        s.act(Action::Press {
+            reference,
+            key: "Enter".into(),
+        })
+        .unwrap();
+    }
+    let now = look(&mut s);
+    assert!(
+        now.contains("value=\"kept\"") && now.contains("value=\"still\""),
+        "{now}"
+    );
+}
+
+#[test]
+fn what_the_page_does_on_focus_is_judged_before_typing() {
+    let (mut s, _) = open(
+        r#"<div id=a contenteditable aria-label=Shut></div><div id=b contenteditable aria-label=Jumps></div><input id=c aria-label=Other>
+<script>
+document.getElementById('a').addEventListener('focus', (e) => e.target.setAttribute('inert', ''));
+document.getElementById('b').addEventListener('focus', () => document.getElementById('c').focus());
+</script>"#,
+        true,
+    );
+    assert!(matches!(
+        fill(&mut s, "textbox \"Shut\"", "x"),
+        Err(ActError::Blocked(_))
+    ));
+    assert!(matches!(
+        fill(&mut s, "textbox \"Jumps\"", "x"),
+        Err(ActError::NotApplicable(_))
+    ));
+}
+
+#[test]
+fn a_title_or_cell_that_can_be_rewritten_stays_a_title_or_cell() {
+    let (mut s, _) = open(
+        r#"<h1 contenteditable>Plan</h1><table><tr><td contenteditable>12</td></tr></table>"#,
+        true,
+    );
+    let shot = look(&mut s);
+    assert!(
+        shot.contains("heading \"Plan\"") && shot.contains("cell \"12\""),
+        "{shot}"
+    );
+    fill(&mut s, "heading \"Plan\"", "Harvest").unwrap();
+    fill(&mut s, "cell \"12\"", "40").unwrap();
+    let now = look(&mut s);
+    assert!(
+        now.contains("heading \"Harvest\"") && now.contains("cell \"40\""),
+        "{now}"
+    );
+}

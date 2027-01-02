@@ -1388,3 +1388,23 @@ document.getElementById('o').textContent = out.join(' | ');
         "<p class=\"a\">e <b>two</b></p><p>three</p><p>fo</p> | hre | three | one twothreefour"
     );
 }
+
+#[test]
+fn a_range_in_a_wide_and_deep_document_is_copied_in_one_pass() {
+    let (rt, r) = run("<body><p id=o></p><div id=d></div><script>
+let at = document.getElementById('d');
+for (let i = 0; i < 400; i++) { at.appendChild(document.createElement('b')).textContent = 'w'; at = at.appendChild(document.createElement('i')); }
+at.textContent = 'bottom';
+const range = document.createRange();
+range.setStart(at.firstChild, 3); range.setEnd(document.getElementById('d'), 2);
+const h = document.createElement('div'); h.appendChild(range.cloneContents());
+const wide = document.createElement('div');
+for (let i = 0; i < 4000; i++) wide.appendChild(document.createElement('p'));
+document.body.appendChild(wide);
+range.selectNodeContents(wide);
+const all = range.cloneContents().childNodes.length;
+document.getElementById('o').textContent = h.textContent + ' ' + all;
+</script></body>");
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(text_of(&rt, "o"), "tom 4000");
+}
