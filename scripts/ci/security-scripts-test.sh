@@ -41,6 +41,9 @@ base=$(git rev-parse HEAD)
 bash scripts/ci/commit-identity-check.sh "$base~0" "$base" >/dev/null || fail "no-reply commit flagged"
 git commit -q -m ok2 --allow-empty
 bash scripts/ci/commit-identity-check.sh "$base" HEAD >/dev/null || fail "no-reply commit flagged (range)"
+git config user.email "12345+some-app[bot]${at}users.noreply.github.com"
+git commit -q -m bot --allow-empty
+bash scripts/ci/commit-identity-check.sh "$base" HEAD >/dev/null || fail "bot no-reply commit flagged"
 git config user.email "personal${at}gmail.com"
 git commit -q -m bad --allow-empty
 if bash scripts/ci/commit-identity-check.sh "$base" HEAD >/dev/null 2>&1; then fail "personal address not caught"; fi

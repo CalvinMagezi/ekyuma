@@ -20,5 +20,8 @@ updates:
     groups:
       cargo:
         patterns: ["*"]
+    # The renderer crates move with Blitz, which is pinned. Alone they do not compile.
+    ignore:
+      - dependency-name: "anyrender*"
     commit-message:
       prefix: "deps"
